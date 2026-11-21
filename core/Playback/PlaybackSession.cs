@@ -800,6 +800,13 @@ namespace Ru7100.Core.Playback
                 var credible = duration > 0 && position >= 0
                     && (session.DurationMs <= 0 || Math.Abs(duration - session.DurationMs) < 5000)
                     && position + 3000 >= session.LastPositionMs;
+                if (credible != !session.PositionRejected)
+                {
+                    // Only the edges: while samples are rejected, the resume position stays where it was.
+                    session.PositionRejected = !credible;
+                    Timeline("position", (credible ? "accepted again" : "rejected") + $" pos={position} duration={duration} state={state} "
+                        + $"kept={session.LastPositionMs} knownDuration={session.DurationMs}");
+                }
                 if (credible)
                 {
                     session.CredibleSamples++;
@@ -984,7 +991,9 @@ namespace Ru7100.Core.Playback
             recovery.RetryAfter = now + options.SwitchCooldown;
             if (session.SourceIdentity != null && !recovery.Attempted.Contains(session.SourceIdentity))
                 recovery.Attempted.Add(session.SourceIdentity);
-            Timeline("recovery", $"replace {(starved ? "starved" : "stalled")} source {session.SourceIdentity} at {session.LastPositionMs} (switches={recovery.Switches} failures={recovery.Failures})");
+            Timeline("recovery", $"replace {(starved ? "starved" : "stalled")} source {session.SourceIdentity} at {session.LastPositionMs} "
+                + $"(player={SafePlayer(() => player.PositionMs, -1L)} state={SafePlayer(() => player.State, PlayerState.Idle)} duration={session.DurationMs} "
+                + $"switches={recovery.Switches} failures={recovery.Failures})");
             var meta = activeMeta;
             var video = activeVideo;
             var plan = new StartPlan
@@ -1549,6 +1558,14 @@ namespace Ru7100.Core.Playback
                             {
                                 await player.OpenAsync(opened.PlayerUrl, resumeMs, budget.Token).WithCancellation(budget.Token).ConfigureAwait(false);
                                 Log($"timing: player opened {playerTimer.ElapsedMilliseconds} ms");
+                                // Where the player really is after the open (the TV's open seek is approximate), against
+                                // where it was asked to go, with the source and its length: a resume that lands early, or a
+                                // replacement release of a different length, shows here.
+                                var from = plan.RecoveringSession;
+                                Timeline("open", $"reason={plan.Reason} source={candidate.Identity} name=\"{OneLine(candidate.Name)}\" "
+                                    + $"size={opened.LengthBytes} duration={SafePlayer(() => player.DurationMs, -1L)} "
+                                    + $"resume={resumeMs} landed={SafePlayer(() => player.PositionMs, -1L)}"
+                                    + (from != null ? $" from={from.SourceIdentity} fromDuration={from.DurationMs} fromPos={from.LastPositionMs}" : ""));
                             }
                             catch (OperationCanceledException) when (!token.IsCancellationRequested)
                             {
@@ -2073,6 +2090,8 @@ namespace Ru7100.Core.Playback
         private void Log(string message) => services.Log?.Invoke(message);
 
         private static void Timeline(string kind, string detail) => PlaybackTimeline.Shared.Add(kind, detail);
+
+        private static string OneLine(string text) => (text ?? "").Replace('\n', ' ').Replace('\r', ' ').Replace('"', '\'');
 
         private async Task MonitorLoop()
         {

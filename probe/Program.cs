@@ -554,11 +554,39 @@ namespace Ru7100Probe
                 Trace("previous run: " + previousExit.Kind + " - " + previousExit.Text);
             }
             catch (Exception error) { Trace("run log: " + error.Message); }
+            StartPlaybackTrace(data);
             RunEvent("start pid=" + SafePid());
+        }
+
+        // ---- playback trace: the timeline on disk ----
+        // The in-memory timeline is gone once the app or the TV restarts, which is exactly when a stall or a bad
+        // recovery gets noticed. This keeps every timeline entry (samples, health, recovery, seeks, opens, HTTP ranges,
+        // buffering, memory, lifecycle) in playback-trace.log, bounded to two 2 MB files across runs.
+        // Read it with dev.timeline {"saved": true} or `sdb pull` from the app's data folder.
+        private const string PlaybackTraceFile = "playback-trace.log";
+
+        private static void StartPlaybackTrace(string data)
+        {
+            try
+            {
+                var file = new Ru7100.Core.Playback.TimelineFile(Path.Combine(data, PlaybackTraceFile),
+                    Ru7100.Core.Playback.TimelineFile.DefaultMaxBytes, TimeSpan.FromSeconds(3));
+                Ru7100.Core.Playback.PlaybackTimeline.Shared.File = file;
+            }
+            catch (Exception error) { Trace("playback trace: " + error.Message); }
+        }
+
+        /// Writes queued trace lines now (lifecycle edges: the TV may end the app without another callback).
+        private static void FlushPlaybackTrace()
+        {
+            try { Ru7100.Core.Playback.PlaybackTimeline.Shared.File?.Flush(); }
+            catch (Exception) { }
         }
 
         private static void RunEvent(string what)
         {
+            Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("run", what);
+            FlushPlaybackTrace();
             var path = runLogPath;
             if (path == null) return;
             try { File.AppendAllText(path, DateTime.UtcNow.ToString("O") + " " + what + "\n"); }

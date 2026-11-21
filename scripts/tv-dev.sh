@@ -7,6 +7,8 @@
 #   scripts/tv-dev.sh --force        sign and install even if nothing changed
 #   scripts/tv-dev.sh launch         relaunch the installed app and wait for the API
 #   scripts/tv-dev.sh status         print the API status (admin key)
+#   scripts/tv-dev.sh trace          print the playback trace saved on the TV, across app and TV restarts
+#                                    (TRACE_LINES, default 3000; TRACE_KIND, e.g. recovery, open, position)
 #   scripts/tv-dev.sh --remote-ui    install the remote UI dev client instead: the app then runs on the Mac
 #                                    (dotnet run --project devhost; docs/remote-ui.md). Combines with --force.
 #
@@ -30,8 +32,8 @@ for arg in "$@"; do
   case "$arg" in
     --force) force=1 ;;
     --remote-ui) remote_ui=1 ;;
-    launch|status) command="$arg" ;;
-    *) printf 'usage: %s [--force] [--remote-ui] [launch|status]\n' "$0" >&2; exit 2 ;;
+    launch|status|trace) command="$arg" ;;
+    *) printf 'usage: %s [--force] [--remote-ui] [launch|status|trace]\n' "$0" >&2; exit 2 ;;
   esac
 done
 
@@ -161,4 +163,6 @@ case "$command" in
   dev) dev ;;
   launch) connect; launch_and_wait; say "ready" ;;
   status) connect; forward; node "$project/scripts/tv-dev-api.mjs" command status ;;
+  # The playback trace saved on the TV (samples, health, recovery, opens, seeks, lifecycle), across restarts.
+  trace) connect; forward; node "$project/scripts/tv-dev-api.mjs" trace "${TRACE_LINES:-3000}" ${TRACE_KIND:-} ;;
 esac

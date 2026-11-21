@@ -2,6 +2,7 @@
 // Helper for scripts/tv-dev.sh. Signs requests with the admin key from the agent key file (RU7100_API_KEY_FILE).
 //   node scripts/tv-dev-api.mjs wait <timeoutSeconds>        poll GET /api/status until the app answers (0: try once)
 //   node scripts/tv-dev-api.mjs command <name> [jsonArgs]    run one API command and print the result
+//   node scripts/tv-dev-api.mjs trace [maxLines] [kind]       print the playback trace saved on the TV (spans restarts)
 import { createApiClient, loadApiConfig } from '../mcp/api-client.mjs';
 
 const env = { ...process.env, RU7100_API_KEY_ID: process.env.RU7100_API_KEY_ID || 'admin' };
@@ -30,7 +31,17 @@ if (mode === 'wait') {
 } else if (mode === 'command') {
   const result = await client.command(rest[0], rest[1] ? JSON.parse(rest[1]) : {});
   console.log(JSON.stringify(result, null, 2));
+} else if (mode === 'trace') {
+  const args = { saved: true, max: Number(rest[0] ?? 3000) };
+  if (rest[1]) args.kind = rest[1];
+  const result = await client.command('dev.timeline', args);
+  if (!result?.saved) {
+    console.error('This build keeps no saved trace.');
+    process.exit(1);
+  }
+  for (const line of result.entries ?? []) console.log(line);
+  if (result.dropped) console.error(`(${result.dropped} lines were dropped before reaching the disk)`);
 } else {
-  console.error('Usage: tv-dev-api.mjs wait <seconds> | command <name> [jsonArgs]');
+  console.error('Usage: tv-dev-api.mjs wait <seconds> | command <name> [jsonArgs] | trace [maxLines] [kind]');
   process.exit(2);
 }

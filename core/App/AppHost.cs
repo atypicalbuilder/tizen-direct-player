@@ -175,13 +175,24 @@ namespace Ru7100.Core.App
             Router.Register(new ApiCommand("dev.diagnostics", new[] { ApiScopes.Admin }, new[] { "full" },
                 (args, token) => Task.FromResult<object>(Diagnostics(args.OptionalBool("full") ?? false))));
             // The playback timeline alone (soak tests poll this): newest `max` entries (default 300), optionally one kind
-            // (http, seek, buffering, health, recovery, throttle, sample, process, listener, lifecycle, memory, ...).
-            Router.Register(new ApiCommand("dev.timeline", new[] { ApiScopes.Admin }, new[] { "max", "kind" },
+            // (http, seek, buffering, health, recovery, throttle, sample, process, listener, lifecycle, memory, open,
+            // position, run, ...). saved: read the on-disk trace instead, which spans earlier runs and TV restarts
+            // (max up to 20000 lines).
+            Router.Register(new ApiCommand("dev.timeline", new[] { ApiScopes.Admin }, new[] { "max", "kind", "saved" },
                 (args, token) =>
                 {
-                    var max = (int)(args.OptionalNumber("max", 1, 600) ?? 300);
                     var timeline = Playback.PlaybackTimeline.Shared;
-                    return Task.FromResult<object>(new { total = timeline.Count, entries = timeline.Lines(max, args.OptionalString("kind")) });
+                    var kind = args.OptionalString("kind");
+                    if (args.OptionalBool("saved") ?? false)
+                    {
+                        var file = timeline.File;
+                        if (file == null)
+                            return Task.FromResult<object>(new { saved = false, entries = Array.Empty<string>() });
+                        var savedMax = (int)(args.OptionalNumber("max", 1, 20000) ?? 2000);
+                        return Task.FromResult<object>(new { saved = true, path = file.Path, dropped = file.Dropped, entries = file.Tail(savedMax, kind) });
+                    }
+                    var max = (int)(args.OptionalNumber("max", 1, 600) ?? 300);
+                    return Task.FromResult<object>(new { total = timeline.Count, entries = timeline.Lines(max, kind) });
                 }));
             Session.StatusChanged += OnStatus;
         }

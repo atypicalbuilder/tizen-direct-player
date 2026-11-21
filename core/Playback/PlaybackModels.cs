@@ -113,6 +113,8 @@ namespace Ru7100.Core.Playback
         public long DurationMs { get; set; }
         public long LastSavedMs { get; set; }
         public int CredibleSamples { get; set; }
+        /// The last position sample was not credible (tick check), so LastPositionMs was not moved. Trace edges only.
+        public bool PositionRejected { get; set; }
         public bool MarkedWatched { get; set; }
         public bool UserPaused { get; set; }
         public string AudioLanguage { get; set; }

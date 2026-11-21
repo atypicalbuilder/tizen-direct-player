@@ -325,6 +325,8 @@ namespace Ru7100.Tests.Playback
 
         /// Runs instead of the instant open after the call is recorded (a prepare that hangs or fails).
         public Func<string, long, CancellationToken, Task> OpenHook;
+        /// Where an instant open lands for a requested start (the TV's open seek is approximate). Default: exactly there.
+        public Func<long, long> LandsAt = startMs => startMs;
 
         public Task OpenAsync(string url, long startMs, CancellationToken token)
         {
@@ -334,7 +336,7 @@ namespace Ru7100.Tests.Playback
                 return OpenHook(url, startMs, token);
             AudioTracks = AudioFor(url);
             EmbeddedSubtitleTracks = SubtitlesFor(url);
-            PositionMs = startMs;
+            PositionMs = LandsAt(startMs);
             State = PlayerState.Paused;
             return Task.CompletedTask;
         }

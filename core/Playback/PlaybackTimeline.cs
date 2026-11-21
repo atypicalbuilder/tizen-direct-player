@@ -36,6 +36,10 @@ namespace Ru7100.Core.Playback
 
         public long Count { get { lock (gate) return written; } }
 
+        /// When set, every entry is also saved to disk (TimelineFile queues it; nothing is written on the caller's thread).
+        public TimelineFile File { get => file; set => file = value; }
+        private volatile TimelineFile file;
+
         public void Add(string kind, string detail)
         {
             var entry = new Entry { Ms = Clock.ElapsedMilliseconds, Utc = DateTime.UtcNow, Kind = kind ?? "", Detail = detail ?? "" };
@@ -44,6 +48,7 @@ namespace Ru7100.Core.Playback
                 ring[written % ring.Length] = entry;
                 written++;
             }
+            file?.Add(entry);
         }
 
         /// The newest entries, oldest first. kind: only that kind (null: all).

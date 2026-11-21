@@ -678,6 +678,49 @@ namespace Ru7100.Tests.Playback
         }
 
         [Fact]
+        public async Task ARecoveryTracesWhereTheResumeLandedAndWhenSamplesAreRejected()
+        {
+            using (var h = ShowHarness(out var show))
+            {
+                var id = "trace" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                var sources = Enumerable.Range(0, 3).Select(i => Harness.Torrent(id + "s" + i)).ToList();
+                h.Resolver.Streams = _ => sources;
+                h.Options.Race.InitialConcurrency = 1;
+                var session = await h.StartAsync();
+                await session.PlayAsync(new PlayRequest { MetaId = "tt100", Season = 1, Episode = 1 }, None);
+                SetPlaying(h, 601_234, 2_400_000);
+                await h.PlayTicksAsync(2);
+                // The replacement's open lands 95 s before the requested resume point.
+                h.Player.LandsAt = startMs => startMs - 95_000;
+                h.Player.State = PlayerState.Error;
+                await h.Clock.AdvanceAsync(TimeSpan.FromSeconds(5));
+                await session.TickAsync();
+                Assert.Equal(611_234, h.Player.Opens.Last().StartMs);
+
+                var opens = PlaybackTimeline.Shared.Lines(600, "open").Where(l => l.Contains(id + "s1")).ToList();
+                var open = Assert.Single(opens);
+                Assert.Contains("reason=stream_recovery", open);
+                Assert.Contains("resume=611234 landed=516234", open);
+                Assert.Contains("fromPos=611234", open);
+                var stalled = PlaybackTimeline.Shared.Lines(600, "recovery").Where(l => l.Contains(sources[0].InfoHash)).ToList();
+                Assert.Contains("replace starved source", Assert.Single(stalled));
+                Assert.Contains("player=", stalled[0]);
+                Assert.Contains($"from={sources[0].Identity}", open);
+
+                // Samples behind the kept position are rejected: the edge is traced once, not every tick.
+                h.Player.State = PlayerState.Playing;
+                var before = PlaybackTimeline.Shared.Lines(600, "position").Count(l => l.Contains("kept=611234"));
+                await h.Clock.AdvanceAsync(TimeSpan.FromSeconds(5));
+                await session.TickAsync();
+                await h.Clock.AdvanceAsync(TimeSpan.FromSeconds(5));
+                await session.TickAsync();
+                var rejected = PlaybackTimeline.Shared.Lines(600, "position").Where(l => l.Contains("kept=611234")).ToList();
+                Assert.Equal(before + 1, rejected.Count);
+                Assert.Contains("rejected pos=516234", rejected.Last());
+            }
+        }
+
+        [Fact]
         public async Task RejectedReplacementEndsSessionAsStreamFailedAndInterruptsQueue()
         {
             using (var h = ShowHarness(out var show))
