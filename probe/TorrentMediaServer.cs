@@ -33,7 +33,7 @@ namespace Ru7100Probe
         /// No byte delivered for this long while a range waits for data: the transfer ends (the connection closes), so a
         /// dead piece never holds the read lock indefinitely. Health recovery normally acts well before this.
         public static TimeSpan ReadIdleTimeout { get; set; } = TimeSpan.FromSeconds(90);
-        /// Short reads after an eviction raced the bitfield (MonoTorrent throws): retried this many times per range.
+        /// Short reads after an eviction raced the bitfield (MonoTorrent throws): retried this many times in a row.
         public const int ReadMissRetries = 8;
 
         /// Loopback port of the media server: 45550 on the TV. A second process on the same machine cannot bind it, so dev
@@ -151,12 +151,14 @@ namespace Ru7100Probe
                                 // cleared, so the next read waits for it to download again instead of cutting the range.
                                 misses++;
                                 Trace($"range#{rangeId} read miss at {start + delivered} ({error.Message}); retry {misses}");
+                                Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("http", $"range#{rangeId} read miss at {start + delivered}; retry {misses}");
                                 await Task.Delay(250, cancellation).ConfigureAwait(false);
                                 stream.Seek(start + delivered, SeekOrigin.Begin);
                                 continue;
                             }
                             if (count == 0)
                                 break;
+                            misses = 0;   // the budget is for one stuck position, not for a whole (hours-long) range
                             cancellation.ThrowIfCancellationRequested();
                             // The idle deadline covers waiting for data only: a paused AVPlay stops reading and this
                             // write may block for as long as the viewer pauses.

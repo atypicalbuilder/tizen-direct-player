@@ -20,6 +20,12 @@ namespace Ru7100Probe
     /// playback (already watched, far behind the playhead; else furthest ahead), and clears that piece from the
     /// torrent's "have" bitfields so MonoTorrent downloads it again if the player seeks back to it.
     ///
+    /// MonoTorrent hashes a piece from its blocks as they arrive and does not read the stored piece back, so this
+    /// writer is the only check on what it stores: each slot records which bytes were written since the slot was given
+    /// to its piece, and a read stops at the first byte that was not. A piece that lost its slot while it was still
+    /// downloading (its later blocks then land in a slot another piece used) therefore reads short, its "have" bit is
+    /// cleared and MonoTorrent downloads it again, instead of the player getting the other piece's bytes.
+    ///
     /// The playhead is the global byte offset the player last read (set through <see cref="Cache.ReadPosition"/>).
     /// The first and last pieces of the file being played are pinned: MKV/MP4 keep their index there.
     ///
@@ -151,6 +157,7 @@ namespace Ru7100Probe
             private int pieceLength;
             private int slotCount;
             private int[] slotPiece;                 // slot -> piece (-1 free)
+            private List<int>[] written;             // slot -> byte ranges written for its piece: start, end, start, end ... (sorted, merged)
             private Dictionary<int, int> pieceSlot;  // piece -> slot
             private Stack<int> free;
             private readonly HashSet<int> pinned = new HashSet<int>();
@@ -182,6 +189,8 @@ namespace Ru7100Probe
             public long CapacityBytes => capacityBytes;
             public int Evictions { get; private set; }
             public int Refetches { get; private set; }
+            /// Reads of a verified piece that stopped at bytes never written to its slot (it lost a slot while downloading).
+            public int IncompleteReads { get; private set; }
 
             public bool HasData { get { lock (gate) return pieceSlot != null && pieceSlot.Count > 0; } }
 
@@ -273,6 +282,7 @@ namespace Ru7100Probe
                             stream.Seek((long)slot * pieceLength + inPiece, SeekOrigin.Begin);
                             stream.Write(data, start, chunk);
                         }
+                        MarkWritten(slot, inPiece, inPiece + chunk);
                         lastWritten = piece;
                         global += chunk;
                         start += chunk;
@@ -285,48 +295,85 @@ namespace Ru7100Probe
             {
                 lock (gate)
                 {
-                    if (disposed || pieceSlot == null)
-                        return 0;
-                    var global = file.OffsetInTorrent + offset;
-                    var total = 0;
-                    var remaining = buffer.Length;
-                    // Disk mode only: RAM mode copies straight from the piece buffers (no per-read allocation under the lock).
-                    var scratch = memory == null ? new byte[Math.Min(remaining, pieceLength)] : null;
-                    while (remaining > 0)
+                    var total = ReadLocked(file.OffsetInTorrent + offset, buffer, out var missing, out var incomplete);
+                    if (incomplete && MarkedPresent(missing))
                     {
-                        var piece = (int)(global / pieceLength);
-                        if (!pieceSlot.TryGetValue(piece, out var slot))
-                        {
-                            // Evicted (or never written): the bitfield is cleared on the engine thread; report a short
-                            // read so a hash check fails and the piece is downloaded again.
-                            Refetches++;
-                            return total;
-                        }
-                        var inPiece = (int)(global % pieceLength);
-                        var chunk = Math.Min(remaining, pieceLength - inPiece);
-                        int read;
-                        if (memory != null)
-                        {
-                            var bytes = memory[slot];
-                            if (bytes == null)
-                                return total;
-                            bytes.AsSpan(inPiece, chunk).CopyTo(buffer.Span.Slice(total));
-                            read = chunk;
-                        }
-                        else
-                        {
-                            stream.Seek((long)slot * pieceLength + inPiece, SeekOrigin.Begin);
-                            read = ReadFully(stream, scratch, chunk);
-                            scratch.AsSpan(0, read).CopyTo(buffer.Span.Slice(total));
-                        }
-                        total += read;
-                        if (read < chunk)
-                            return total;
-                        global += chunk;
-                        remaining -= chunk;
+                        // The slot holds this piece, but not these bytes, and MonoTorrent counts the piece as verified:
+                        // it lost an earlier slot while it was downloading, and its hash was taken from the arriving
+                        // blocks. Forget it here. (A piece that is still downloading reads short without this.)
+                        IncompleteReads++;
+                        owner.Log($"piece {missing} has bytes missing in its slot (it lost a slot while downloading); fetching it again");
+                        BitfieldAccess.ClearPiece(manager, missing, owner.Log);
+                    }
+                    else if (missing >= 0)
+                    {
+                        // Evicted (or never written): the bitfield is cleared on the engine thread; the short read
+                        // makes a hash check fail, or the stream wait for the piece again.
+                        Refetches++;
                     }
                     return total;
                 }
+            }
+
+            private bool MarkedPresent(int piece)
+            {
+                try { return manager.Bitfield[piece]; }
+                catch (Exception) { return true; }
+            }
+
+            /// Diagnostics: the whole piece, only when every byte of it was written to its slot. No side effects.
+            internal bool TryReadComplete(int piece, Memory<byte> buffer)
+            {
+                lock (gate)
+                    return pieceLength != 0 && ReadLocked((long)piece * pieceLength, buffer, out _, out _) == buffer.Length;
+            }
+
+            // Must hold gate. Copies bytes from global offset until the buffer is full or the first byte that is not
+            // stored; then `missing` is that byte's piece and `incomplete` tells a slot with a hole from no slot at all.
+            private int ReadLocked(long global, Memory<byte> buffer, out int missing, out bool incomplete)
+            {
+                missing = -1;
+                incomplete = false;
+                if (disposed || pieceSlot == null)
+                    return 0;
+                var total = 0;
+                var remaining = buffer.Length;
+                // Disk mode only: RAM mode copies straight from the piece buffers (no per-read allocation under the lock).
+                var scratch = memory == null ? new byte[Math.Min(remaining, pieceLength)] : null;
+                while (remaining > 0)
+                {
+                    var piece = (int)(global / pieceLength);
+                    if (!pieceSlot.TryGetValue(piece, out var slot))
+                    {
+                        missing = piece;
+                        return total;
+                    }
+                    var inPiece = (int)(global % pieceLength);
+                    var chunk = Math.Min(remaining, pieceLength - inPiece);
+                    var stored = Math.Min(chunk, WrittenFrom(slot, inPiece));
+                    int read;
+                    if (memory != null)
+                    {
+                        memory[slot].AsSpan(inPiece, stored).CopyTo(buffer.Span.Slice(total));
+                        read = stored;
+                    }
+                    else
+                    {
+                        stream.Seek((long)slot * pieceLength + inPiece, SeekOrigin.Begin);
+                        read = ReadFully(stream, scratch, stored);
+                        scratch.AsSpan(0, read).CopyTo(buffer.Span.Slice(total));
+                    }
+                    total += read;
+                    if (read < chunk)
+                    {
+                        missing = piece;
+                        incomplete = true;
+                        return total;
+                    }
+                    global += chunk;
+                    remaining -= chunk;
+                }
+                return total;
             }
 
             public void Flush()
@@ -348,6 +395,7 @@ namespace Ru7100Probe
                         BitfieldAccess.ClearPiece(manager, piece, owner.Log);
                     pieceSlot = null;
                     slotPiece = null;
+                    written = null;
                     free = null;
                     memory = null;
                     pinned.Clear();
@@ -386,6 +434,7 @@ namespace Ru7100Probe
                 var pieces = (int)((torrent.Size + pieceLength - 1) / pieceLength);
                 slotCount = (int)Math.Max(4, Math.Min(pieces, capacityBytes / pieceLength));
                 slotPiece = Enumerable.Repeat(-1, slotCount).ToArray();
+                written = new List<int>[slotCount];
                 pieceSlot = new Dictionary<int, int>();
                 free = new Stack<int>(Enumerable.Range(0, slotCount).Reverse());
                 if (path == null)
@@ -410,7 +459,45 @@ namespace Ru7100Probe
                 slot = free.Pop();
                 slotPiece[slot] = piece;
                 pieceSlot[piece] = slot;
+                written[slot]?.Clear();   // the buffer still holds the last piece's bytes: none of them count
                 return slot;
+            }
+
+            // Must hold gate. Records [start, end) of the slot as written for its current piece.
+            private void MarkWritten(int slot, int start, int end)
+            {
+                var ranges = written[slot] ?? (written[slot] = new List<int>(4));
+                var last = ranges.Count - 2;
+                if (last >= 0 && start >= ranges[last] && start <= ranges[last + 1])
+                {
+                    // The usual case: the next block in order.
+                    if (end > ranges[last + 1])
+                        ranges[last + 1] = end;
+                    return;
+                }
+                var at = 0;
+                while (at < ranges.Count && ranges[at + 1] < start)
+                    at += 2;
+                while (at < ranges.Count && ranges[at] <= end)
+                {
+                    start = Math.Min(start, ranges[at]);
+                    end = Math.Max(end, ranges[at + 1]);
+                    ranges.RemoveRange(at, 2);
+                }
+                ranges.Insert(at, end);
+                ranges.Insert(at, start);
+            }
+
+            // Must hold gate. Bytes written in a row from this offset of the slot (0 when it is not written).
+            private int WrittenFrom(int slot, int from)
+            {
+                var ranges = written[slot];
+                if (ranges == null)
+                    return 0;
+                for (var at = 0; at < ranges.Count; at += 2)
+                    if (from >= ranges[at] && from < ranges[at + 1])
+                        return ranges[at + 1] - from;
+                return 0;
             }
 
             // Must hold gate.

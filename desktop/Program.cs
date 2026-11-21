@@ -29,6 +29,12 @@ if (args.Length >= 5 && args[0] == "--udp-relay")
         int.Parse(args[4]), args.Length > 5 ? double.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture) : 120);
     return;
 }
+if (args.Length >= 2 && args[0] == "--integrity-check")
+{
+    Environment.Exit(await IntegrityCheck.RunAsync(args[1], args.Length > 2 ? int.Parse(args[2]) : 0,
+        args.Length > 3 ? double.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : 10,
+        args.Length > 4 ? long.Parse(args[4]) : 0, args.Length > 5 ? int.Parse(args[5]) : 1500));
+}
 if (args.Length == 1 && args[0] == "--cache-check")
 {
     await CacheCheck.RunAsync();

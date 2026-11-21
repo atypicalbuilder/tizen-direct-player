@@ -62,6 +62,25 @@ namespace Ru7100Probe
 
         private int LowPriorityCount => HighPriorityCount * 2;
 
+        /// How many pieces from the playhead on the torrent's storage can hold, when it is bounded (the rolling cache).
+        /// Requests then stay inside that window (and the edges): the playhead windows shrink to it when it is smaller
+        /// (large pieces), and nothing is fetched beyond it. The stock requester lets a peer with nothing to do in the
+        /// playhead window fetch any piece of the torrent, which suits whole-file storage; in a bounded cache those
+        /// pieces push out the ones about to be played and the download never reaches "buffer full". Null or zero:
+        /// the whole torrent.
+        public Func<int> StorageAhead { get; set; }
+
+        private int StorageLimit => Math.Max(0, StorageAhead?.Invoke() ?? 0);
+
+        /// The high and low priority windows, no larger than the storage ahead of the playhead.
+        private int HighWindow { get { var limit = StorageLimit; return limit > 0 ? Math.Min(HighPriorityCount, limit) : HighPriorityCount; } }
+        private int LowWindow { get { var limit = StorageLimit; return limit > 0 ? Math.Min(LowPriorityCount, limit) : LowPriorityCount; } }
+
+        /// Blocks to ask a picker for in one call. MonoTorrent's picker, given room for more than one piece, takes a run
+        /// of consecutive pieces that may continue past the end of the range it was given; with bounded storage one
+        /// piece per call keeps every request inside the range (the callers loop until the pipeline is full).
+        private int PickRoom(int room, int piece) => StorageLimit > 0 ? Math.Min(room, torrentData.SegmentsPerPiece(piece)) : room;
+
         /// Fill each peer's whole request pipeline (MonoTorrent sizes MaxPendingRequests by the peer's speed) for the
         /// playhead window and the edges. Upstream allows 2-4 outstanding 16 KiB blocks per peer there, which caps a peer
         /// at ~64 KiB per round trip: a 4 MiB first piece then takes seconds even from fast peers. Off = upstream.
@@ -123,7 +142,8 @@ namespace Ru7100Probe
             var allPeers = peers.ToArray().OrderBy(t => -t.Peer.DownloadSpeed).ToArray();
 
             var start = HighPriorityPieceIndex;
-            var end = Math.Min(torrentData.PieceCount - 1, start + HighPriorityCount - 1);
+            var highWindow = HighWindow;
+            var end = Math.Min(torrentData.PieceCount - 1, start + highWindow - 1);
             var bitfield = GenerateAlreadyHaves();
             if (bitfield.FirstFalse(start, end) != -1)
             {
@@ -132,8 +152,8 @@ namespace Ru7100Probe
                 {
                     if (HighPriorityPieceIndex > 0)
                         CancelOutsideEdges(peer.Peer, 0, HighPriorityPieceIndex - 1);
-                    if (HighPriorityPieceIndex + HighPriorityCount < bitfield.Length)
-                        CancelOutsideEdges(peer.Peer, HighPriorityPieceIndex + HighPriorityCount, bitfield.Length - 1);
+                    if (HighPriorityPieceIndex + highWindow < bitfield.Length)
+                        CancelOutsideEdges(peer.Peer, HighPriorityPieceIndex + highWindow, bitfield.Length - 1);
                 }
             }
 
@@ -170,9 +190,13 @@ namespace Ru7100Probe
 
             AddEdgeRequests(peer, available, allPeers);
 
-            var lowPriorityEnd = Math.Min(pieceCount - 1, HighPriorityPieceIndex + LowPriorityCount - 1);
+            var lowPriorityEnd = Math.Min(pieceCount - 1, HighPriorityPieceIndex + LowWindow - 1);
             AddRequests(peer, available, allPeers, HighPriorityPieceIndex, lowPriorityEnd, 1, Pipeline(peer, 3));
-            AddRequests(peer, available, allPeers, 0, pieceCount - 1, 1, 2);
+            var storageAhead = StorageLimit;
+            if (storageAhead <= 0)
+                AddRequests(peer, available, allPeers, 0, pieceCount - 1, 1, 2);
+            else if (storageAhead > LowPriorityCount)
+                AddRequests(peer, available, allPeers, HighPriorityPieceIndex, Math.Min(pieceCount - 1, HighPriorityPieceIndex + storageAhead - 1), 1, 2);
         }
 
         /// Edge pieces, last piece of each range first, at most 4 outstanding requests per peer for them.
@@ -201,7 +225,7 @@ namespace Ru7100Probe
                             continue;
                         }
                         var filtered = new BitField(haves).Not().And(available);
-                        var room = Math.Min(maxRequests, peer.MaxPendingRequests) - peer.AmRequestingPiecesCount;
+                        var room = PickRoom(Math.Min(maxRequests, peer.MaxPendingRequests) - peer.AmRequestingPiecesCount, piece);
                         if (room <= 0)
                             break;
                         if (pickBuffer.Length < room)
@@ -250,7 +274,7 @@ namespace Ru7100Probe
                 {
                     if (filtered == null)
                         filtered = GenerateAlreadyHaves().Not().And(available);
-                    var room = maxTotalRequests - peer.AmRequestingPiecesCount;
+                    var room = PickRoom(maxTotalRequests - peer.AmRequestingPiecesCount, startPieceIndex);
                     if (pickBuffer.Length < room)
                         pickBuffer = new PieceSegment[room];
                     var buffer = pickBuffer.AsSpan(0, room);
@@ -277,7 +301,7 @@ namespace Ru7100Probe
             if (HighPriorityPieceIndex >= startIndex && HighPriorityPieceIndex <= endIndex)
             {
                 var start = HighPriorityPieceIndex;
-                var end = Math.Min(endIndex, HighPriorityPieceIndex + HighPriorityCount - 1);
+                var end = Math.Min(endIndex, HighPriorityPieceIndex + HighWindow - 1);
                 for (int prioritised = start; prioritised <= start + 1 && prioritised <= end; prioritised++)
                 {
                     if (available[prioritised])
@@ -291,7 +315,7 @@ namespace Ru7100Probe
                 if ((requestCount = highPriorityPicker.PickPiece(peer, available, otherPeers, start, end, requests)) > 0)
                     return requestCount;
             }
-            var lowPriorityEndIndex = Math.Min(HighPriorityPieceIndex + LowPriorityCount, endIndex);
+            var lowPriorityEndIndex = Math.Min(StorageLimit > 0 ? HighPriorityPieceIndex + LowWindow - 1 : HighPriorityPieceIndex + LowPriorityCount, endIndex);
             if ((requestCount = lowPriorityPicker.PickPiece(peer, available, otherPeers, HighPriorityPieceIndex, lowPriorityEndIndex, requests)) > 0)
                 return requestCount;
             if (peer.AmRequestingPiecesCount < 2)

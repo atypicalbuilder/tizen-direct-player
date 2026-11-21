@@ -227,6 +227,60 @@ namespace Ru7100Probe
             catch (Exception) { return null; }
         }
 
+        /// Diagnostics (Mac integrity check): compares every piece the torrent marks as present with its SHA-1, read
+        /// back from the rolling cache. A piece that is evicted while it is being read is skipped, not counted.
+        internal CacheAudit AuditCache(string hash)
+        {
+            Entry entry;
+            lock (entries)
+                entries.TryGetValue((hash ?? "").ToLowerInvariant(), out entry);
+            var manager = entry?.Manager;
+            var cache = entry?.Cache;
+            if (manager == null || cache == null || !manager.HasMetadata)
+                return null;
+            var torrent = manager.Torrent;
+            var audit = new CacheAudit { PieceLength = torrent.PieceLength, Pieces = torrent.PieceCount, Cache = DescribeCache(manager) };
+            var hashes = torrent.CreatePieceHashes();
+            var buffer = new byte[torrent.PieceLength];
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+                for (var piece = 0; piece < torrent.PieceCount; piece++)
+                {
+                    if (!manager.Bitfield[piece])
+                        continue;
+                    var length = (int)Math.Min(torrent.PieceLength, torrent.Size - (long)piece * torrent.PieceLength);
+                    if (!cache.TryReadComplete(piece, buffer.AsMemory(0, length)))
+                    {
+                        audit.Incomplete++;
+                        continue;
+                    }
+                    audit.Checked++;
+                    if (!sha.ComputeHash(buffer, 0, length).AsSpan().SequenceEqual(hashes.GetHash(piece).V1Hash.Span))
+                        audit.Corrupt.Add(piece);
+                }
+            return audit;
+        }
+
+        /// The SHA-1 of one piece from the torrent's metadata (null when the hash is not registered).
+        internal byte[] PieceHashOf(string hash, int piece)
+        {
+            Entry entry;
+            lock (entries)
+                entries.TryGetValue((hash ?? "").ToLowerInvariant(), out entry);
+            var manager = entry?.Manager;
+            return manager == null || !manager.HasMetadata ? null : manager.Torrent.CreatePieceHashes().GetHash(piece).V1Hash.ToArray();
+        }
+
+        internal sealed class CacheAudit
+        {
+            public int PieceLength;
+            public int Pieces;
+            public int Checked;
+            /// Marked present, but not (or not yet) whole in the cache: evicted, or blocks MonoTorrent has not flushed.
+            public int Incomplete;
+            public readonly List<int> Corrupt = new List<int>();
+            public string Cache;
+        }
+
         /// StatsOf plus how many connected peers we are interested in, and how many of those unchoke us.
         public async Task<TorrentStats> StatsOfAsync(string hash)
         {
@@ -301,6 +355,8 @@ namespace Ru7100Probe
                     if (current != null)
                     {
                         current.EdgesOnly = false;   // a prefetched torrent streams normally from here
+                        var bounded = entry.Cache;
+                        current.StorageAhead = bounded == null ? (Func<int>)null : () => bounded.AheadSlots;
                         current.SeekToPosition(file, 0);
                     }
                     await ApplyPrioritiesAsync(entry).ConfigureAwait(false);
@@ -1315,7 +1371,7 @@ namespace Ru7100Probe
             if (cache == null)
                 return "off";
             var (stored, ahead, slots) = cache.Occupancy();
-            return $"{stored}/{slots} slots ahead={ahead}/{cache.AheadSlots} evicted={cache.Evictions} refetch={cache.Refetches} head={cache.ReadPosition}";
+            return $"{stored}/{slots} slots ahead={ahead}/{cache.AheadSlots} evicted={cache.Evictions} refetch={cache.Refetches} incomplete={cache.IncompleteReads} head={cache.ReadPosition}";
         }
 
         /// Tracker states and peer counts, so a stalled start on the TV can be diagnosed over the API.
