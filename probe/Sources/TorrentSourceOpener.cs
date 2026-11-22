@@ -729,15 +729,20 @@ namespace Ru7100Probe
                     else if (entry != null)
                     {
                         var state = entry.Manager.State;
-                        if (state == TorrentState.Paused || state == TorrentState.Stopped)
+                        if (entry.Started.IsCompleted && (state == TorrentState.Paused || state == TorrentState.Stopped))
                         {
                             try
                             {
-                                await entry.Manager.StartAsync().ConfigureAwait(false);
+                                entry.Started = entry.Manager.StartAsync();
+                                await entry.Started.ConfigureAwait(false);
                                 if (entry.Parked)
                                     Log($"restarted kept {hash}: {entry.Manager.Peers.Available} known peers");
                             }
-                            catch (Exception error) { Log("resume: " + error.Message); }
+                            catch
+                            {
+                                Release(entry);
+                                throw;
+                            }
                         }
                         entry.Parked = false;
                         return entry;
@@ -1742,6 +1747,7 @@ namespace Ru7100Probe
                     _ = task.ContinueWith(t => { var _ = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
                     token.ThrowIfCancellationRequested();
                 }
+                await task.ConfigureAwait(false);
             }
         }
     }

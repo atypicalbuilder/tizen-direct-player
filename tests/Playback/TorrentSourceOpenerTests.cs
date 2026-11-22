@@ -33,6 +33,16 @@ namespace Ru7100.Tests.Playback
         private static string TempRoot() => Path.Combine(Path.GetTempPath(), "ru7100-opener-" + Guid.NewGuid().ToString("N"));
 
         [Fact]
+        public async Task FailedTorrentStartReachesTheWaitingOpener()
+        {
+            var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var waiting = start.Task.WithCancellationCompat(CancellationToken.None);
+            var failure = new IOException("torrent start failed");
+            start.SetException(failure);
+            Assert.Same(failure, await Assert.ThrowsAsync<IOException>(() => waiting));
+        }
+
+        [Fact]
         public async Task DirectUrlsPassThroughAndRootIsSwept()
         {
             var root = TempRoot();
