@@ -365,6 +365,8 @@ namespace Ru7100Probe
                     // next episode, or a re-open of the same hash). The previous holder's server stops serving.
                     entry.ActiveOwner?.Preempt();
                     Stream stream = null;
+                    TorrentMediaServer server;
+                    OpenedTorrent opened = null;
                     try
                     {
                         // Created without MonoTorrent's prebuffer and warmed here instead, so a cancelled warm-up can
@@ -376,6 +378,13 @@ namespace Ru7100Probe
                         requester?.SetEdges(tail);
                         var timing = await PrebufferAsync(stream, manager, requester == null ? ((int, int)?)null : tail, settings.TailWaitAfterHead, token).ConfigureAwait(false);
                         Log($"prebuffered {hash} after {(DateTime.UtcNow - openStarted).TotalSeconds:0.0} s ({timing}): {DescribeSwarm(manager)}");
+                        var pieceLength = manager.Torrent.PieceLength;
+                        var offset = file.OffsetInTorrent;
+                        server = new TorrentMediaServer(stream, position =>
+                        {
+                            try { return manager.Bitfield[(int)((offset + position) / pieceLength)]; }
+                            catch (Exception) { return false; }
+                        }, (position, cached) => opened?.OnRange(position, cached));
                     }
                     catch
                     {
@@ -386,14 +395,6 @@ namespace Ru7100Probe
                         catch (Exception error) { Log("priorities: " + error.Message); }
                         throw;
                     }
-                    var pieceLength = manager.Torrent.PieceLength;
-                    var offset = file.OffsetInTorrent;
-                    OpenedTorrent opened = null;
-                    var server = new TorrentMediaServer(stream, position =>
-                    {
-                        try { return manager.Bitfield[(int)((offset + position) / pieceLength)]; }
-                        catch (Exception) { return false; }
-                    }, (position, cached) => opened?.OnRange(position, cached));
                     opened = new OpenedTorrent(this, entry, file, stream, server);
                     entry.ActiveOwner = opened;
                     Log($"opened {hash} after {(DateTime.UtcNow - openStarted).TotalSeconds:0.0} s file={file.Path} length={file.Length} {net.Describe()}");
