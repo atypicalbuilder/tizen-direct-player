@@ -191,6 +191,8 @@ namespace Ru7100Probe
             public int Refetches { get; private set; }
             /// Reads of a verified piece that stopped at bytes never written to its slot (it lost a slot while downloading).
             public int IncompleteReads { get; private set; }
+            /// Reads of a piece that is marked present but has no slot (see Read).
+            public int OrphanReads { get; private set; }
 
             public bool HasData { get { lock (gate) return pieceSlot != null && pieceSlot.Count > 0; } }
 
@@ -310,6 +312,16 @@ namespace Ru7100Probe
                         // Evicted (or never written): the bitfield is cleared on the engine thread; the short read
                         // makes a hash check fail, or the stream wait for the piece again.
                         Refetches++;
+                        if (!incomplete && MarkedPresent(missing))
+                        {
+                            // No slot, yet marked present: the piece lost its slot after its last block was stored
+                            // and before its hash result reached the engine's loop, so the eviction's clear ran first
+                            // and the result then marked it present. Nothing else would ever clear it: the stream
+                            // would fail on it at every attempt and the requester would never ask for it again.
+                            OrphanReads++;
+                            owner.Log($"piece {missing} is marked present but is not stored (it lost its slot before it was verified); fetching it again");
+                            BitfieldAccess.ClearPiece(manager, missing, owner.Log);
+                        }
                     }
                     return total;
                 }

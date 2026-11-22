@@ -72,6 +72,37 @@ namespace Ru7100.Tests.Sources
             Assert.False(torrent.Manager.Bitfield[3]);
         }
 
+        /// The last block of piece 5 is stored, and its hash is still on its way to the engine's loop when another
+        /// piece takes its slot. The eviction's "forget this piece" then runs before the hash result marks the piece as
+        /// present, so the piece stays marked with nothing stored: every read of it fails and it is never requested again.
+        [Fact]
+        public async Task APieceVerifiedAfterItLostItsSlotIsForgottenWhenItIsRead()
+        {
+            var (cache, file) = await CacheAsync(pieces: 8, slots: 4);
+            WriteBlocks(cache, file, 5, 0, 4);            // complete, hash pending
+            for (var piece = 0; piece < 3; piece++)
+                WriteBlocks(cache, file, piece, 0, 4);    // the cache is now full
+            WriteBlocks(cache, file, 3, 0, 1);            // takes piece 5's slot
+            Assert.Equal(1, cache.Evictions);
+            await Task.Delay(200);                        // the eviction's clear has run on the engine's loop
+            torrent.MarkPresent(5);                       // the hash result lands after it
+
+            Assert.Equal(0, ReadPiece(cache, file, 5).Read);
+            for (var waited = 0; waited < 2000 && torrent.Manager.Bitfield[5]; waited += 20)
+                await Task.Delay(20);
+            Assert.False(torrent.Manager.Bitfield[5], "the piece is marked present with nothing stored, so it is never downloaded again");
+            Assert.Equal(1, cache.OrphanReads);
+        }
+
+        [Fact]
+        public async Task ReadingAPieceThatIsNeitherStoredNorMarkedPresentReportsNothing()
+        {
+            var (cache, file) = await CacheAsync(pieces: 8, slots: 4);
+            WriteBlocks(cache, file, 1, 0, 4);
+            Assert.Equal(0, ReadPiece(cache, file, 6).Read);
+            Assert.Equal(0, cache.OrphanReads);
+        }
+
         [Fact]
         public async Task APieceThatIsStillDownloadingReadsShortWithoutBeingReported()
         {
