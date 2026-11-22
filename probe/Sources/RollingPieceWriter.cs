@@ -604,6 +604,8 @@ namespace Ru7100Probe
             {
                 var behind = (int)Math.Min(slotCount / 4, BehindBytes / pieceLength);
                 var pins = pinned.Count + (prefetchHold.IsCancellationRequested ? 0 : prefetched.Count);
+                if (IsPinned(PlayheadPiece()))
+                    pins--;   // the cursor already occupies the first slot of the request window
                 return Math.Max(2, slotCount - behind - pins - 2);
             }
 

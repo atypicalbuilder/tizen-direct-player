@@ -160,6 +160,7 @@ namespace Ru7100.Tests.Sources
             cache.Write(torrent.File, 0, new byte[1]);   // establish the geometry without pins
             var capacity = cache.AheadSlots;
             cache.Pin(torrent.Manager.Files[fileIndex], fileIndex == 0 ? 4 * Piece : Piece + 1);
+            cache.ReadPosition = 8L * Piece;   // count all edge pins outside the playhead
             Assert.Equal(capacity - expectedPins, cache.AheadSlots);
         }
 
@@ -168,6 +169,16 @@ namespace Ru7100.Tests.Sources
         {
             torrent = await TestTorrent.CreateAsync(Piece, 40, Piece, firstFileBytes: Piece / 2);
             Assert.Equal(1, TorrentFileEdges.HeadEnd(torrent.Manager.Files[1], Piece, Piece));
+        }
+
+        [Fact]
+        public async Task ThePinnedPlayheadCountsTowardTheRequestWindow()
+        {
+            var (cache, file) = await CacheAsync(pieces: 17, slots: 17, lastPieceBytes: Block);
+            cache.Pin(file, 4L * Piece);
+            // 17 slots less 4 for rewinds, 2 spare and 9 edge pins. The current piece is both a pin
+            // and part of the request window, so a range starting at piece 2 can already be in flight.
+            Assert.True(cache.AheadSlots >= 3, $"only {cache.AheadSlots} pieces requested at startup");
         }
 
         [Fact]
