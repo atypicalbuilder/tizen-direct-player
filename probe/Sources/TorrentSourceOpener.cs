@@ -704,19 +704,29 @@ namespace Ru7100Probe
                     Entry entry;
                     lock (entries)
                         entries.TryGetValue(hash, out entry);
-                    if (entry != null && entry.Removing)
-                        pendingRemoval = entry.Removal;
-                    else if (entry != null && !entry.Parking.IsCompleted)
-                        pendingRemoval = entry.Parking;
-                    else if (entry != null)
-                    {
+                    Task stopping = null;
+                    if (entry != null && !entry.Removing)
                         lock (entry)
                         {
-                            entry.Leases++;
-                            entry.LastUsed = DateTimeOffset.UtcNow;
-                            entry.Linger?.Cancel();
-                            entry.Linger = null;
+                            // Decided together with StopUnplayedAsync, which starts its stop under this lock: a manager
+                            // that is still stopping is neither Paused nor Stopped, so it would not be restarted below
+                            // and this lease would hold a torrent that never downloads.
+                            if (!entry.Parking.IsCompleted)
+                                stopping = entry.Parking;
+                            else
+                            {
+                                entry.Leases++;
+                                entry.LastUsed = DateTimeOffset.UtcNow;
+                                entry.Linger?.Cancel();
+                                entry.Linger = null;
+                            }
                         }
+                    if (entry != null && entry.Removing)
+                        pendingRemoval = entry.Removal;
+                    else if (stopping != null)
+                        pendingRemoval = stopping;
+                    else if (entry != null)
+                    {
                         var state = entry.Manager.State;
                         if (state == TorrentState.Paused || state == TorrentState.Stopped)
                         {
@@ -852,14 +862,32 @@ namespace Ru7100Probe
             try
             {
                 await Task.WhenAny(entry.Started, Task.Delay(TimeSpan.FromSeconds(10))).ConfigureAwait(false);
+                Task stop;
                 lock (entry)
+                {
                     if (entry.Leases > 0 || entry.Removing || cancelled.IsCancellationRequested)
                         return;
-                if (entry.Manager.State != TorrentState.Stopped)
-                    await entry.Manager.StopAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
-                lock (entry)
-                    if (entry.Leases > 0)
-                        return;   // re-opened meanwhile: AcquireAsync restarts it and its cache refills
+                    // A re-open waits for this (AcquireAsync) and then restarts the manager: a lease taken while the
+                    // manager was still stopping left it stopped, and the open failed or waited for nothing.
+                    entry.Parking = stop = StopAndReleaseAsync(entry);
+                }
+                await stop.ConfigureAwait(false);
+            }
+            catch (Exception error) { Log("stop unplayed: " + error.Message); }
+        }
+
+        /// Never faults: AcquireAsync awaits it.
+        private async Task StopAndReleaseAsync(Entry entry)
+        {
+            await Task.Yield();   // off the caller's lock
+            try
+            {
+                try
+                {
+                    if (entry.Manager.State != TorrentState.Stopped)
+                        await entry.Manager.StopAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+                }
+                catch (Exception error) { Log("stop unplayed: " + error.Message); }
                 var freed = entry.Cache?.AllocatedBytes ?? 0;
                 entry.Cache?.Release();
                 Log($"stopped unplayed {entry.Hash} for its linger" + (freed > 0 ? $", freed {freed / (1024 * 1024)} MB of cache" : ""));

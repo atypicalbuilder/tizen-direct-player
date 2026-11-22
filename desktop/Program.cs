@@ -35,6 +35,11 @@ if (args.Length >= 2 && args[0] == "--integrity-check")
         args.Length > 3 ? double.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : 10,
         args.Length > 4 ? long.Parse(args[4]) : 0, args.Length > 5 ? int.Parse(args[5]) : 1500));
 }
+if (args.Length >= 2 && args[0] == "--reopen-check")
+{
+    Environment.Exit(await ReopenCheck.RunAsync(args[1], args.Length > 2 ? int.Parse(args[2]) : 0, args.Length > 3 ? int.Parse(args[3]) : 3,
+        args.Length > 4 ? double.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture) : 2));
+}
 if (args.Length == 1 && args[0] == "--cache-check")
 {
     await CacheCheck.RunAsync();
