@@ -1371,7 +1371,7 @@ namespace Ru7100Probe
             if (cache == null)
                 return "off";
             var (stored, ahead, slots) = cache.Occupancy();
-            return $"{stored}/{slots} slots ahead={ahead}/{cache.AheadSlots} evicted={cache.Evictions} refetch={cache.Refetches} incomplete={cache.IncompleteReads} head={cache.ReadPosition}";
+            return $"{stored}/{slots} slots ahead={ahead}/{cache.AheadSlots} evicted={cache.Evictions} refetch={cache.Refetches} incomplete={cache.IncompleteReads} orphan={cache.OrphanReads} head={cache.ReadPosition}";
         }
 
         /// Tracker states and peer counts, so a stalled start on the TV can be diagnosed over the API.
