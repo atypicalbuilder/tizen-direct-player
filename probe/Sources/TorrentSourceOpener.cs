@@ -684,6 +684,7 @@ namespace Ru7100Probe
             public CancellationTokenSource Linger;
             public Task Removal;
             public bool Removing;
+            public readonly SemaphoreSlim ThrottleGate = new SemaphoreSlim(1, 1);
             public readonly SemaphoreSlim StreamGate = new SemaphoreSlim(1, 1);
             public readonly Dictionary<string, int> Wanted = new Dictionary<string, int>(StringComparer.Ordinal);
             public OpenedTorrent ActiveOwner;
@@ -1491,7 +1492,7 @@ namespace Ru7100Probe
             private int stopped;
 
             private readonly CancellationTokenSource monitor = new CancellationTokenSource();
-            private bool throttled;
+            private bool Throttled => Entry.Manager.Settings.MaximumDownloadRate == 1024;
 
             public OpenedTorrent(TorrentSourceOpener owner, Entry entry, ITorrentManagerFile file, Stream stream, TorrentMediaServer server)
             {
@@ -1516,15 +1517,15 @@ namespace Ru7100Probe
                     catch (OperationCanceledException) { break; }
                     try
                     {
-                        if (!throttled)
+                        if (!Throttled)
                             owner.net.Sample(Entry.Manager.Monitor.DownloadRate);
                         cache.ReadPosition = File.OffsetInTorrent + stream.Position;
                         var (_, ahead, _) = cache.Occupancy();
                         var limit = cache.AheadSlots;
                         var playhead = Playhead();
                         long pieceLength = Entry.Manager.Torrent?.PieceLength ?? 0;
-                        var want = CacheThrottle.Decide(throttled, ahead, limit, playhead.Contiguous, pieceLength);
-                        if (want != throttled)
+                        var want = CacheThrottle.Decide(Throttled, ahead, limit, playhead.Contiguous, pieceLength);
+                        if (want != Throttled)
                             await SetThrottleAsync(want, playhead).ConfigureAwait(false);
                         // The aggregate RAM cap, checked while this cache fills (at linger start it is still nearly empty).
                         if (++ticks % 5 == 0)
@@ -1533,7 +1534,7 @@ namespace Ru7100Probe
                     catch (ObjectDisposedException) { break; }
                     catch (Exception error) { owner.Log("cache monitor: " + error.Message); }
                 }
-                if (throttled)
+                if (Throttled)
                 {
                     try { await SetThrottleAsync(false).ConfigureAwait(false); } catch (Exception) { }
                 }
@@ -1541,13 +1542,22 @@ namespace Ru7100Probe
 
             private async Task SetThrottleAsync(bool on, (int FirstMissing, long Contiguous)? playhead = null)
             {
-                var manager = Entry.Manager;
-                var builder = new TorrentSettingsBuilder(manager.Settings) { MaximumDownloadRate = on ? 1024 : 0 };
-                await manager.UpdateSettingsAsync(builder.ToSettings()).ConfigureAwait(false);
-                throttled = on;
-                var where = playhead.HasValue ? $" (contiguous {playhead.Value.Contiguous / 1024} KiB, first missing piece {playhead.Value.FirstMissing})" : "";
-                owner.Log((on ? "buffer full, download paused" : "buffer draining, download resumed") + " for " + Entry.Hash + where);
-                PlaybackTimeline.Shared.Add("throttle", (on ? "on " : "off ") + Entry.Hash + where);
+                // All streams for this torrent change the same manager setting. A late continuation from an
+                // older update must never leave an uncached range believing an installed cap has been lifted.
+                await Entry.ThrottleGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (Throttled == on || (on && Preempted))
+                        return;
+                    var manager = Entry.Manager;
+                    var builder = new TorrentSettingsBuilder(manager.Settings) { MaximumDownloadRate = on ? 1024 : 0 };
+                    await manager.UpdateSettingsAsync(builder.ToSettings()).ConfigureAwait(false);
+                    var where = playhead.HasValue ? $" (contiguous {playhead.Value.Contiguous / 1024} KiB, first missing piece {playhead.Value.FirstMissing})" : "";
+                    owner.Log((on ? "buffer full, download paused" : "buffer draining, download resumed") + " for " + Entry.Hash + where);
+                    PlaybackTimeline.Shared.Add("throttle", (on ? "on " : "off ") + Entry.Hash + where);
+                }
+                catch (Exception error) { owner.Log("throttle: " + error.Message); }
+                finally { Entry.ThrottleGate.Release(); }
             }
 
             /// A range started (media server): move the cache's playhead now, and lift the throttle at once when the
@@ -1557,12 +1567,8 @@ namespace Ru7100Probe
                 var cache = Entry.Cache;
                 if (cache != null)
                     cache.ReadPosition = File.OffsetInTorrent + position;
-                if (!cached && throttled && !Preempted)
-                    _ = Task.Run(async () =>
-                    {
-                        try { await SetThrottleAsync(false).ConfigureAwait(false); }
-                        catch (Exception error) { owner.Log("throttle: " + error.Message); }
-                    });
+                if (!cached && !Preempted)
+                    _ = SetThrottleAsync(false);   // queues behind an enable that is still in flight
             }
 
             public Entry Entry { get; }
