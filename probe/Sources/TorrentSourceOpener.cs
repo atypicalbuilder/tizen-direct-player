@@ -357,6 +357,7 @@ namespace Ru7100Probe
                         current.EdgesOnly = false;   // a prefetched torrent streams normally from here
                         var bounded = entry.Cache;
                         current.StorageAhead = bounded == null ? (Func<int>)null : () => bounded.AheadSlots;
+                        current.PlayheadMoved = bounded == null ? (Action<long>)null : position => bounded.ReadPosition = position;
                         current.SeekToPosition(file, 0);
                     }
                     await ApplyPrioritiesAsync(entry).ConfigureAwait(false);

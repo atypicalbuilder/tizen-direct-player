@@ -70,7 +70,17 @@ namespace Ru7100Probe
         /// the whole torrent.
         public Func<int> StorageAhead { get; set; }
 
-        private int StorageLimit => Math.Max(0, StorageAhead?.Invoke() ?? 0);
+        /// Never fewer than two pieces: MonoTorrent's stream hands out the end of a piece only once the next piece is
+        /// verified (a read that ends on, or crosses, the boundary waits for both), so a window of the playhead's piece
+        /// alone would wait forever for a piece it never asks for.
+        private int StorageLimit
+        {
+            get
+            {
+                var limit = StorageAhead?.Invoke() ?? 0;
+                return limit > 0 ? Math.Max(2, limit) : 0;
+            }
+        }
 
         /// The high and low priority windows, no larger than the storage ahead of the playhead.
         private int HighWindow { get { var limit = StorageLimit; return limit > 0 ? Math.Min(HighPriorityCount, limit) : HighPriorityCount; } }
@@ -112,6 +122,10 @@ namespace Ru7100Probe
         }
 
         private readonly object edgeGate = new object();
+
+        /// Called with the torrent offset the stream reads next, after every read and seek (the rolling cache keeps the
+        /// pieces under it; its own once-a-second look at the stream is too late when it holds only a few pieces).
+        public Action<long> PlayheadMoved { get; set; }
 
         /// Request only the edge ranges (a prefetched torrent with no stream): no playhead window, no background pieces,
         /// so a prefetch costs the head and tail it asked for and little more RAM. Cleared when a stream opens.
@@ -336,6 +350,8 @@ namespace Ru7100Probe
                 HighPriorityPieceIndex = position >= file.Length
                     ? file.EndPieceIndex
                     : torrentData.ByteOffsetToPieceIndex(position + file.OffsetInTorrent);
+            try { PlayheadMoved?.Invoke(file.OffsetInTorrent + Math.Min(position, file.Length)); }
+            catch (Exception) { }
         }
 
         public bool ValidatePiece(IRequester peer, PieceSegment blockInfo, out bool pieceComplete, HashSet<IRequester> peersInvolved)

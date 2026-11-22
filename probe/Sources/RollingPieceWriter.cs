@@ -225,18 +225,14 @@ namespace Ru7100Probe
                 }
             }
 
-            /// Slots available for buffering ahead of the playhead (capacity minus the rewind window and pins).
+            /// Slots available for buffering ahead of the playhead (capacity minus the rewind window and pins). Never
+            /// fewer than two: the stream needs the piece after the playhead's before it can finish the playhead's.
             public int AheadSlots
             {
                 get
                 {
                     lock (gate)
-                    {
-                        if (pieceLength == 0)
-                            return 0;
-                        var behind = (int)Math.Min(slotCount / 4, BehindBytes / pieceLength);
-                        return Math.Max(1, slotCount - behind - pinned.Count - 2);
-                    }
+                        return pieceLength == 0 ? 0 : AheadSlotsLocked();
                 }
             }
 
@@ -566,7 +562,7 @@ namespace Ru7100Probe
             private int AheadSlotsLocked()
             {
                 var behind = (int)Math.Min(slotCount / 4, BehindBytes / pieceLength);
-                return Math.Max(1, slotCount - behind - pinned.Count - 2);
+                return Math.Max(2, slotCount - behind - pinned.Count - 2);
             }
 
             // Must hold gate.

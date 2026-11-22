@@ -115,6 +115,16 @@ namespace Ru7100.Tests.Sources
                 Assert.Equal((Piece, true), ReadPiece(cache, file, piece));
         }
 
+        /// Four slots, two of them for the file's pinned first and last piece: what is left must still count as room
+        /// for the playhead's piece and the next one, which the stream needs to finish the first.
+        [Fact]
+        public async Task ACacheOfAFewLargePiecesStillBuffersThePieceAfterThePlayhead()
+        {
+            var (cache, file) = await CacheAsync(pieces: 16, slots: 4);
+            cache.Pin(file, Piece);
+            Assert.Equal(2, cache.AheadSlots);
+        }
+
         [Fact]
         public async Task ReadingAPieceThatIsNeitherStoredNorMarkedPresentReportsNothing()
         {

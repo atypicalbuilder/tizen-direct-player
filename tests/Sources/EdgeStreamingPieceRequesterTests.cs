@@ -99,6 +99,33 @@ namespace Ru7100.Tests.Sources
             Assert.All(requested, piece => Assert.InRange(piece, Head, Head + 9));
         }
 
+        /// MonoTorrent's stream cannot hand out the end of a piece before the next piece is verified (a read that ends
+        /// on, or crosses, the piece boundary waits for both). A cache of a few very large pieces reports room for one
+        /// piece ahead; a window of only the playhead's piece then never asks for the piece the stream is waiting for.
+        [Fact]
+        public async Task ThePieceAfterThePlayheadIsAlwaysFetchedHoweverSmallTheStorage()
+        {
+            var requested = await RequestsAsync(() => 1, present: 1);
+            Assert.Contains(Head + 1, requested);
+            Assert.All(requested, piece => Assert.Equal(Head + 1, piece));
+        }
+
+        /// The cache protects the pieces under the playhead from eviction. It learned the playhead once a second; in
+        /// a cache of a few large pieces that is late: the requester already asks for the piece after the next, and its
+        /// first block found every slot protected.
+        [Fact]
+        public async Task EveryReadAndSeekOfTheStreamReportsThePlayhead()
+        {
+            using var torrent = await TestTorrent.CreateAsync(4 * 16384, Pieces, 4 * 16384);
+            var reported = new List<long>();
+            var requester = new EdgeStreamingPieceRequester { PlayheadMoved = reported.Add };
+            requester.Initialise(new Data { Files = torrent.Manager.Files.ToList() }, new Enqueuer(), new ReadOnlyBitField[] { new BitField(Pieces) });
+            requester.SeekToPosition(torrent.File, 5L * 4 * 16384);
+            requester.ReadToPosition(torrent.File, 5L * 4 * 16384 + 65536);
+            Assert.Equal(new[] { 5L * 4 * 16384, 5L * 4 * 16384 + 65536 }, reported);
+            Assert.Equal(6, requester.HighPriorityPieceIndex);
+        }
+
         [Fact]
         public async Task WholeFileStorageKeepsTheStockPlayheadWindows()
         {
