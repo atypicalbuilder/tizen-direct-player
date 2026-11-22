@@ -501,6 +501,25 @@ namespace Ru7100.Tests.Utp
     public class UtpUdpSocketTests
     {
         [Fact]
+        public async Task DisposedDatagramConsumerDoesNotStopOtherPeerConnections()
+        {
+            using var server = new UtpUdpSocket(new IPEndPoint(IPAddress.Loopback, 0));
+            using var client = new UtpUdpSocket(new IPEndPoint(IPAddress.Loopback, 0));
+            var delivered = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.OtherDatagram = (buffer, offset, count, from) =>
+            {
+                delivered.TrySetResult(true);
+                throw new ObjectDisposedException("DHT consumer");
+            };
+            server.Start();
+            client.Start();
+            await client.SendAsync(new byte[] { (byte)'d' }, server.LocalEndPoint);
+            await delivered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            var peer = client.Context.Connect(server.LocalEndPoint);
+            await peer.ConnectTask.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        [Fact]
         public async Task LoopbackTransferInBothDirectionsOverRealUdp()
         {
             using var server = new UtpUdpSocket(new IPEndPoint(IPAddress.Loopback, 0));

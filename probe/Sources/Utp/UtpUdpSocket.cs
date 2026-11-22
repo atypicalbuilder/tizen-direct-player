@@ -152,7 +152,7 @@ namespace Ru7100Probe.Utp
                         break;
                     try { Context.Flush(); } catch (Exception) { }
                 }
-                catch (ObjectDisposedException) { break; }
+                catch (ObjectDisposedException) when (disposed) { break; }
                 catch (Exception error)
                 {
                     LastError = "receive: " + error.GetType().Name + " " + error.Message;
