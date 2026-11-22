@@ -82,9 +82,12 @@ namespace Ru7100.Tests.Sources
             WriteBlocks(cache, file, 5, 0, 4);            // complete, hash pending
             for (var piece = 0; piece < 3; piece++)
                 WriteBlocks(cache, file, piece, 0, 4);    // the cache is now full
+            torrent.MarkPresent(5);                       // only so the test can see the eviction's clear run
             WriteBlocks(cache, file, 3, 0, 1);            // takes piece 5's slot
             Assert.Equal(1, cache.Evictions);
-            await Task.Delay(200);                        // the eviction's clear has run on the engine's loop
+            for (var waited = 0; waited < 5000 && torrent.Manager.Bitfield[5]; waited += 20)
+                await Task.Delay(20);
+            Assert.False(torrent.Manager.Bitfield[5]);    // the eviction's clear has run on the engine's loop
             torrent.MarkPresent(5);                       // the hash result lands after it
 
             Assert.Equal(0, ReadPiece(cache, file, 5).Read);
