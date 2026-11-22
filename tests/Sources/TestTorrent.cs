@@ -20,7 +20,7 @@ namespace Ru7100.Tests.Sources
         public ITorrentManagerFile File => Manager.Files[0];
         public string Directory => Path.Combine(root, "data");
 
-        public static async Task<TestTorrent> CreateAsync(int pieceLength, int pieces, long lastPieceBytes)
+        public static async Task<TestTorrent> CreateAsync(int pieceLength, int pieces, long lastPieceBytes, int firstFilePieces = 0)
         {
             var test = new TestTorrent();
             System.IO.Directory.CreateDirectory(test.root);
@@ -31,6 +31,21 @@ namespace Ru7100.Tests.Sources
                 { "length", (BEncodedNumber)((long)pieceLength * (pieces - 1) + lastPieceBytes) },
                 { "pieces", new BEncodedString(new byte[20 * pieces]) },
             };
+            if (firstFilePieces > 0)
+            {
+                BEncodedDictionary Episode(int number, long length) => new BEncodedDictionary
+                {
+                    { "length", (BEncodedNumber)length },
+                    { "path", new BEncodedList { (BEncodedString)("episode" + number + ".mkv") } },
+                };
+                var firstLength = (long)firstFilePieces * pieceLength;
+                info.Remove("length");
+                info.Add("files", new BEncodedList
+                {
+                    Episode(1, firstLength),
+                    Episode(2, (long)(pieces - 1) * pieceLength + lastPieceBytes - firstLength),
+                });
+            }
             test.engine = new ClientEngine(new EngineSettingsBuilder
             {
                 CacheDirectory = Path.Combine(test.root, "engine"),

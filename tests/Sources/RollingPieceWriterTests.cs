@@ -129,6 +129,26 @@ namespace Ru7100.Tests.Sources
         }
 
         [Fact]
+        public async Task SeasonPackPrefetchCannotEvictTheTwoPiecesBeingRead()
+        {
+            torrent = await TestTorrent.CreateAsync(Piece, 16, Piece, firstFilePieces: 8);
+            var writer = new RollingPieceWriter(Factories.Default.CreatePieceWriter(4));
+            var cache = writer.Register(torrent.Directory, torrent.Manager, null, 5L * Piece);
+            var episode = torrent.File;
+            var next = torrent.Manager.Files[1];
+            cache.Pin(episode, Piece);
+            cache.ReadPosition = 2L * Piece;
+            foreach (var piece in new[] { 2, 3, 0, 7 })
+                WriteBlocks(cache, episode, piece, 0, 4);
+
+            cache.Pin(next, Piece, keepExisting: true);
+            WriteBlocks(cache, next, 0, 0, 4);
+            WriteBlocks(cache, next, 7, 0, 4);
+            Assert.Equal((Piece, true), ReadPiece(cache, episode, 2));
+            Assert.Equal((Piece, true), ReadPiece(cache, episode, 3));
+        }
+
+        [Fact]
         public async Task ReadingAPieceThatIsNeitherStoredNorMarkedPresentReportsNothing()
         {
             var (cache, file) = await CacheAsync(pieces: 8, slots: 4);

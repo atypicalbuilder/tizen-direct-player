@@ -554,7 +554,12 @@ namespace Ru7100Probe
                     }
                 }
                 if (best < 0)
-                    best = pieceSlot.Keys.First(p => p != incoming);
+                {
+                    // Even when every slot is protected, preserve the two pieces needed by the outstanding read.
+                    // There are at least four slots. Sacrifice the last write before a pin, then the most distant pin.
+                    best = pieceSlot.Keys.Where(p => p < head || p > head + 1)
+                        .OrderBy(p => pinned.Contains(p)).ThenByDescending(p => Math.Abs((long)p - head)).First();
+                }
                 return best;
             }
 
