@@ -53,6 +53,44 @@ namespace Ru7100.Tests.Playback
         }
 
 
+        /// The torrent's stream fails a read when a piece is marked present but the cache does not hold all of it (a
+        /// stopped torrent's cache was released while the piece was half downloaded, and the rest arrived after the
+        /// restart). The cache then forgets the piece and it is downloaded again, so the next read succeeds.
+        private sealed class MissThenDataStream : MemoryStream
+        {
+            public int Misses;
+            public MissThenDataStream(int misses) : base(new byte[64]) { Misses = misses; }
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            {
+                if (Misses > 0)
+                {
+                    Misses--;
+                    return Task.FromException<int>(new InvalidOperationException("Could not read the requested data from the torrent"));
+                }
+                return base.ReadAsync(buffer, offset, count, cancellationToken);
+            }
+        }
+
+        [Fact]
+        public async Task PrebufferReadsAgainAfterAReadMissInsteadOfFailingTheOpen()
+        {
+            using (var stream = new MissThenDataStream(misses: 2))
+            {
+                var timing = await TorrentSourceOpener.PrebufferAsync(stream, null, null, TimeSpan.Zero, CancellationToken.None);
+                Assert.StartsWith("head", timing);
+                Assert.Equal(0, stream.Misses);
+                Assert.Equal(0, stream.Position);
+            }
+        }
+
+        [Fact]
+        public async Task PrebufferGivesUpOnAHeadThatKeepsMissing()
+        {
+            using (var stream = new MissThenDataStream(misses: 1000))
+                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    TorrentSourceOpener.PrebufferAsync(stream, null, null, TimeSpan.Zero, CancellationToken.None));
+        }
+
         [Fact]
         public async Task WarmEngineIsAnchoredSoItKeepsRunningWithoutTorrents()
         {

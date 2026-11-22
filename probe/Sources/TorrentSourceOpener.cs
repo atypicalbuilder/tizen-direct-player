@@ -620,15 +620,32 @@ namespace Ru7100Probe
         /// pieces are present, or <paramref name="tailWait"/> after the head when the tail is slow. Never seeks or reads
         /// the stream at the tail: that would move the playhead priority there and cancel the head's requests. Without the
         /// edge requester (MonoTorrent internals changed) only the head is awaited, as before.
-        private static async Task<string> PrebufferAsync(Stream stream, TorrentManager manager, (int Start, int End)? tail, TimeSpan tailWait,
+        internal static async Task<string> PrebufferAsync(Stream stream, TorrentManager manager, (int Start, int End)? tail, TimeSpan tailWait,
             CancellationToken token)
         {
             var timer = System.Diagnostics.Stopwatch.StartNew();
             var buffer = new byte[1];
-            stream.Seek(0, SeekOrigin.Begin);
-            var read = stream.ReadAsync(buffer, 0, 1, token);
-            await read.WithCancellationCompat(token).ConfigureAwait(false);
-            if (await read.ConfigureAwait(false) == 0 && stream.Length > 0)
+            int count;
+            for (var misses = 0; ; misses++)
+            {
+                stream.Seek(0, SeekOrigin.Begin);
+                var read = stream.ReadAsync(buffer, 0, 1, token);
+                try
+                {
+                    await read.WithCancellationCompat(token).ConfigureAwait(false);
+                    count = await read.ConfigureAwait(false);
+                    break;
+                }
+                catch (InvalidOperationException error) when (!(error is ObjectDisposedException) && misses < TorrentMediaServer.ReadMissRetries
+                    && !token.IsCancellationRequested)
+                {
+                    // The head piece is marked present but the cache does not hold all of it (its cache was released
+                    // while it was half downloaded, or it lost its slot): the cache has just forgotten it, so the next
+                    // read waits for it to download again, as the media server's ranges do.
+                    await Task.Delay(250, token).ConfigureAwait(false);
+                }
+            }
+            if (count == 0 && stream.Length > 0)
                 throw new IOException("The torrent stream ended early.");
             stream.Seek(0, SeekOrigin.Begin);
             var head = timer.Elapsed.TotalSeconds;
