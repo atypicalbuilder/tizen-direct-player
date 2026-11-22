@@ -9,7 +9,7 @@ using MonoTorrent.Client;
 
 namespace Ru7100.Tests.Sources
 {
-    /// A one-file torrent registered with an engine that opens no ports: real MonoTorrent objects (manager, file,
+    /// A test torrent registered with an engine that opens no ports: real MonoTorrent objects (manager, file,
     /// bitfields) for tests of the code that sits between MonoTorrent and the player. Its piece hashes are zeros.
     internal sealed class TestTorrent : IDisposable
     {
@@ -20,7 +20,7 @@ namespace Ru7100.Tests.Sources
         public ITorrentManagerFile File => Manager.Files[0];
         public string Directory => Path.Combine(root, "data");
 
-        public static async Task<TestTorrent> CreateAsync(int pieceLength, int pieces, long lastPieceBytes, int firstFilePieces = 0)
+        public static async Task<TestTorrent> CreateAsync(int pieceLength, int pieces, long lastPieceBytes, long firstFileBytes = 0)
         {
             var test = new TestTorrent();
             System.IO.Directory.CreateDirectory(test.root);
@@ -31,19 +31,18 @@ namespace Ru7100.Tests.Sources
                 { "length", (BEncodedNumber)((long)pieceLength * (pieces - 1) + lastPieceBytes) },
                 { "pieces", new BEncodedString(new byte[20 * pieces]) },
             };
-            if (firstFilePieces > 0)
+            if (firstFileBytes > 0)
             {
                 BEncodedDictionary Episode(int number, long length) => new BEncodedDictionary
                 {
                     { "length", (BEncodedNumber)length },
                     { "path", new BEncodedList { (BEncodedString)("episode" + number + ".mkv") } },
                 };
-                var firstLength = (long)firstFilePieces * pieceLength;
                 info.Remove("length");
                 info.Add("files", new BEncodedList
                 {
-                    Episode(1, firstLength),
-                    Episode(2, (long)(pieces - 1) * pieceLength + lastPieceBytes - firstLength),
+                    Episode(1, firstFileBytes),
+                    Episode(2, (long)(pieces - 1) * pieceLength + lastPieceBytes - firstFileBytes),
                 });
             }
             test.engine = new ClientEngine(new EngineSettingsBuilder

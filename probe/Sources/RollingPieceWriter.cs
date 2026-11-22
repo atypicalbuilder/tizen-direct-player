@@ -12,6 +12,21 @@ using ReusableTasks;
 
 namespace Ru7100Probe
 {
+    internal static class TorrentFileEdges
+    {
+        public static int HeadEnd(ITorrentManagerFile file, long bytes, int pieceLength)
+        {
+            var headBytes = Math.Min(file.Length, Math.Max(1, bytes));
+            return (int)((file.OffsetInTorrent + headBytes - 1) / pieceLength);
+        }
+
+        public static int TailStart(ITorrentManagerFile file, long bytes, int pieceLength)
+        {
+            var start = Math.Max(0, file.Length - Math.Max(1, bytes));
+            return (int)((file.OffsetInTorrent + start) / pieceLength);
+        }
+    }
+
     /// Bounded storage for streaming torrents on the TV, whose internal storage is too small for a whole movie.
     ///
     /// MonoTorrent's default writer stores every downloaded byte at its file offset, so a 6 GB movie needs 6 GB.
@@ -273,12 +288,12 @@ namespace Ru7100Probe
             private void PinEdges(ITorrentManagerFile file, long bytes, HashSet<int> target)
             {
                 EnsureGeometry();
-                var count = (int)Math.Max(1, bytes / pieceLength);
-                for (var i = 0; i < count; i++)
-                {
-                    target.Add(file.StartPieceIndex + i);
-                    target.Add(file.EndPieceIndex - i);
-                }
+                var headEnd = TorrentFileEdges.HeadEnd(file, bytes, pieceLength);
+                for (var piece = file.StartPieceIndex; piece <= headEnd; piece++)
+                    target.Add(piece);
+                var tailStart = TorrentFileEdges.TailStart(file, bytes, pieceLength);
+                for (var piece = tailStart; piece <= file.EndPieceIndex; piece++)
+                    target.Add(piece);
             }
 
             private bool IsPinned(int piece) =>

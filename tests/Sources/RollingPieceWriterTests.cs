@@ -132,7 +132,7 @@ namespace Ru7100.Tests.Sources
         [Fact]
         public async Task SeasonPackPrefetchCannotEvictTheTwoPiecesBeingRead()
         {
-            torrent = await TestTorrent.CreateAsync(Piece, 16, Piece, firstFilePieces: 8);
+            torrent = await TestTorrent.CreateAsync(Piece, 16, Piece, firstFileBytes: 8L * Piece);
             var writer = new RollingPieceWriter(Factories.Default.CreatePieceWriter(4));
             var cache = writer.Register(torrent.Directory, torrent.Manager, null, 5L * Piece);
             var episode = torrent.File;
@@ -149,10 +149,31 @@ namespace Ru7100.Tests.Sources
             Assert.Equal((Piece, true), ReadPiece(cache, episode, 3));
         }
 
+        [Theory]
+        [InlineData(0, 1)]   // the entire first file occupies half a piece
+        [InlineData(1, 4)]   // the second file begins midway through that same piece
+        public async Task PinsCoverOnlyTheFileBytesAtBothEdges(int fileIndex, int expectedPins)
+        {
+            torrent = await TestTorrent.CreateAsync(Piece, 40, Piece, firstFileBytes: Piece / 2);
+            var writer = new RollingPieceWriter(Factories.Default.CreatePieceWriter(4));
+            var cache = writer.Register(torrent.Directory, torrent.Manager, null, 32L * Piece);
+            cache.Write(torrent.File, 0, new byte[1]);   // establish the geometry without pins
+            var capacity = cache.AheadSlots;
+            cache.Pin(torrent.Manager.Files[fileIndex], fileIndex == 0 ? 4 * Piece : Piece + 1);
+            Assert.Equal(capacity - expectedPins, cache.AheadSlots);
+        }
+
+        [Fact]
+        public async Task PrefetchIncludesTheWholeHeadOfAnUnalignedEpisode()
+        {
+            torrent = await TestTorrent.CreateAsync(Piece, 40, Piece, firstFileBytes: Piece / 2);
+            Assert.Equal(1, TorrentFileEdges.HeadEnd(torrent.Manager.Files[1], Piece, Piece));
+        }
+
         [Fact]
         public async Task ReleasingPrefetchedEpisodeRestoresPlaybackBufferCapacity()
         {
-            torrent = await TestTorrent.CreateAsync(Piece, 32, Piece, firstFilePieces: 16);
+            torrent = await TestTorrent.CreateAsync(Piece, 32, Piece, firstFileBytes: 16L * Piece);
             var writer = new RollingPieceWriter(Factories.Default.CreatePieceWriter(4));
             var cache = writer.Register(torrent.Directory, torrent.Manager, null, 20L * Piece);
             cache.Pin(torrent.File, Piece);

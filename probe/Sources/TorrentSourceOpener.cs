@@ -506,8 +506,7 @@ namespace Ru7100Probe
             var metadataAt = timer.Elapsed.TotalSeconds;
             var shared = entry.ActiveOwner != null;   // a file of this torrent is playing (season pack)
             var pieceLength = manager.Torrent.PieceLength;
-            var headCount = (int)Math.Max(1, (settings.PrefetchHeadBytes + pieceLength - 1) / pieceLength);
-            var head = (Start: file.StartPieceIndex, End: Math.Min(file.EndPieceIndex, file.StartPieceIndex + headCount - 1));
+            var head = (Start: file.StartPieceIndex, End: TorrentFileEdges.HeadEnd(file, settings.PrefetchHeadBytes, pieceLength));
             var tail = TailPieces(manager, file);
             var requester = EdgeStreamingPieceRequester.Of(manager);
             lock (entry)
@@ -614,9 +613,7 @@ namespace Ru7100Probe
         /// Torrent pieces holding the file's last TailPrefetchBytes (at least the last piece).
         private (int Start, int End) TailPieces(TorrentManager manager, ITorrentManagerFile file)
         {
-            var start = Math.Max(0, file.Length - Math.Max(1, settings.TailPrefetchBytes));
-            var first = manager.Torrent.ByteOffsetToPieceIndex(file.OffsetInTorrent + start);
-            return (Math.Max(file.StartPieceIndex, Math.Min(first, file.EndPieceIndex)), file.EndPieceIndex);
+            return (TorrentFileEdges.TailStart(file, settings.TailPrefetchBytes, manager.Torrent.PieceLength), file.EndPieceIndex);
         }
 
         /// Head and tail fetched together. Done when the first piece is verified (proof the swarm delivers) and the tail
