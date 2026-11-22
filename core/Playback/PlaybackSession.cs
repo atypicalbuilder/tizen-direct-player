@@ -237,7 +237,7 @@ namespace Ru7100.Core.Playback
                 player.Pause();
                 session.UserPaused = true;
                 session.Health = null;
-                session.LastPositionMs = Math.Max(0, player.PositionMs);
+                session.LastPositionMs = ReadResumePosition(session);
                 var snapshot = Snapshot(session);
                 Enqueue(session, t => services.Progress.PausedAsync(snapshot.Meta, snapshot.Video, snapshot.Position, snapshot.Duration, t));
                 await PersistAsync(token).ConfigureAwait(false);
@@ -386,6 +386,19 @@ namespace Ru7100.Core.Playback
         public Task SeekRelativeAsync(long deltaMs, CancellationToken token) =>
             SeekAsync(Math.Max(0, player.PositionMs + deltaMs), token);
 
+        private static bool IsCrediblePosition(SessionRecord session, long position, long duration) =>
+            duration > 0 && position >= 0
+            && (session.DurationMs <= 0 || Math.Abs(duration - session.DurationMs) < 5000)
+            && position >= session.LastPositionMs - 3000;
+
+        private long ReadResumePosition(SessionRecord session)
+        {
+            var position = SafePlayer(() => player.PositionMs, 0L);
+            var duration = SafePlayer(() => player.DurationMs, 0L);
+            return position > 0 && (IsCrediblePosition(session, position, duration) || (session.DurationMs == 0 && duration == 0))
+                ? position : session.LastPositionMs;
+        }
+
         /// Replaces the active session's source with one the user picked, resuming at the current position.
         public async Task<PlayResult> SwitchSourceAsync(StreamCandidate candidate, CancellationToken token)
         {
@@ -398,9 +411,7 @@ namespace Ru7100.Core.Playback
             try
             {
                 var session = active ?? throw new InvalidOperationException("No active playback.");
-                var position = SafePlayer(() => player.PositionMs, 0L);
-                if (position > 0)
-                    session.LastPositionMs = position;
+                session.LastPositionMs = ReadResumePosition(session);
                 plan = new StartPlan
                 {
                     Meta = activeMeta, Video = activeVideo, Mode = session.Mode, ResumeMs = session.LastPositionMs, Quality = session.Quality,
@@ -430,9 +441,7 @@ namespace Ru7100.Core.Playback
                 var session = active;
                 if (session == null)
                     return;
-                var position = SafePlayer(() => player.PositionMs, 0L);
-                if (position > 0)
-                    session.LastPositionMs = position;
+                session.LastPositionMs = ReadResumePosition(session);
                 await PersistAsync(token).ConfigureAwait(false);
             }
             finally { gate.Release(); }
@@ -797,9 +806,7 @@ namespace Ru7100.Core.Playback
             {
                 if (active != session || !IsCurrent(rev))
                     return;
-                var credible = duration > 0 && position >= 0
-                    && (session.DurationMs <= 0 || Math.Abs(duration - session.DurationMs) < 5000)
-                    && position + 3000 >= session.LastPositionMs;
+                var credible = IsCrediblePosition(session, position, duration);
                 if (credible != !session.PositionRejected)
                 {
                     // Only the edges: while samples are rejected, the resume position stays where it was.

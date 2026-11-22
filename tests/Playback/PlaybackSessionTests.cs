@@ -855,6 +855,32 @@ namespace Ru7100.Tests.Playback
             }
         }
 
+        [Theory]
+        [InlineData("switch")]
+        [InlineData("pause")]
+        [InlineData("save")]
+        public async Task SourceSwitchKeepsThePositionFromBeforeARejectedDecoderSample(string action)
+        {
+            using var h = ShowHarness(out _);
+            var session = await h.StartAsync();
+            await session.PlayAsync(new PlayRequest { MetaId = "tt100", Season = 1, Episode = 1 }, None);
+            SetPlaying(h, 600_000, 2_400_000);
+            await h.PlayTicksAsync(2);
+            // The decoder reports a different duration and position during a disruption.
+            SetPlaying(h, 1_200_000, 4_800_000);
+            await session.TickAsync();
+            if (action == "pause")
+                await session.PauseAsync(None);
+            if (action == "save")
+                await session.SaveAsync(None);
+            if (action != "switch")
+                h.Player.PositionMs = 0;   // switch uses the position the preceding command saved
+
+            var result = await session.SwitchSourceAsync(Harness.Torrent("replacement"), None);
+            Assert.Equal(PlayStatus.Playing, result.Status);
+            Assert.Equal(610_000, h.Player.Opens.Last().StartMs);
+        }
+
         [Fact]
         public async Task FailedSourcePickRestoresThePreviousSourceAtItsPosition()
         {
