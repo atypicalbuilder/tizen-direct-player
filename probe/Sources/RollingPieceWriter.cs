@@ -240,17 +240,23 @@ namespace Ru7100Probe
                 }
             }
 
-            /// Keeps the first and last <paramref name="bytes"/> of the file being played (container index).
+            /// Keeps the first and last <paramref name="bytes"/> of the file being played (container index), and moves
+            /// the playhead to the file's start: a cache that still holds the pieces of an earlier position (a replay,
+            /// a resume, the next file of a pack) must rank them by where this play begins, not where the last one ended.
             public void Pin(ITorrentManagerFile file, long bytes) => Pin(file, bytes, false);
 
-            /// As Pin; <paramref name="keepExisting"/> adds to the pins instead of replacing them (a prefetched next file).
+            /// As Pin; <paramref name="keepExisting"/> adds to the pins instead of replacing them, and leaves the
+            /// playhead where it is (a prefetched next file beside the one playing).
             public void Pin(ITorrentManagerFile file, long bytes, bool keepExisting)
             {
                 lock (gate)
                 {
                     EnsureGeometry();
                     if (!keepExisting)
+                    {
                         pinned.Clear();
+                        ReadPosition = file.OffsetInTorrent;
+                    }
                     if (pieceLength == 0)
                         return;
                     var count = (int)Math.Max(1, bytes / pieceLength);

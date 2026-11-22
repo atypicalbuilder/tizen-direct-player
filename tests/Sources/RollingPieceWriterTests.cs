@@ -94,6 +94,27 @@ namespace Ru7100.Tests.Sources
             Assert.Equal(1, cache.OrphanReads);
         }
 
+        /// A file is opened again (a replay, a resume, the next file of a pack) while the cache is still full of the
+        /// pieces around the last play's position. Until the player's first range arrives, the cache's playhead is
+        /// still that old position, and the new head's pieces looked like the ones "watched longest ago": they pushed
+        /// each other out while they were downloading.
+        [Fact]
+        public async Task PiecesOfANewlyOpenedFileAreKeptOverThePiecesOfThePreviousPosition()
+        {
+            var (cache, file) = await CacheAsync(pieces: 16, slots: 6);
+            cache.ReadPosition = 12L * Piece;             // the last play stopped here
+            for (var piece = 9; piece < 15; piece++)
+                WriteBlocks(cache, file, piece, 0, 4);    // the cache is full of that position's pieces
+
+            cache.Pin(file, Piece);                       // the file is opened again from its start
+            for (var block = 0; block < 4; block++)       // the head's pieces arrive side by side
+                for (var piece = 1; piece <= 3; piece++)
+                    WriteBlocks(cache, file, piece, block, 1);
+
+            for (var piece = 1; piece <= 3; piece++)
+                Assert.Equal((Piece, true), ReadPiece(cache, file, piece));
+        }
+
         [Fact]
         public async Task ReadingAPieceThatIsNeitherStoredNorMarkedPresentReportsNothing()
         {
