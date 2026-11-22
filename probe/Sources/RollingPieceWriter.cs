@@ -161,6 +161,8 @@ namespace Ru7100Probe
             private Dictionary<int, int> pieceSlot;  // piece -> slot
             private Stack<int> free;
             private readonly HashSet<int> pinned = new HashSet<int>();
+            private readonly HashSet<int> prefetched = new HashSet<int>();
+            private CancellationToken prefetchHold;
             private long readPosition = -1;
             private int lastWritten = -1;
             private bool disposed;
@@ -239,30 +241,48 @@ namespace Ru7100Probe
             /// Keeps the first and last <paramref name="bytes"/> of the file being played (container index), and moves
             /// the playhead to the file's start: a cache that still holds the pieces of an earlier position (a replay,
             /// a resume, the next file of a pack) must rank them by where this play begins, not where the last one ended.
-            public void Pin(ITorrentManagerFile file, long bytes) => Pin(file, bytes, false);
-
-            /// As Pin; <paramref name="keepExisting"/> adds to the pins instead of replacing them, and leaves the
-            /// playhead where it is (a prefetched next file beside the one playing).
-            public void Pin(ITorrentManagerFile file, long bytes, bool keepExisting)
+            public void Pin(ITorrentManagerFile file, long bytes)
             {
                 lock (gate)
                 {
-                    EnsureGeometry();
-                    if (!keepExisting)
+                    prefetched.Clear();
+                    pinned.Clear();
+                    ReadPosition = file.OffsetInTorrent;
+                    PinEdges(file, bytes, pinned);
+                }
+            }
+
+            public void PinPrefetch(ITorrentManagerFile file, long bytes, bool shared, CancellationToken hold)
+            {
+                lock (gate)
+                {
+                    if (hold.IsCancellationRequested)
+                        return;
+                    if (!shared)
                     {
                         pinned.Clear();
                         ReadPosition = file.OffsetInTorrent;
                     }
-                    if (pieceLength == 0)
-                        return;
-                    var count = (int)Math.Max(1, bytes / pieceLength);
-                    for (var i = 0; i < count; i++)
-                    {
-                        pinned.Add(file.StartPieceIndex + i);
-                        pinned.Add(file.EndPieceIndex - i);
-                    }
+                    prefetchHold = hold;
+                    prefetched.Clear();
+                    PinEdges(file, bytes, prefetched);
+                    prefetched.ExceptWith(pinned);
                 }
             }
+
+            private void PinEdges(ITorrentManagerFile file, long bytes, HashSet<int> target)
+            {
+                EnsureGeometry();
+                var count = (int)Math.Max(1, bytes / pieceLength);
+                for (var i = 0; i < count; i++)
+                {
+                    target.Add(file.StartPieceIndex + i);
+                    target.Add(file.EndPieceIndex - i);
+                }
+            }
+
+            private bool IsPinned(int piece) =>
+                pinned.Contains(piece) || (!prefetchHold.IsCancellationRequested && prefetched.Contains(piece));
 
             public void Write(ITorrentManagerFile file, long offset, ReadOnlyMemory<byte> buffer)
             {
@@ -413,6 +433,7 @@ namespace Ru7100Probe
                     free = null;
                     memory = null;
                     pinned.Clear();
+                    prefetched.Clear();
                     pieceLength = 0;
                     slotCount = 0;
                     lastWritten = -1;
@@ -536,7 +557,7 @@ namespace Ru7100Probe
                 {
                     // The pieces under the read cursor are never evicted: a reader may have passed the bitfield check
                     // already, and the bit is cleared only later on the engine's loop.
-                    if (pinned.Contains(piece) || piece == lastWritten || piece == incoming || (piece >= head && piece <= head + 1))
+                    if (IsPinned(piece) || piece == lastWritten || piece == incoming || (piece >= head && piece <= head + 1))
                         continue;
                     long score;
                     if (piece < head - behindPieces)
@@ -558,7 +579,7 @@ namespace Ru7100Probe
                     // Even when every slot is protected, preserve the two pieces needed by the outstanding read.
                     // There are at least four slots. Sacrifice the last write before a pin, then the most distant pin.
                     best = pieceSlot.Keys.Where(p => p < head || p > head + 1)
-                        .OrderBy(p => pinned.Contains(p)).ThenByDescending(p => Math.Abs((long)p - head)).First();
+                        .OrderBy(IsPinned).ThenByDescending(p => Math.Abs((long)p - head)).First();
                 }
                 return best;
             }
@@ -567,7 +588,8 @@ namespace Ru7100Probe
             private int AheadSlotsLocked()
             {
                 var behind = (int)Math.Min(slotCount / 4, BehindBytes / pieceLength);
-                return Math.Max(2, slotCount - behind - pinned.Count - 2);
+                var pins = pinned.Count + (prefetchHold.IsCancellationRequested ? 0 : prefetched.Count);
+                return Math.Max(2, slotCount - behind - pins - 2);
             }
 
             // Must hold gate.

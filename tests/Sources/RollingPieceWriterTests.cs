@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using MonoTorrent;
 using MonoTorrent.Client;
@@ -141,11 +142,26 @@ namespace Ru7100.Tests.Sources
             foreach (var piece in new[] { 2, 3, 0, 7 })
                 WriteBlocks(cache, episode, piece, 0, 4);
 
-            cache.Pin(next, Piece, keepExisting: true);
+            cache.PinPrefetch(next, Piece, true, CancellationToken.None);
             WriteBlocks(cache, next, 0, 0, 4);
             WriteBlocks(cache, next, 7, 0, 4);
             Assert.Equal((Piece, true), ReadPiece(cache, episode, 2));
             Assert.Equal((Piece, true), ReadPiece(cache, episode, 3));
+        }
+
+        [Fact]
+        public async Task ReleasingPrefetchedEpisodeRestoresPlaybackBufferCapacity()
+        {
+            torrent = await TestTorrent.CreateAsync(Piece, 32, Piece, firstFilePieces: 16);
+            var writer = new RollingPieceWriter(Factories.Default.CreatePieceWriter(4));
+            var cache = writer.Register(torrent.Directory, torrent.Manager, null, 20L * Piece);
+            cache.Pin(torrent.File, Piece);
+            var playbackCapacity = cache.AheadSlots;
+            using var hold = new CancellationTokenSource();
+            cache.PinPrefetch(torrent.Manager.Files[1], Piece, true, hold.Token);
+            Assert.Equal(playbackCapacity - 2, cache.AheadSlots);
+            hold.Cancel();
+            Assert.Equal(playbackCapacity, cache.AheadSlots);
         }
 
         [Fact]

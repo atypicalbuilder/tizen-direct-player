@@ -515,7 +515,7 @@ namespace Ru7100Probe
             try
             {
                 await ApplyPrioritiesAsync(entry).ConfigureAwait(false);
-                entry.Cache?.Pin(file, Math.Max(settings.PinnedEdgeBytes, settings.PrefetchHeadBytes), keepExisting: shared);
+                entry.Cache?.PinPrefetch(file, Math.Max(settings.PinnedEdgeBytes, settings.PrefetchHeadBytes), shared, hold.Token);
                 if (shared)
                     requester?.AddEdges(head, tail);
                 else if (requester != null)
@@ -586,6 +586,7 @@ namespace Ru7100Probe
         {
             try { await Task.Delay(settings.PrefetchHold, hold.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
+            hold.Cancel();   // expiry also releases this lease's cache pins
             lock (prefetchLeases)
                 if (prefetchLeases.TryGetValue(hash, out var current) && current == hold)
                     prefetchLeases.Remove(hash);
