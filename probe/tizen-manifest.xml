@@ -4,7 +4,7 @@
   <profile name="tv-samsung"/>
   <ui-application appid="org.dudi.ru7100probe" exec="Ru7100Probe.dll" type="dotnet"
                   multiple="false" taskmanage="true" nodisplay="false" launch_mode="single">
-    <label>RU7100 Direct Playback Probe</label>
+    <label>Direct</label>
     <icon>icon.png</icon>
     <!-- Compile the app's assemblies to native code at install (Tizen 4.0+), to cut start-up JIT time. -->
     <metadata key="http://tizen.org/metadata/prefer_dotnet_aot" value="true" />
