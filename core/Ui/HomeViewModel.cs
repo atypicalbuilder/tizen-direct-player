@@ -931,6 +931,32 @@ namespace Ru7100.Core.Ui
             HeroButton = 0;
         }
 
+        private string preloadedTile;
+        private bool preloadedAtLaunch;
+
+        /// The focused Continue watching card plays on OK, so it is prepared once focus has rested on it: after a key, or
+        /// once when the app has just started. Moving on gives up one that is not ready.
+        private void TickPreload(long nowMs)
+        {
+            if (Service != null || !(Services.Player is IPreloadControls preloads))
+                return;
+            var tile = FocusedTile;
+            var key = tile != null && tile.Action == TileAction.Resume ? tile.Type + "/" + tile.Id + "/" + tile.VideoId : null;
+            if (key == preloadedTile)
+                return;
+            if (preloadedTile != null)
+            {
+                preloadedTile = null;
+                preloads.CancelPreload();
+            }
+            if (key == null || Intro != null || Shell?.Dialog != null || nowMs - Math.Max(focusChangedMs, lastKeyMs) < Services.CardPopDelayMs
+                || preloadedAtLaunch && !Services.RecentlyInteracted(nowMs))
+                return;
+            preloadedAtLaunch = true;
+            preloadedTile = key;
+            preloads.Preload(tile.Type, tile.Id, tile.Type == MediaType.Movie ? null : tile.VideoId, tile.ResumeMs > 0 && tile.Progress >= 0.9);
+        }
+
         private void NoteFocus(long nowMs)
         {
             var focusKey = FocusedRow?.Key + "/" + FocusedTile?.Id;
@@ -969,6 +995,7 @@ namespace Ru7100.Core.Ui
             }
             TickTrailerCompact(nowMs);
             NoteFocus(nowMs);
+            TickPreload(nowMs);
             if (TrailerId != null && Services.TrailerEndCount != trailerEndSeen && Services.EndedTrailerId == TrailerId)
             {
                 TrailerId = null;   // played once: back to the still art until focus comes back

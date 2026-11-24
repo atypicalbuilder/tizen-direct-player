@@ -264,6 +264,7 @@ namespace Ru7100.Core.App
                 what += " " + UiFormat.Episode(restorable.Season.Value, restorable.Episode.Value);
             if (restorable.PositionMs > 0)
                 what += " at " + UiFormat.Clock(restorable.PositionMs);
+            Session.PreloadRestorable();   // Resume is the likely answer
             Action discard = () => target.RunDetached(t => Session.DiscardRestorableAsync(t));
             target.ShowDialog(new ConfirmDialog("Continue watching?", what,
                 new DialogButton("Resume", () => Restore(target)),

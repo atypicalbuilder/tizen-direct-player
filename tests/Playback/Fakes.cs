@@ -249,7 +249,7 @@ namespace Ru7100.Tests.Playback
     }
 
     /// Opens instantly unless an identity is marked Blocked (then the test completes it) or Failing.
-    internal sealed class FakeOpener : IReportingSourceOpener
+    internal sealed class FakeOpener : IReportingSourceOpener, IPrefetchingSourceOpener
     {
         private readonly ManualClock clock;
         public readonly List<OpenCall> Calls = new List<OpenCall>();
@@ -262,6 +262,36 @@ namespace Ru7100.Tests.Playback
         public FakeOpener(ManualClock clock) { this.clock = clock; }
 
         public int CallCount { get { lock (Calls) return Calls.Count; } }
+
+        /// Prefetches asked for, in order, with their tokens; they finish at once unless PrefetchGate is set.
+        public readonly List<(StreamCandidate Candidate, CancellationToken Token)> Prefetches = new List<(StreamCandidate, CancellationToken)>();
+        public TaskCompletionSource<string> PrefetchGate;
+        public readonly HashSet<string> Prefetched = new HashSet<string>();
+        public int Releases;
+
+        public async Task<string> PrefetchAsync(StreamCandidate candidate, CancellationToken token)
+        {
+            lock (Prefetches)
+                Prefetches.Add((candidate, token));
+            var waiting = PrefetchGate;
+            if (waiting != null)
+                using (token.Register(() => waiting.TrySetCanceled(token)))
+                    await waiting.Task;
+            lock (Prefetches)
+                Prefetched.Add(candidate.Identity);
+            return "done";
+        }
+
+        public bool IsPrefetched(StreamCandidate candidate) { lock (Prefetches) return Prefetched.Contains(candidate.Identity); }
+
+        public void ReleasePrefetches()
+        {
+            lock (Prefetches)
+            {
+                Releases++;
+                Prefetched.Clear();
+            }
+        }
 
         public OpenCall Call(string identityPrefix)
         {

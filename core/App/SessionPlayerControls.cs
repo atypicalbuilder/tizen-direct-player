@@ -15,7 +15,7 @@ namespace Ru7100.Core.App
     /// The remote UI's player and queue (core/Ui IPlayerControls + IQueueControls) over the one PlaybackSession that
     /// the agent API also drives. Snapshot never blocks: it reads the engine's status (lock-free reads plus direct
     /// player properties) and the last subtitle cue. The void commands run in the background; failures are logged.
-    public sealed class SessionPlayerControls : IPlayerControls, IQueueControls, ICreditsControls, IDisposable
+    public sealed class SessionPlayerControls : IPlayerControls, IQueueControls, ICreditsControls, IPreloadControls, IDisposable
     {
         private readonly PlaybackSession session;
         private readonly Func<DateTimeOffset> now;
@@ -184,6 +184,10 @@ namespace Ru7100.Core.App
         public void SetBinge(bool enabled) => Fire("binge", t => session.SetBingeAsync(enabled, t));
 
         public void SetStopAfterCurrent(bool enabled) => Fire("stop-after", t => session.StopAfterCurrentAsync(enabled, t));
+
+        public void Preload(MediaType type, string metaId, string videoId, bool afterFinished) => session.Preload(type, metaId, videoId, afterFinished);
+
+        public void CancelPreload() => session.CancelPreload();
 
         public void KeepWatchingCredits() => Fire("keep-watching-credits", t => session.HoldAdvanceAsync(t));
 

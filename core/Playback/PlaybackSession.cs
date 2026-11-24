@@ -149,6 +149,7 @@ namespace Ru7100.Core.Playback
         {
             var saved = restorable;
             restorable = null;
+            CancelPreload();
             if (saved == null)
                 return;
             saved.EndedAt = clock.UtcNow;
@@ -452,6 +453,7 @@ namespace Ru7100.Core.Playback
         public async Task StopAsync(CancellationToken token)
         {
             UserChange();
+            DropUnfinishedPreload();
             restorable = null;
             await gate.WaitAsync(token).ConfigureAwait(false);
             try
@@ -897,6 +899,7 @@ namespace Ru7100.Core.Playback
                 return;
             }
             SampleTimeline(state, position);
+            ConsiderNextPreload(session, state, position, duration);
             await ObserveHealthAsync(session, state, position, now, rev, token).ConfigureAwait(false);
             RaiseStatus();
         }
@@ -1273,6 +1276,7 @@ namespace Ru7100.Core.Playback
             // A recovery never races another file of the torrent it replaces: opening it would take over (preempt) the
             // stream still playing before the replacement has proven itself. A hand-picked source may.
             var keepHash = plan.Recovery != null && plan.Forced == null ? plan.RecoveringSession?.SourceInfoHash : null;
+            var preloadedIdentity = ClaimPreload(plan.Recovery == null ? video.Id : null, plan.Forced?.Identity);
             bool Allowed(StreamCandidate c) => keepHash == null || !string.Equals(c.InfoHash, keepHash, StringComparison.OrdinalIgnoreCase);
             using (var deadline = new ProgressDeadline(clock, token, options.StartupInitial, options.StartupExtension, options.StartupMaximum))
             {
@@ -1280,12 +1284,7 @@ namespace Ru7100.Core.Playback
                 try
                 {
                     var subtitlesTask = FetchSubtitlesAsync(meta, video, token);
-                    var sourceOptions = new SourceOptions
-                    {
-                        Quality = plan.Quality ?? "auto", MaxSizeGb = plan.MaxSizeGb, IsAnime = anime,
-                        Episodic = meta.Summary.Type == MediaType.Series, ExcludeIdentities = new HashSet<string>(tried),
-                        EnglishOriginal = SourceOptions.IsEnglishOriginal(meta),
-                    };
+                    var sourceOptions = SourceOptionsFor(meta, plan.Quality, plan.MaxSizeGb, tried);
                     SetStep(rev, "sources");
                     var resolveTimer = System.Diagnostics.Stopwatch.StartNew();
                     List<StreamCandidate> ranked;
@@ -1302,16 +1301,8 @@ namespace Ru7100.Core.Playback
                             ?? Array.Empty<StreamCandidate>()).Where(c => c?.Identity != null).ToList();
                         Log($"timing: sources {resolveTimer.ElapsedMilliseconds} ms, {ranked.Count} ranked");
                     }
-                    if (plan.Forced?.Identity == null && plan.PreferIdentity != null)
-                    {
-                        var preferred = ranked.FindIndex(c => c.Identity == plan.PreferIdentity);
-                        if (preferred > 0 && SameGroup(ranked[preferred], ranked[0]))
-                        {
-                            var item = ranked[preferred];
-                            ranked.RemoveAt(preferred);
-                            ranked.Insert(0, item);
-                        }
-                    }
+                    if (plan.Forced?.Identity == null)
+                        MoveToFront(ranked, preloadedIdentity ?? plan.PreferIdentity);
                     var attempts = 0;
                     while (attempts < options.MaxAttempts)
                     {
@@ -1331,10 +1322,11 @@ namespace Ru7100.Core.Playback
                         var group = pool.Where(c => SameGroup(c, top)).Where(FirstOfHash).Take(options.MaxAttempts - attempts).ToList();
                         var reserve = pool.Where(c => !group.Contains(c) && Validity(c) == Validity(top) && c.HealthBand == top.HealthBand)
                             .Where(FirstOfHash).Take(Math.Max(0, options.MaxAttempts - attempts - group.Count)).ToList();
+                        var raceSettings = attempts == 0 ? RaceFor(group, preloadedIdentity) : options.Race;
                         SetStep(rev, "connecting", ranked.Count, attempts + 1);
                         var race = await CandidateRace.RunAsync<StreamCandidate, IOpenedSource>(group,
                             (candidate, lead, candidateToken) => PrepareCandidateAsync(candidate, plan, deadline, lead, candidateToken),
-                            clock, options.Race, reserve, (candidate, opened) => SafeDispose(opened), signal,
+                            clock, raceSettings, reserve, (candidate, opened) => SafeDispose(opened), signal,
                             racing => { if (IsCurrent(rev) && step == "connecting") { stepRacing = racing; RaiseStatus(); } }).ConfigureAwait(false);
                         if (race.Cut.Count > 0)
                             Log($"race: {race.Leader?.Identity} led after metadata with a healthy swarm; stopped {race.Cut.Count} other candidates");

@@ -30,6 +30,14 @@ namespace Ru7100.Core.Playback
         public TimeSpan ThroughputSampleInterval { get; set; } = TimeSpan.FromSeconds(30); // I6
         public TimeSpan ExternalSubtitleShortWait { get; set; } = TimeSpan.FromMilliseconds(1500); // F14
         public TimeSpan ExternalSubtitleBudget { get; set; } = TimeSpan.FromSeconds(15);  // F14
+        /// A start whose source is preloaded and ready waits this long before racing others beside it.
+        public TimeSpan PreloadedHedgeDelay { get; set; } = TimeSpan.FromMilliseconds(1500);
+        /// The next episode is preloaded from this point of the current one, once its download is idle.
+        public double NextPreloadRatio { get; set; } = 0.5;
+        /// Media the current episode must hold ahead of the playhead before the next one is preloaded.
+        public TimeSpan NextPreloadBuffer { get; set; } = TimeSpan.FromSeconds(60);
+        /// Below this the current episode's download counts as idle (its buffer is full, or the file is complete).
+        public double NextPreloadIdleBytesPerSecond { get; set; } = 64 * 1024;
         /// One external subtitle file, download and parse, outside the session gate.
         public TimeSpan ExternalSubtitleLoadBudget { get; set; } = TimeSpan.FromSeconds(25);
     }

@@ -25,9 +25,15 @@ namespace Ru7100.Tests.Ui
         }
     }
 
-    public sealed class FakePlayer : IPlayerControls, ICreditsControls
+    public sealed class FakePlayer : IPlayerControls, ICreditsControls, IPreloadControls
     {
         public void KeepWatchingCredits() => Commands.Add("keep-watching-credits");
+
+        /// Kept apart from Commands: browsing asks for these all the time.
+        public readonly List<string> Preloads = new List<string>();
+        public void Preload(MediaType type, string metaId, string videoId, bool afterFinished) =>
+            Preloads.Add((videoId ?? metaId) + (afterFinished ? " next" : ""));
+        public void CancelPreload() => Preloads.Add("cancel");
 
         public readonly List<string> Commands = new List<string>();
         private PlayerSnapshot snapshot = new PlayerSnapshot();

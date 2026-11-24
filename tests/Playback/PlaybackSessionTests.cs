@@ -404,7 +404,9 @@ namespace Ru7100.Tests.Playback
                 await h.Clock.AdvanceAsync(TimeSpan.FromSeconds(0.75));   // next hedge tick fills the second
                 await Wait.Until(() => h.Opener.CallCount == 5, "reserve slots");
                 var names = h.Opener.Calls.Select(c => c.Candidate.Name).ToList();
-                Assert.Equal(new[] { "g1", "g2", "g3", "g4", "r1" }, names);
+                // The first two start at the same instant, on two threads.
+                Assert.Equal(new[] { "g1", "g2" }, names.Take(2).OrderBy(n => n));
+                Assert.Equal(new[] { "g3", "g4", "r1" }, names.Skip(2));
                 Assert.DoesNotContain("weak", names);           // different health band is never a rival
 
                 h.Opener.Complete(h.Opener.Call("r1"));

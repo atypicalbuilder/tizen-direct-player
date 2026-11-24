@@ -34,6 +34,8 @@ namespace Ru7100.Core.Ui
     {
         public const int EpisodeColumns = 3;
         public const int TrailerDelayMs = 2500;
+        /// The page rests this long before what its primary button plays is preloaded.
+        public const int PreloadDelayMs = 1000;
 
         private readonly MediaType type;
         private readonly string id;
@@ -110,8 +112,22 @@ namespace Ru7100.Core.Ui
         public EpisodeRow FocusedEpisode => Episodes.Count == 0 ? null : Episodes[Math.Min(EpisodeIndex, Episodes.Count - 1)];
         public long PrimaryResumeMs => primaryResumeMs;
 
+        private string preloadedFor;
+
+        /// What the primary button plays is prepared once the page has rested, so Play starts at once.
+        private void TickPreload(long nowMs)
+        {
+            var target = !Loaded ? null : type == MediaType.Movie ? id : primaryVideo?.Id;
+            if (target == null || target == preloadedFor || Shell?.Dialog != null || !Services.RecentlyInteracted(nowMs)
+                || nowMs - openedMs < PreloadDelayMs || !(Services.Player is IPreloadControls preloads))
+                return;
+            preloadedFor = target;
+            preloads.Preload(type, id, type == MediaType.Movie ? null : target, false);
+        }
+
         protected internal override void Tick(long nowMs)
         {
+            TickPreload(nowMs);
             TickTrailerCompact(nowMs);
             if (TrailerId != null && Services.TrailerEndCount != trailerEndSeen && Services.EndedTrailerId == TrailerId)
             {

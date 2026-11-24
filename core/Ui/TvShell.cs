@@ -234,6 +234,8 @@ namespace Ru7100.Core.Ui
         public void Push(Screen screen)
         {
             screen.Shell = this;
+            if (!(screen is PlayerViewModel))
+                (Services.Player as IPreloadControls)?.CancelPreload();   // the viewer went elsewhere than to play it
             stack.Add(screen);
             screen.OnPushed();
             MarkChanged();
@@ -245,6 +247,7 @@ namespace Ru7100.Core.Ui
                 return;
             var top = stack[stack.Count - 1];
             stack.RemoveAt(stack.Count - 1);
+            (Services.Player as IPreloadControls)?.CancelPreload();
             top.Close();
             Current?.OnResumed();
             MarkChanged();

@@ -37,10 +37,12 @@ Movies don't get the card; the end of a movie leads to the title page with "More
 
 The RAM cache (160 MB) can't hold a whole episode, and it doesn't need to: an instant start needs the sources picked, the torrent's metadata and peers, and the first and last few MB of the file (about 20 to 40 MB).
 
-- Start when the current episode is past 50% and its download is idle (buffer ahead full, or the end of the file reached), so it never slows what you're watching.
-- Prefer the same torrent when it is a season pack, then the same release group, so quality, audio and subtitle timing stay consistent.
+- Start when the current episode is past 50% and its download is idle with at least a minute of media ahead (buffer full, or the end of the file reached), so it never slows what you're watching.
+- Prefer the same torrent when it is a season pack, so its peers are connected already. (Not built: the same release group next.)
+- A cache of a few very large pieces (16 MiB and up) has no room for the next episode beside the playing one; nothing is preloaded then.
 - The card at the credits shows a green "Ready" dot once the next episode can start instantly.
-- Code: `TorrentSourceOpener.PrefetchAsync` exists; wire it into `PlaybackSession`. Per the standing rule it reaches the TV after the Mac start-time check shows faster next-episode starts.
+- Code: `core/Playback/PlaybackSessionPreload.cs` (what and when), `TorrentSourceOpener.PrefetchAsync` (how). A start of a preloaded video opens that source first and alone; others join after 1.5 s if it does not open.
+- Not built yet: the "Ready" dot on the card (mocks first).
 - **Done when:** the next episode plays within 2 s of pressing Next on the RU7100, in a few runs on a few shows.
 
 ## 4. Skip intro and skip recap
@@ -50,7 +52,7 @@ Same sources as the credits (TheIntroDB/IntroDB intro and recap, AniSkip opening
 ## 5. Smaller touches
 
 - **Resume a few seconds back:** resuming starts 5 s before where you stopped.
-- **Continue watching starts instantly:** prefetch the first Continue watching item while you're on Home (same mechanism as 3).
+- **Continue watching and title pages start instantly:** the focused Continue watching card (once focus rests 1.2 s; also once after launch) and what a title page's primary button plays (after 1 s) are preloaded the same way. Moving on gives up one that is not ready; nothing is preloaded while something plays. A resume still seeks: the bytes at the resume point are not preloaded (fetching them beside the head slowed the open in Mac tests).
 
 ## Order
 

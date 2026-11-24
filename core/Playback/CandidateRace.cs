@@ -26,6 +26,16 @@ namespace Ru7100.Core.Playback
         public int LeadMinPeers { get; set; } = 3;
         public double LeadMinBytesPerSecond { get; set; } = 256 * 1024;
 
+        /// For a start whose first candidate was preloaded: it starts alone, and the others join one by one from
+        /// <paramref name="hedgeDelay"/> on.
+        public RaceSettings FirstAlone(TimeSpan hedgeDelay)
+        {
+            var copy = (RaceSettings)MemberwiseClone();
+            copy.InitialConcurrency = 1;
+            copy.HedgeDelay = hedgeDelay;
+            return copy;
+        }
+
         public bool IsHealthyLead(OpenProgress progress) =>
             progress != null && progress.HasMetadata && progress.Peers >= LeadMinPeers && progress.DownloadBytesPerSecond >= LeadMinBytesPerSecond;
     }
