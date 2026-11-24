@@ -102,6 +102,8 @@ namespace Ru7100Probe
         public TimeSpan TailWaitAfterHead { get; set; } = TimeSpan.FromSeconds(3);
         /// Request each peer's whole pipeline for the playhead window and the edges (EdgeStreamingPieceRequester).
         public bool StreamFullPipeline { get; set; } = true;
+        /// Ask several peers for the same block only when the player waits for it or it is stuck (EdgeStreamingPieceRequester).
+        public bool LimitDuplicateRequests { get; set; } = true;
         /// Torrent metadata (.torrent files fetched from magnets) kept across plays and app restarts: a replay or the next
         /// episode of a season pack skips the 1-11 s metadata exchange. Oldest files go first past either limit; a file is
         /// tens to a few hundred KB, so the defaults stay within ~8 MB of the TV's ~100 MB free.
@@ -112,6 +114,11 @@ namespace Ru7100Probe
         public long PrefetchHeadBytes { get; set; } = 8L * 1024 * 1024;
         public TimeSpan PrefetchBudget { get; set; } = TimeSpan.FromSeconds(90);
         public TimeSpan PrefetchHold { get; set; } = TimeSpan.FromMinutes(10);
+        /// Beside a playing file of the same torrent: the buffer left ahead of the playhead must stay at least this big,
+        /// or nothing is prefetched (a cache of a few very large pieces has no room to spare).
+        public long PrefetchMinAheadBytes { get; set; } = 48L * 1024 * 1024;
+        /// While something else plays: the most RAM the prefetched pieces of another torrent may take.
+        public long PrefetchMaxBytesWhilePlaying { get; set; } = 48L * 1024 * 1024;
         public Action<string> Log { get; set; }
     }
 
@@ -129,7 +136,7 @@ namespace Ru7100Probe
     /// ISourceOpener for the TV: one shared MonoTorrent engine, a loopback HTTP server per opened file, and
     /// per-hash leases so a torrent shared by several candidates or sessions is never torn down under a stream.
     /// Direct HTTP URLs pass straight through to the player.
-    public sealed class TorrentSourceOpener : IReportingSourceOpener, IDisposable
+    public sealed class TorrentSourceOpener : IReportingSourceOpener, IPrefetchingSourceOpener, IDisposable
     {
         private static readonly string[] VideoExtensions = { ".mp4", ".mkv", ".m4v", ".mov", ".ts", ".webm", ".avi" };
         private readonly TorrentSourceSettings settings;
@@ -326,11 +333,13 @@ namespace Ru7100Probe
             Log($"open requested {hash}");
             var entry = await AcquireAsync(hash, candidate.Trackers, token).ConfigureAwait(false);
             Log($"acquired {hash} after {(DateTime.UtcNow - openStarted).TotalSeconds:0.0} s");
-            CancellationTokenSource prefetched;
+            lock (entry)
+                entry.Opening++;
+            PrefetchLease prefetched;
             lock (prefetchLeases)
                 if (prefetchLeases.TryGetValue(hash, out prefetched))
                     prefetchLeases.Remove(hash);
-            prefetched?.Cancel();   // this open holds its own lease now
+            prefetched?.TakeOver();   // this open holds its own lease now, and drives the torrent from here
             var reporting = CancellationTokenSource.CreateLinkedTokenSource(token);
             try
             {
@@ -354,7 +363,8 @@ namespace Ru7100Probe
                     var current = EdgeStreamingPieceRequester.Of(manager);
                     if (current != null)
                     {
-                        current.EdgesOnly = false;   // a prefetched torrent streams normally from here
+                        lock (entry)
+                            current.EdgesOnly = false;   // a prefetched torrent streams normally from here
                         var bounded = entry.Cache;
                         current.StorageAhead = bounded == null ? (Func<int>)null : () => bounded.AheadSlots;
                         current.PlayheadMoved = bounded == null ? (Action<long>)null : position => bounded.ReadPosition = position;
@@ -409,6 +419,8 @@ namespace Ru7100Probe
             }
             finally
             {
+                lock (entry)
+                    entry.Opening--;
                 reporting.Cancel();
                 reporting.Dispose();
             }
@@ -456,14 +468,41 @@ namespace Ru7100Probe
 
         /// Prefetch leases by hash: a prefetched torrent stays registered (paused, peers known, head and tail cached) until
         /// it is opened, another prefetch replaces it, or PrefetchHold passes.
-        private readonly Dictionary<string, CancellationTokenSource> prefetchLeases = new Dictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
+        private readonly Dictionary<string, PrefetchLease> prefetchLeases = new Dictionary<string, PrefetchLease>(StringComparer.Ordinal);
+
+        private sealed class PrefetchLease
+        {
+            private readonly CancellationTokenSource ended = new CancellationTokenSource();
+            /// Ends when the prefetch is let go of, replaced, expired or taken over.
+            public CancellationToken Ended => ended.Token;
+            /// Head and tail are in.
+            public volatile bool Ready;
+            /// An open took the torrent over: the prefetch must leave its requests, edges and state alone.
+            public volatile bool TakenOver;
+            public void End() => ended.Cancel();
+            public void TakeOver()
+            {
+                TakenOver = true;
+                ended.Cancel();
+            }
+        }
+
+        public bool IsPrefetched(StreamCandidate candidate)
+        {
+            var hash = candidate?.InfoHash?.Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(hash))
+                return false;
+            lock (prefetchLeases)
+                return prefetchLeases.TryGetValue(hash, out var lease) && lease.Ready && !lease.Ended.IsCancellationRequested;
+        }
 
         /// Fetches what the next start needs before it is asked for: the torrent's metadata, then the head
         /// (PrefetchHeadBytes, at least one piece) and the tail (TailPrefetchBytes) of the candidate's video file, into the
         /// rolling cache with no stream open. A torrent that is not playing is paused afterwards (connections and peer list
         /// kept) and held for PrefetchHold. The next episode of a playing season pack is fetched beside the playing file
         /// as extra edge ranges; its pieces are pinned in the cache so playback cannot evict them. A later OpenAsync of the
-        /// candidate finds the pieces present and prebuffers at once. Returns a short timing summary.
+        /// candidate finds the pieces present and prebuffers at once; one that comes while this still runs takes over the
+        /// torrent as it is. Returns a short timing summary.
         public async Task<string> PrefetchAsync(StreamCandidate candidate, CancellationToken token)
         {
             if (candidate == null || string.IsNullOrEmpty(candidate.InfoHash))
@@ -473,67 +512,108 @@ namespace Ru7100Probe
             var hash = candidate.InfoHash.Trim().ToLowerInvariant();
             var timer = System.Diagnostics.Stopwatch.StartNew();
             ReleasePrefetches(except: hash);
-            CancellationTokenSource hold;
+            PrefetchLease lease;
             lock (prefetchLeases)
             {
                 if (prefetchLeases.ContainsKey(hash))
                     return "already prefetched";
-                prefetchLeases[hash] = hold = new CancellationTokenSource();
+                prefetchLeases[hash] = lease = new PrefetchLease();
             }
             Entry entry;
             try { entry = await AcquireAsync(hash, candidate.Trackers, token).ConfigureAwait(false); }
             catch
             {
-                lock (prefetchLeases)
-                    if (prefetchLeases.TryGetValue(hash, out var current) && current == hold)
-                        prefetchLeases.Remove(hash);
+                ForgetPrefetch(hash, lease);
                 throw;
             }
-            _ = HoldPrefetchAsync(entry, hash, hold);
+            _ = HoldPrefetchAsync(entry, hash, lease);
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token, lease.Ended))
+            {
+                try { return await PrefetchEntryAsync(entry, hash, candidate, lease, timer, linked.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (lease.TakenOver)
+                {
+                    return $"taken over by an open after {timer.Elapsed.TotalSeconds:0.0} s";
+                }
+                catch (OperationCanceledException) when (lease.Ended.IsCancellationRequested && !token.IsCancellationRequested)
+                {
+                    return $"let go after {timer.Elapsed.TotalSeconds:0.0} s";
+                }
+                catch
+                {
+                    lease.End();   // cancelled or failed: do not hold the torrent
+                    throw;
+                }
+            }
+        }
+
+        private async Task<string> PrefetchEntryAsync(Entry entry, string hash, StreamCandidate candidate, PrefetchLease lease,
+            System.Diagnostics.Stopwatch timer, CancellationToken token)
+        {
             var manager = entry.Manager;
-            ITorrentManagerFile file;
-            try
-            {
-                await entry.Started.WithCancellationCompat(token).ConfigureAwait(false);
-                await WaitForMetadataAsync(manager, hash, token).ConfigureAwait(false);
-                file = SelectVideo(manager.Files, candidate.FileIndex);
-            }
-            catch
-            {
-                hold.Cancel();   // a failed prefetch must not hold the torrent
-                throw;
-            }
+            await entry.Started.WithCancellationCompat(token).ConfigureAwait(false);
+            await WaitForMetadataAsync(manager, hash, token).ConfigureAwait(false);
+            var file = SelectVideo(manager.Files, candidate.FileIndex);
             var metadataAt = timer.Elapsed.TotalSeconds;
-            var shared = entry.ActiveOwner != null;   // a file of this torrent is playing (season pack)
             var pieceLength = manager.Torrent.PieceLength;
             var head = (Start: file.StartPieceIndex, End: TorrentFileEdges.HeadEnd(file, settings.PrefetchHeadBytes, pieceLength));
             var tail = TailPieces(manager, file);
             var requester = EdgeStreamingPieceRequester.Of(manager);
+            bool shared, playing;
+            string refused = null;
+            lock (entries)
+                playing = entries.Values.Any(e => e.ActiveOwner != null);   // before the entry's lock (entries, then an entry)
             lock (entry)
-                entry.Wanted[file.Path] = entry.Wanted.TryGetValue(file.Path, out var count) ? count + 1 : 1;
-            var completed = false;
+            {
+                // An open drives the torrent from before it has a stream: its requests and priorities are not ours to touch.
+                // It marks itself first and changes the requester later, so what is set here is always replaced by it.
+                token.ThrowIfCancellationRequested();
+                if (entry.Opening > 0)
+                    refused = "being opened";
+                shared = entry.ActiveOwner != null;   // a file of this torrent is playing (season pack)
+                if (shared && ReferenceEquals(entry.ActiveOwner.File, file))
+                    refused = "playing";
+                refused = refused ?? PrefetchRefusal(entry, head, tail, pieceLength, shared, playing);
+                if (refused == null)
+                {
+                    entry.Wanted[file.Path] = entry.Wanted.TryGetValue(file.Path, out var count) ? count + 1 : 1;
+                    entry.Cache?.PinPrefetch(file, Math.Max(settings.PinnedEdgeBytes, settings.PrefetchHeadBytes), shared, lease.Ended);
+                    if (shared)
+                    {
+                        requester?.AddEdges(head, tail);
+                        entry.PrefetchingBesidePlayback = true;
+                    }
+                    else if (requester != null)
+                    {
+                        requester.SeekToPosition(file, 0);
+                        requester.EdgesOnly = true;
+                        requester.SetEdges(head, tail);
+                    }
+                }
+            }
+            if (refused != null)
+            {
+                lease.End();
+                return "not prefetched: " + refused;
+            }
+            bool Present((int Start, int End) range)
+            {
+                var bits = manager.Bitfield;
+                for (var i = range.Start; i <= range.End; i++)
+                    if (!bits[i])
+                        return false;
+                return true;
+            }
             try
             {
                 await ApplyPrioritiesAsync(entry).ConfigureAwait(false);
-                entry.Cache?.PinPrefetch(file, Math.Max(settings.PinnedEdgeBytes, settings.PrefetchHeadBytes), shared, hold.Token);
-                if (shared)
-                    requester?.AddEdges(head, tail);
-                else if (requester != null)
+                // Under the engine gate, like every other start and pause of a torrent that an open may be acquiring.
+                await EnterGateAsync("prefetch " + hash, token).ConfigureAwait(false);
+                try
                 {
-                    requester.SeekToPosition(file, 0);
-                    requester.EdgesOnly = true;
-                    requester.SetEdges(head, tail);
+                    if (!lease.Ended.IsCancellationRequested && (manager.State == TorrentState.Paused || manager.State == TorrentState.Stopped))
+                        await manager.StartAsync().ConfigureAwait(false);
                 }
-                if (manager.State == TorrentState.Paused || manager.State == TorrentState.Stopped)
-                    await manager.StartAsync().ConfigureAwait(false);
-                bool Present((int Start, int End) range)
-                {
-                    var bits = manager.Bitfield;
-                    for (var i = range.Start; i <= range.End; i++)
-                        if (!bits[i])
-                            return false;
-                    return true;
-                }
+                finally { LeaveGate(); }
                 while (!(Present(head) && Present(tail)))
                 {
                     if (timer.Elapsed > settings.PrefetchBudget)
@@ -543,53 +623,90 @@ namespace Ru7100Probe
                     }
                     await Task.Delay(200, token).ConfigureAwait(false);
                 }
-                completed = true;
+                lease.Ready = Present(head) && Present(tail);
             }
             finally
             {
-                if (!completed)
-                    hold.Cancel();   // cancelled or failed: do not hold the torrent
                 if (shared)
-                    requester?.RemoveEdges(head, tail);
+                {
+                    entry.PrefetchingBesidePlayback = false;
+                    if (!lease.TakenOver)
+                        requester?.RemoveEdges(head, tail);
+                }
                 lock (entry)
                     Unwant(entry, file.Path);
                 try { await ApplyPrioritiesAsync(entry).ConfigureAwait(false); }
                 catch (Exception error) { Log("prefetch priorities: " + error.Message); }
-                lock (entry)
-                    shared = entry.ActiveOwner != null;
-                if (!shared && manager.State == TorrentState.Downloading)
-                {
-                    try { await manager.PauseAsync().ConfigureAwait(false); }
-                    catch (Exception error) { Log("prefetch pause: " + error.Message); }
-                }
+                if (!lease.Ended.IsCancellationRequested)
+                    await PausePrefetchedAsync(entry, hash, lease).ConfigureAwait(false);
             }
             var summary = $"metadata {metadataAt:0.0} s, head+tail {timer.Elapsed.TotalSeconds:0.0} s ({head.End - head.Start + 1}+{tail.End - tail.Start + 1} pieces of {pieceLength / 1024} KiB, {(shared ? "beside the playing file" : "own torrent, paused")}) cache={DescribeCache(manager)}";
             Log($"prefetched {hash}: {summary}");
             return summary;
         }
 
+        /// Must hold the entry. Why this prefetch would cost playback too much, or null. Nothing playing: it has the RAM a
+        /// stream would use to itself.
+        private string PrefetchRefusal(Entry entry, (int Start, int End) head, (int Start, int End) tail, int pieceLength, bool shared, bool playing)
+        {
+            if (entry.Cache == null)
+                return null;
+            var pieces = head.End - head.Start + 1 + tail.End - tail.Start + 1;
+            if (shared)
+            {
+                var left = (long)(entry.Cache.AheadSlots - pieces) * pieceLength;
+                return left < settings.PrefetchMinAheadBytes ? $"{left / (1024 * 1024)} MB would be left to buffer the playing file" : null;
+            }
+            return playing && (long)pieces * pieceLength > settings.PrefetchMaxBytesWhilePlaying
+                ? $"{(long)pieces * pieceLength / (1024 * 1024)} MB beside the playing torrent" : null;
+        }
+
+        /// Pauses a prefetched torrent nobody opened meanwhile. Opens take their lease under the same gate and restart a
+        /// paused torrent, so one can never be paused under a stream.
+        private async Task PausePrefetchedAsync(Entry entry, string hash, PrefetchLease lease)
+        {
+            await EnterGateAsync("prefetch-pause " + hash).ConfigureAwait(false);
+            try
+            {
+                bool idle;
+                lock (entry)
+                    idle = entry.Leases <= 1 && entry.Opening == 0 && entry.ActiveOwner == null && !lease.Ended.IsCancellationRequested;
+                if (idle && entry.Manager.State == TorrentState.Downloading)
+                    await entry.Manager.PauseAsync().ConfigureAwait(false);
+            }
+            catch (Exception error) { Log("prefetch pause: " + error.Message); }
+            finally { LeaveGate(); }
+        }
+
+        void IPrefetchingSourceOpener.ReleasePrefetches() => ReleasePrefetches();
+
         /// Drops prefetch leases (all, or all but one hash); the torrents then linger and go like any unleased torrent.
         public void ReleasePrefetches(string except = null)
         {
-            List<CancellationTokenSource> released;
+            List<PrefetchLease> released;
             lock (prefetchLeases)
             {
                 released = prefetchLeases.Where(p => p.Key != except).Select(p => p.Value).ToList();
                 foreach (var key in prefetchLeases.Keys.Where(k => k != except).ToList())
                     prefetchLeases.Remove(key);
             }
-            foreach (var hold in released)
-                hold.Cancel();
+            foreach (var lease in released)
+                lease.End();
         }
 
-        private async Task HoldPrefetchAsync(Entry entry, string hash, CancellationTokenSource hold)
+        private void ForgetPrefetch(string hash, PrefetchLease lease)
         {
-            try { await Task.Delay(settings.PrefetchHold, hold.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) { }
-            hold.Cancel();   // expiry also releases this lease's cache pins
             lock (prefetchLeases)
-                if (prefetchLeases.TryGetValue(hash, out var current) && current == hold)
+                if (prefetchLeases.TryGetValue(hash, out var current) && current == lease)
                     prefetchLeases.Remove(hash);
+        }
+
+        private async Task HoldPrefetchAsync(Entry entry, string hash, PrefetchLease lease)
+        {
+            try { await Task.Delay(settings.PrefetchHold, lease.Ended).ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+            lease.End();   // expiry also releases this lease's cache pins
+            ForgetPrefetch(hash, lease);
             Release(entry);
         }
 
@@ -683,8 +800,13 @@ namespace Ru7100Probe
             public bool Removing;
             public readonly SemaphoreSlim ThrottleGate = new SemaphoreSlim(1, 1);
             public readonly SemaphoreSlim StreamGate = new SemaphoreSlim(1, 1);
+            public readonly SemaphoreSlim PrioritiesGate = new SemaphoreSlim(1, 1);
             public readonly Dictionary<string, int> Wanted = new Dictionary<string, int>(StringComparer.Ordinal);
             public OpenedTorrent ActiveOwner;
+            /// Opens that hold a lease but have no stream yet (metadata, prebuffer).
+            public int Opening;
+            /// The next episode's pieces are being fetched beside the playing file: the buffer-full throttle stays off.
+            public volatile bool PrefetchingBesidePlayback;
             public RollingPieceWriter.Cache Cache;
             /// Trackers added and the manager started; completed for entries that were already running.
             public Task Started = Task.CompletedTask;
@@ -1069,17 +1191,25 @@ namespace Ru7100Probe
             }
         }
 
+        /// One at a time per torrent, each from what is wanted when its turn comes. Concurrently, a closing stream (or an
+        /// ending prefetch) and an open of the same file crossed: the open saw the file still set to download and left it,
+        /// the close's "do not download" landed after it, and the new stream never got another piece.
         private async Task ApplyPrioritiesAsync(Entry entry)
         {
-            Dictionary<string, int> wanted;
-            lock (entry)
-                wanted = new Dictionary<string, int>(entry.Wanted);
-            foreach (var file in entry.Manager.Files)
+            await entry.PrioritiesGate.WaitAsync().ConfigureAwait(false);
+            try
             {
-                var priority = wanted.ContainsKey(file.Path) ? Priority.Normal : Priority.DoNotDownload;
-                if (file.Priority != priority)
-                    await entry.Manager.SetFilePriorityAsync(file, priority).ConfigureAwait(false);
+                Dictionary<string, int> wanted;
+                lock (entry)
+                    wanted = new Dictionary<string, int>(entry.Wanted);
+                foreach (var file in entry.Manager.Files)
+                {
+                    var priority = wanted.ContainsKey(file.Path) ? Priority.Normal : Priority.DoNotDownload;
+                    if (file.Priority != priority)
+                        await entry.Manager.SetFilePriorityAsync(file, priority).ConfigureAwait(false);
+                }
             }
+            finally { entry.PrioritiesGate.Release(); }
         }
 
         private static void Unwant(Entry entry, string path)
@@ -1257,7 +1387,7 @@ namespace Ru7100Probe
                 .WithPeerConnectionListenerCreator(endPoint => endPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
                     ? new Utp.DualPeerConnectionListener(connections.CreateListener(endPoint), transport, connections)
                     : (IPeerConnectionListener)connections.CreateListener(endPoint))
-                .WithStreamingPieceRequesterCreator(() => new EdgeStreamingPieceRequester { FullPipeline = settings.StreamFullPipeline })
+                .WithStreamingPieceRequesterCreator(() => new EdgeStreamingPieceRequester { FullPipeline = settings.StreamFullPipeline, LimitDuplicates = settings.LimitDuplicateRequests })
                 .WithPortForwarderCreator(() => forwarder = new SafePortForwarder(() => Factories.Default.CreatePortForwarder(), Log));
             if (transport != null)
                 factories = factories.WithDhtListenerCreator(endPoint => transport.CreateDhtListener());
@@ -1521,7 +1651,9 @@ namespace Ru7100Probe
                         var limit = cache.AheadSlots;
                         var playhead = Playhead();
                         long pieceLength = Entry.Manager.Torrent?.PieceLength ?? 0;
-                        var want = CacheThrottle.Decide(Throttled, ahead, limit, playhead.Contiguous, pieceLength);
+                        // The window is full, so peers only have the prefetched pieces left to send.
+                        var want = CacheThrottle.Decide(Throttled, ahead, limit, playhead.Contiguous, pieceLength)
+                            && !Entry.PrefetchingBesidePlayback;
                         if (want != Throttled)
                             await SetThrottleAsync(want, playhead).ConfigureAwait(false);
                         // The aggregate RAM cap, checked while this cache fills (at linger start it is still nearly empty).

@@ -242,6 +242,20 @@ namespace Ru7100.Core
         Task<IOpenedSource> OpenAsync(StreamCandidate candidate, Action<OpenProgress> progress, CancellationToken token);
     }
 
+    /// Optional on top of ISourceOpener: fetches ahead what a source's next start needs (torrent metadata, peers, the file's
+    /// first and last megabytes) and holds it for a few minutes, so opening it later is quick. A separate interface for the
+    /// same reason as IReportingSourceOpener.
+    public interface IPrefetchingSourceOpener : ISourceOpener   // area: playback
+    {
+        /// Returns a short summary for the log once the source is ready, or why it was not prefetched. Cancelling the
+        /// token gives up what is not ready yet. Opening the same source meanwhile takes over what was fetched.
+        Task<string> PrefetchAsync(StreamCandidate candidate, CancellationToken token);
+        /// Whether the candidate is prefetched and still held.
+        bool IsPrefetched(StreamCandidate candidate);
+        /// Lets go of everything prefetched or being prefetched.
+        void ReleasePrefetches();
+    }
+
     /// A snapshot of an opening source: torrent metadata in hand, connected peers, current download rate.
     public sealed class OpenProgress
     {
