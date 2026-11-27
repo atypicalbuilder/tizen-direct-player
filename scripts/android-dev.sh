@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, install and launch the Android TV app on the emulator or a TV, then forward the agent API port.
 #
-#   scripts/android-dev.sh                  the running emulator (or the only adb device), Debug
+#   scripts/android-dev.sh                  the running emulator, Debug (a real TV is only ever targeted with -s)
 #   scripts/android-dev.sh -s <serial>      a specific device (e.g. a TV paired over Wi-Fi: adb devices -l)
 #   scripts/android-dev.sh --release        Release build (what the TV should run for smoothness checks)
 #   scripts/android-dev.sh --no-build       reinstall the last build
@@ -21,6 +21,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 adbs=(adb); [ -n "$serial" ] && adbs=(adb -s "$serial")
+# Safety: without -s, only an emulator is a valid target, so a TV that happens to be paired is never installed to.
+if [ -z "$serial" ]; then
+  serial="$(adb devices | awk '$2=="device" && $1 ~ /^emulator-/ {print $1; exit}')"
+  if [ -z "$serial" ]; then echo "android-dev.sh: no emulator running; pass -s <serial> to target a real device" >&2; exit 1; fi
+  adbs=(adb -s "$serial")
+fi
 abi="$("${adbs[@]}" shell getprop ro.product.cpu.abilist | tr -d '\r')"
 case "$abi" in arm64-v8a*) rid=android-arm64 ;; *) rid=android-arm ;; esac
 artifacts="${RU7100_ARTIFACTS:-$root/artifacts}"
