@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The Android TV / Google TV app (docs/android-tv.md). Shares core/ and the plain-.NET part of probe/ with the
+       Samsung build, exactly like preview/ and tests/ do; only android/** is Android-specific. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>org.dudi.direct</ApplicationId>
+    <ApplicationTitle>Direct</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
+    <!-- 32-bit for TVs with a 32-bit userland (the first device, a TCL on MediaTek MT9689), 64-bit for the Mac
+         emulator and newer sticks. -->
+    <RuntimeIdentifiers>android-arm;android-arm64</RuntimeIdentifiers>
+    <RootNamespace>Ru7100.Droid</RootNamespace>
+    <AssemblyName>Direct</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AndroidEnableMultiDex>true</AndroidEnableMultiDex>
+    <!-- Mac projects may move past the Tizen pin; keep the same Newtonsoft as the TV so behaviour matches. -->
+    <NoWarn>$(NoWarn);NU1903;CS0649;CA1416</NoWarn>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <AndroidUseInterpreter>false</AndroidUseInterpreter>
+  </PropertyGroup>
+  <Import Project="../core/Core.props" />
+  <ItemGroup>
+    <Compile Include="../probe/**/*.cs" Exclude="../probe/Program.cs;../probe/Tizen/**;../probe/obj/**;../probe/bin/**" LinkBase="probe" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="MonoTorrent" Version="3.0.2" />
+    <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer" Version="1.11.1" />
+    <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer.Hls" Version="1.11.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The same UI glyphs and launch sound the Samsung build ships. -->
+    <AndroidAsset Include="../probe/shared/res/ui/**/*.png" Link="Assets/ui/%(RecursiveDir)%(Filename)%(Extension)" />
+    <AndroidAsset Include="../probe/shared/res/launch.wav" Link="Assets/launch.wav" />
+    <AndroidResource Include="../probe/shared/res/icon.png" Link="Resources/drawable/icon.png" />
+    <EmbeddedResource Include="$(ApiKeysPath)" LogicalName="Ru7100Probe.api-keys.json" Condition="'$(ApiKeysPath)' != ''" />
+  </ItemGroup>
+</Project>
