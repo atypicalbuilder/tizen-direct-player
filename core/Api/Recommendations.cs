@@ -19,12 +19,22 @@ namespace Ru7100.Core.Api
         public string Poster { get; set; }    // optional http(s) URL
         public string Reason { get; set; }    // short text shown on the TV, may be empty
         public double? Score { get; set; }
+        /// The TV's own discovery engine: Reason in other UI languages (Tr.Data key and arguments). Absent otherwise.
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string ReasonKey { get; set; }
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string[] ReasonArgs { get; set; }
     }
 
     public sealed class RecommendationRow
     {
         public string Id { get; set; }        // slug, e.g. for-you
         public string Title { get; set; }     // "For You", "Because you watched Dark"
+        /// The TV's own discovery engine: Title in other UI languages (Tr.Data key and arguments); Title stays English.
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string TitleKey { get; set; }
+        [Newtonsoft.Json.JsonProperty(NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore)]
+        public string[] TitleArgs { get; set; }
         public IReadOnlyList<RecommendationItem> Items { get; set; } = Array.Empty<RecommendationItem>();
     }
 

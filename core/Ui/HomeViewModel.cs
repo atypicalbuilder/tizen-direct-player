@@ -57,6 +57,8 @@ namespace Ru7100.Core.Ui
     {
         public string Key { get; set; }
         public string Title { get; set; }
+        /// Ranked rows: what the rank badge on a popped card counts within ("series today"); null: the row title.
+        public string RankScope { get; set; }
         public bool IsMenu { get; set; }
         public TileStyle Style { get; set; }
         public IReadOnlyList<Tile> Items { get; set; } = Array.Empty<Tile>();
@@ -125,7 +127,7 @@ namespace Ru7100.Core.Ui
 
         /// Clock time for the layout (the intro's timeline).
         public long LayoutNowMs => NowMs;
-        public override string Title => Service?.Name ?? "Home";
+        public override string Title => Service?.Name ?? Tr.T("home.title", "Home");
 
         /// Home (null), or one streaming service's page (docs/streaming-services.md): the same rows, billboard and
         /// pop-out cards, scoped to that service, with a chip bar instead of the menu and the service's tint.
@@ -295,27 +297,27 @@ namespace Ru7100.Core.Ui
         {
             var tiles = new List<Tile>
             {
-                new Tile { Id = "home", Title = "Home", Action = TileAction.Home },
-                new Tile { Id = "search", Title = "Search", Action = TileAction.Search }
+                new Tile { Id = "home", Title = Tr.T("home.menu.home", "Home"), Action = TileAction.Home },
+                new Tile { Id = "search", Title = Tr.T("home.menu.search", "Search"), Action = TileAction.Search }
             };
             if (Services.Browse != null)
-                tiles.Add(new Tile { Id = "browse", Title = "Browse", Action = TileAction.Browse });
+                tiles.Add(new Tile { Id = "browse", Title = Tr.T("home.menu.browse", "Browse"), Action = TileAction.Browse });
             if (Services.Queue != null)
-                tiles.Add(new Tile { Id = "queue", Title = "Queue", Action = TileAction.Queue });
+                tiles.Add(new Tile { Id = "queue", Title = Tr.T("home.menu.queue", "Queue"), Action = TileAction.Queue });
             if (Services.Account != null && !Services.Account.IsSignedIn)
-                tiles.Add(new Tile { Id = "signin", Title = "Sign in to Stremio", Action = TileAction.SignIn });
+                tiles.Add(new Tile { Id = "signin", Title = Tr.T("signin.title", "Sign in to Stremio"), Action = TileAction.SignIn });
             if (Services.Player?.Settings != null || Services.Addons != null || Services.Account != null)
-                tiles.Add(new Tile { Id = "settings", Title = "Settings", Action = TileAction.Motion });
+                tiles.Add(new Tile { Id = "settings", Title = Tr.T("home.menu.settings", "Settings"), Action = TileAction.Motion });
             return tiles;
         }
 
         /// Service page header: Home, Series and Movies switch the rows' type; Genres opens the service in Browse.
         private IReadOnlyList<Tile> ChipTiles() => new[]
         {
-            new Tile { Id = "all", Title = "Home", Action = TileAction.ServiceChip },
-            new Tile { Id = "series", Title = "Series", Action = TileAction.ServiceChip },
-            new Tile { Id = "movie", Title = "Movies", Action = TileAction.ServiceChip },
-            new Tile { Id = "genres", Title = "Genres", Action = TileAction.SeeAll, BrowsePreset = Preset(null) }
+            new Tile { Id = "all", Title = Tr.T("home.menu.home", "Home"), Action = TileAction.ServiceChip },
+            new Tile { Id = "series", Title = Tr.T("service.chip.series", "Series"), Action = TileAction.ServiceChip },
+            new Tile { Id = "movie", Title = Tr.T("service.chip.movies", "Movies"), Action = TileAction.ServiceChip },
+            new Tile { Id = "genres", Title = Tr.T("service.chip.genres", "Genres"), Action = TileAction.SeeAll, BrowsePreset = Preset(null) }
         };
 
         private MediaType? ModeType => ServiceMode == "series" ? MediaType.Series : ServiceMode == "movie" ? MediaType.Movie : (MediaType?)null;
@@ -334,7 +336,7 @@ namespace Ru7100.Core.Ui
         }
 
         private static Tile SeeAll(IDictionary<BrowseFilter, string> preset) =>
-            new Tile { Id = "seeall", Title = "See all", Action = TileAction.SeeAll, BrowsePreset = preset };
+            new Tile { Id = "seeall", Title = Tr.T("service.see-all", "See all"), Action = TileAction.SeeAll, BrowsePreset = preset };
 
         private static Tile TitleTile(Ru7100.Core.Addons.ServiceTitle t) => new Tile
         {
@@ -371,7 +373,7 @@ namespace Ru7100.Core.Ui
                         if (!current()) return;
                         var tiles = page.Titles.Select(TitleTile).ToList();
                         if (tiles.Count > 0) tiles.Add(SeeAll(Preset(g)));
-                        SetRow("svc:genre:" + g, g, tiles, TileStyle.Landscape);
+                        SetRow("svc:genre:" + g, BrowseViewModel.GenreLabel(g), tiles, TileStyle.Landscape);
                     }, _ => { }, cancel);
                 }
             };
@@ -382,7 +384,7 @@ namespace Ru7100.Core.Ui
                 if (!current()) return;
                 var tiles = page.Titles.Select((t, i) => { var tile = TitleTile(t); tile.Rank = i + 1; return tile; }).ToList();
                 if (tiles.Count > 0) tiles.Add(SeeAll(Preset(null)));
-                SetRow("svc:popular", "Popular in the " + Ru7100.Core.Addons.StreamingServices.Region, tiles, TileStyle.Ranked);
+                SetRow("svc:popular", Tr.F("service.popular-in", "Popular in the {0}", Ru7100.Core.Addons.StreamingServices.Region), tiles, TileStyle.Ranked);
                 startGenres();
             }, _ => startGenres(), cancel);
             Load(token => catalog.GetNewAsync(service, now, ServiceRows.NewDays, ServiceRows.RowCount * 2, token), titles =>
@@ -390,7 +392,7 @@ namespace Ru7100.Core.Ui
                 if (!current()) return;
                 var tiles = titles.Where(t => type == null || t.Meta.Type == type).Take(ServiceRows.RowCount).Select(TitleTile).ToList();
                 if (tiles.Count > 0) tiles.Add(SeeAll(Preset(null)));
-                SetRow("svc:new", "New on " + service.Name, tiles, TileStyle.Landscape);
+                SetRow("svc:new", Tr.F("service.new-on", "New on {0}", service.Name), tiles, TileStyle.Landscape);
             }, _ => { }, cancel);
         }
 
@@ -412,7 +414,7 @@ namespace Ru7100.Core.Ui
                 {
                     if (card == null) return;
                     serviceCards[service.Id] = card;
-                    SetRow("services", "Services", Ru7100.Core.Addons.StreamingServices.All.Where(x => serviceCards.ContainsKey(x.Id)).Select(x =>
+                    SetRow("services", Tr.T("home.row.services", "Services"), Ru7100.Core.Addons.StreamingServices.All.Where(x => serviceCards.ContainsKey(x.Id)).Select(x =>
                     {
                         var c = serviceCards[x.Id];
                         return new Tile { Id = "service:" + x.Id, Title = x.Name, Action = TileAction.Service, ServiceCard = c, Image = c.CardArt };
@@ -436,7 +438,7 @@ namespace Ru7100.Core.Ui
                 {
                     libraryEntries = (entries ?? Array.Empty<LibraryEntry>()).Where(e => !e.Removed && !e.Temp).ToList();
                     SetContinueRow();
-                    SetRow("library", "Your library", libraryEntries.OrderByDescending(e => e.Modified).Select(e => new Tile
+                    SetRow("library", Tr.T("home.row.library", "Your library"), libraryEntries.OrderByDescending(e => e.Modified).Select(e => new Tile
                     {
                         Id = e.Id, Type = e.Type, Title = e.Name, Poster = e.Poster,
                         Image = UiFormat.CardArtFor(e.Id), Logo = UiFormat.LogoFor(e.Id),
@@ -474,7 +476,7 @@ namespace Ru7100.Core.Ui
             Load(token => Services.Recommendations.GetAsync(token), items =>
             {
                 feed = (items ?? Array.Empty<RecommendationItem>()).Where(i => i?.Meta != null).ToList();
-                SetRow("foryou", "For you", feed.Select(FeedTile).ToList(), TileStyle.Landscape);
+                SetRow("foryou", Tr.T("home.row.for-you", "For you"), feed.Select(FeedTile).ToList(), TileStyle.Landscape);
                 BuildFirstEpisodes();
                 LoadShortEpisodes();
             }, _ => { });
@@ -491,9 +493,9 @@ namespace Ru7100.Core.Ui
             var shown = list.Where(r => r?.Items != null && r.Items.Any(i => i?.Meta != null)).ToList();
             feed = shown.SelectMany(r => r.Items).Where(i => i?.Meta != null).ToList();
             if (shown.Count == 0)
-                SetRow("foryou", "For you", Array.Empty<Tile>(), TileStyle.Landscape);
+                SetRow("foryou", Tr.T("home.row.for-you", "For you"), Array.Empty<Tile>(), TileStyle.Landscape);
             else
-                SetRow("foryou", shown[0].Title ?? "For you", RowTiles(shown[0]), TileStyle.Landscape);
+                SetRow("foryou", shown[0].Title == null ? Tr.T("home.row.for-you", "For you") : Tr.Data(shown[0].TitleKey, shown[0].Title, shown[0].TitleArgs), RowTiles(shown[0]), TileStyle.Landscape);
             var keys = shown.Skip(1).Select(r => "feed:" + r.Id).ToList();
             foreach (var stale in order.Where(k => k.StartsWith("feed:", StringComparison.Ordinal) && !keys.Contains(k)).ToList())
             {
@@ -506,7 +508,7 @@ namespace Ru7100.Core.Ui
                 var key = "feed:" + row.Id;
                 order.Remove(key);
                 order.Insert(Math.Min(at++, order.Count), key);
-                SetRow(key, row.Title, RowTiles(row));
+                SetRow(key, Tr.Data(row.TitleKey, row.Title, row.TitleArgs), RowTiles(row));
             }
             BuildFirstEpisodes();
             LoadShortEpisodes();
@@ -531,7 +533,7 @@ namespace Ru7100.Core.Ui
             public VideoInfo First, Latest;
             public int Count;
             public bool NewSeason => First != null && First.Episode == 1 && First.Season > 1;
-            public string Badge => NewSeason ? "New Season" : "New Episode";
+            public string Badge => NewSeason ? Tr.T("home.badge.new-season", "New Season") : Tr.T("home.badge.new-episode", "New Episode");
         }
 
         /// Continue watching: titles stopped part-way, and series whose next episode is up (after an episode is
@@ -562,7 +564,7 @@ namespace Ru7100.Core.Ui
             e.Type == MediaType.Series && e.State.TimeOffsetMs > 0 && e.State.TimeOffsetMs <= 1000 && !string.IsNullOrEmpty(e.State.VideoId);
 
         private void SetContinueRow() =>
-            SetRow("continue", "Continue watching", ContinueTiles(libraryEntries, freshShows), TileStyle.Landscape);
+            SetRow("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(libraryEntries, freshShows), TileStyle.Landscape);
 
         private static Tile ContinueTile(LibraryEntry e)
         {
@@ -571,7 +573,7 @@ namespace Ru7100.Core.Ui
             var isEpisode = e.Type == MediaType.Series && parts.Length >= 3
                 && int.TryParse(parts[parts.Length - 2], out season) && int.TryParse(parts[parts.Length - 1], out episode);
             var upNext = IsUpNext(e);
-            var left = upNext ? "Up next" : e.State.DurationMs > 0 ? UiFormat.Remaining(e.State.DurationMs - e.State.TimeOffsetMs) : null;
+            var left = upNext ? Tr.T("home.up-next", "Up next") : e.State.DurationMs > 0 ? UiFormat.Remaining(e.State.DurationMs - e.State.TimeOffsetMs) : null;
             return new Tile
             {
                 Id = e.Id, Type = e.Type, Title = e.Name, Poster = e.Poster,
@@ -587,11 +589,11 @@ namespace Ru7100.Core.Ui
         private void BuildFirstEpisodes()
         {
             var started = new HashSet<string>(libraryEntries.Where(e => e.State != null && (e.State.TimeOffsetMs > 0 || e.State.TimesWatched > 0 || !string.IsNullOrEmpty(e.State.Watched))).Select(e => e.Id));
-            SetRow("firsteps", "Start something new", feed.Where(i => i.Meta.Type == MediaType.Series && !started.Contains(i.Meta.Id)).Take(12).Select(i => new Tile
+            SetRow("firsteps", Tr.T("home.row.first-episodes", "Start something new"), feed.Where(i => i.Meta.Type == MediaType.Series && !started.Contains(i.Meta.Id)).Take(12).Select(i => new Tile
             {
                 Id = i.Meta.Id, Type = MediaType.Series, Title = i.Meta.Name, Poster = i.Meta.Poster,
                 Image = UiFormat.EpisodeStill(i.Meta.Id, 1, 1) ?? UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id),
-                Subtitle = "S1:E1 · " + (i.Reason ?? "Pilot"), Action = TileAction.PlayFirst, VideoId = i.Meta.Id + ":1:1"
+                Subtitle = "S1:E1 · " + (i.Reason ?? Tr.T("home.pilot", "Pilot")), Action = TileAction.PlayFirst, VideoId = i.Meta.Id + ":1:1"
             }).ToList(), TileStyle.Landscape);
         }
 
@@ -617,9 +619,9 @@ namespace Ru7100.Core.Ui
                     .Select(f => new Tile
                     {
                         Id = f.c.Item1, Type = MediaType.Series, Title = f.c.Item2, Poster = f.c.Item3,
-                        Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = f.Item2.Runtime + " episodes"
+                        Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = Tr.F("home.short.runtime", "{0} episodes", f.Item2.Runtime)
                     }).ToList();
-            }, tiles => SetRow("short", "Short episodes", tiles, TileStyle.Landscape), _ => { });
+            }, tiles => SetRow("short", Tr.T("home.row.short", "Short episodes"), tiles, TileStyle.Landscape), _ => { });
         }
 
         private void LoadNewEpisodes(IReadOnlyList<LibraryEntry> live, DateTimeOffset now)
@@ -635,7 +637,7 @@ namespace Ru7100.Core.Ui
                 // A show already in Continue watching carries its label there; this row keeps the others and the
                 // episodes coming this week.
                 var inContinue = new HashSet<string>(libraryEntries.Where(IsContinue).Select(e => e.Id));
-                SetRow("new", "New episodes of your shows", NewEpisodeTiles(found.Where(r => r.Fresh == null || !inContinue.Contains(r.Entry.Id))), TileStyle.Landscape);
+                SetRow("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r.Fresh == null || !inContinue.Contains(r.Entry.Id))), TileStyle.Landscape);
             }, _ => { });
         }
 
@@ -699,7 +701,7 @@ namespace Ru7100.Core.Ui
                 Id = c.Entry.Id, Type = MediaType.Series, Title = c.Entry.Name, Poster = c.Entry.Poster,
                 Image = UiFormat.EpisodeStill(c.Entry.Id, c.Fresh.First.Season, c.Fresh.First.Episode) ?? UiFormat.CardArtFor(c.Entry.Id),
                 Logo = UiFormat.LogoFor(c.Entry.Id),
-                Subtitle = UiFormat.EpisodeColon(c.Fresh.Latest) + (c.Fresh.Count > 1 ? " · " + c.Fresh.Count + " new episodes" : ""),
+                Subtitle = UiFormat.EpisodeColon(c.Fresh.Latest) + (c.Fresh.Count > 1 ? " · " + Tr.P("home.new-episodes-count", c.Fresh.Count, one: "{0} new episode", other: "{0} new episodes") : ""),
                 Badge = c.Fresh.Badge, VideoId = c.Fresh.First.Id
             });
             var upcoming = list.Where(c => c.Fresh == null && c.Upcoming != null).OrderBy(c => c.Upcoming.Released).Select(c => new Tile
@@ -707,7 +709,7 @@ namespace Ru7100.Core.Ui
                 Id = c.Entry.Id, Type = MediaType.Series, Title = c.Entry.Name, Poster = c.Entry.Poster,
                 Image = UiFormat.CardArtFor(c.Entry.Id), Logo = UiFormat.LogoFor(c.Entry.Id),
                 Subtitle = UiFormat.EpisodeColon(c.Upcoming),
-                Badge = "Next episode · " + c.Upcoming.Released.Value.ToString("ddd", CultureInfo.InvariantCulture), VideoId = c.Upcoming.Id
+                Badge = Tr.F("home.badge.next-episode-day", "Next episode · {0}", Tr.Day(c.Upcoming.Released.Value.DayOfWeek)), VideoId = c.Upcoming.Id
             });
             return fresh.Concat(upcoming).ToList();
         }
@@ -731,8 +733,9 @@ namespace Ru7100.Core.Ui
                     {
                         var list = (items ?? Array.Empty<MetaSummary>()).ToList();
                         if (top)
-                            SetRow(key, "Top 10 " + (captured.Type == MediaType.Movie ? "movies" : "series") + " today",
-                                list.Take(10).Select((m, i) => new Tile { Id = m.Id, Type = m.Type, Title = m.Name, Subtitle = m.ReleaseInfo, Poster = m.Poster, Rank = i + 1 }).ToList(), TileStyle.Ranked);
+                            SetRow(key, captured.Type == MediaType.Movie ? Tr.T("home.row.top-movies", "Top 10 movies today") : Tr.T("home.row.top-series", "Top 10 series today"),
+                                list.Take(10).Select((m, i) => new Tile { Id = m.Id, Type = m.Type, Title = m.Name, Subtitle = m.ReleaseInfo, Poster = m.Poster, Rank = i + 1 }).ToList(), TileStyle.Ranked,
+                                rankScope: captured.Type == MediaType.Movie ? Tr.T("home.rank-scope.movies", "movies today") : Tr.T("home.rank-scope.series", "series today"));
                         else
                             SetRow(key, captured.Title, list.Select(m => new Tile { Id = m.Id, Type = m.Type, Title = m.Name, Subtitle = m.ReleaseInfo, Poster = m.Poster }).ToList(), TileStyle.Portrait);
                     }, _ => { });
@@ -740,13 +743,13 @@ namespace Ru7100.Core.Ui
             }, _ => { });
         }
 
-        private void SetRow(string key, string title, IReadOnlyList<Tile> items, TileStyle style = TileStyle.Portrait, bool menu = false)
+        private void SetRow(string key, string title, IReadOnlyList<Tile> items, TileStyle style = TileStyle.Portrait, bool menu = false, string rankScope = null)
         {
             // Keep focus on the same tile when a row reloads.
             string focusedId = null;
             if (rows.TryGetValue(key, out var old) && columns.TryGetValue(key, out var col) && col < old.Items.Count)
                 focusedId = old.Items[col].Id;
-            rows[key] = new HomeRow { Key = key, Title = title, Items = items, IsMenu = menu, Style = style };
+            rows[key] = new HomeRow { Key = key, Title = title, Items = items, IsMenu = menu, Style = style, RankScope = rankScope };
             if (focusedId != null)
             {
                 var index = items.ToList().FindIndex(t => t.Id == focusedId);
@@ -762,7 +765,7 @@ namespace Ru7100.Core.Ui
 
         /// Trailer view buttons, as on Netflix: 0 = Play, 1 = More info (the title page).
         public int HeroButton { get; private set; }
-        public static readonly string[] HeroButtons = { "Play", "More info" };
+        public static string[] HeroButtons => new[] { Tr.T("home.hero.play", "Play"), Tr.T("home.hero.more-info", "More info") };
 
         public override bool HandleKey(KeyPress key)
         {
@@ -916,13 +919,13 @@ namespace Ru7100.Core.Ui
             if (Services.Library == null || Services.Catalog == null)
                 return;
             if (InLibrary(tile.Id))
-                Run(token => Services.Library.RemoveAsync(tile.Id, token), () => { Shell.ShowToast("Removed from my library"); Reload(); });
+                Run(token => Services.Library.RemoveAsync(tile.Id, token), () => { Shell.ShowToast(Tr.T("library.removed", "Removed from my library")); Reload(); });
             else
                 Run(async token =>
                 {
                     var meta = await Services.Catalog.GetMetaAsync(tile.Type, tile.Id, token).ConfigureAwait(false);
                     await Services.Library.AddAsync(meta, token).ConfigureAwait(false);
-                }, () => { Shell.ShowToast("Added to my library"); Reload(); });
+                }, () => { Shell.ShowToast(Tr.T("library.added", "Added to my library")); Reload(); });
         }
 
         private void ShrinkCard()

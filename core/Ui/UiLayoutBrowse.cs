@@ -338,8 +338,8 @@ namespace Ru7100.Core.Ui
                 }
                 else
                     LineIn(f, k + ":title", M, textTop, logoH, 1100, hero.Title, logoH >= UiScale.LineH(UiScale.Display) ? UiScale.Display : UiScale.Title, bold: true).MoveMs = heroMove;
-                var facts = hero.Facts ?? UiFormat.Facts(hero.Type == MediaType.Series ? "Series" : "Movie", Rating(e), e?.Runtime,
-                    e == null ? null : string.Join(", ", e.Genres.Take(3)), hero.Badge);
+                var facts = hero.Facts ?? UiFormat.Facts(TypeName(hero.Type), Rating(e), e?.Runtime,
+                    e == null ? null : string.Join(", ", e.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), hero.Badge);
                 // Renderers trim a logo's transparent margins and sit its visible bottom on the box's bottom edge, so
                 // the facts line follows closely (the line box adds its own top padding above the glyphs).
                 var factsY = textTop + logoH + (logo != null ? 6 : 16);
@@ -405,7 +405,7 @@ namespace Ru7100.Core.Ui
                 Animate(f, start, UiEnter.Fade, 200);
             }
             else if (rows.Count <= 1)
-                Line(f, "home:loading", M, 200, CW, "Loading…", UiScale.Heading, UiTheme.TextDim);
+                Line(f, "home:loading", M, 200, CW, Tr.T("common.loading", "Loading…"), UiScale.Heading, UiTheme.TextDim);
 
             // The popped card goes on top of everything (the billboard band and menu are drawn after the rows). Its row
             // title rides just above it, so the heading stays readable wherever the card had to grow.
@@ -577,7 +577,7 @@ namespace Ru7100.Core.Ui
         {
             var start = f.Nodes.Count;
             f.VerticalGradient("menu:scrim", 0, 0, UiFrame.Width, 180, Ink(f), 179, 0);
-            Line(f, "svc:crumb", M, UiScale.SafeTop - 22, 600, "Services", UiScale.Small, UiTheme.TextDim);
+            Line(f, "svc:crumb", M, UiScale.SafeTop - 22, 600, Tr.T("home.row.services", "Services"), UiScale.Small, UiTheme.TextDim);
             var titleY = UiScale.SafeTop + 14;
             var titleH = UiScale.LineH(UiScale.Title);
             var name = vm.Service.Name;
@@ -629,7 +629,7 @@ namespace Ru7100.Core.Ui
                 FocusDecor(f, key, x, y, w, h);
             }
             f.Box(key + ":bg", x, y, w, h, focused ? UiTheme.Panel : UiTheme.Glass).R(UiTheme.RadiusCard);
-            LineIn(f, key + ":label", x, y, h, w, "See all", UiScale.Body, UiTheme.Text, true, UiAlign.Center);
+            LineIn(f, key + ":label", x, y, h, w, Tr.T("service.see-all", "See all"), UiScale.Body, UiTheme.Text, true, UiAlign.Center);
         }
 
         // ---- Search ----
@@ -666,7 +666,7 @@ namespace Ru7100.Core.Ui
                 var focused = resultsFocused && i == vm.ResultIndex;
                 var key = "result:" + item.Meta.Id;
                 var start = f.Nodes.Count;
-                Poster(f, key, x, y, CardW, CardH, item.Meta.Poster, item.Meta.Name, focused, 0, item.InLibrary ? "In library" : null);
+                Poster(f, key, x, y, CardW, CardH, item.Meta.Poster, item.Meta.Name, focused, 0, item.InLibrary ? Tr.T("search.badge.in-library", "In library") : null);
                 // The focused row's captions give way to the info panel, which names the focused title.
                 if (!(resultsFocused && delta == 0))
                 {
@@ -688,7 +688,7 @@ namespace Ru7100.Core.Ui
                 var col = vm.ResultIndex % SearchViewModel.Columns;
                 var px = Math.Min(rx + col * (CardW + CardGap) - 12, RightEdge - SearchInfoW);
                 var e = vm.ExtrasFor(focusedItem.Meta.Id);
-                TitleInfoPanel(f, "search:card", px, gridTop + CardH + 28, focusedItem.Meta, e, focusedItem.AddonName != null ? "From " + focusedItem.AddonName : "",
+                TitleInfoPanel(f, "search:card", px, gridTop + CardH + 28, focusedItem.Meta, e, focusedItem.AddonName != null ? Tr.F("search.from-addon", "From {0}", focusedItem.AddonName) : "",
                     vm.SignatureFor(focusedItem.Meta.Id), vm.SignatureChecking(focusedItem.Meta.Id));
             }
 
@@ -696,9 +696,9 @@ namespace Ru7100.Core.Ui
             const int fieldW = 700, fieldH = 80;
             var typing = vm.Focus == SearchFocus.Keyboard;
             f.Box("search:field", rx, UiScale.SafeTop, fieldW, fieldH, typing ? UiTheme.PanelFocused : UiTheme.Panel).R(UiTheme.RadiusCard);
-            var shown = vm.Query.Length == 0 ? "Search titles" : Tail(vm.Query, fieldW - 96, UiScale.Heading, 1);
+            var shown = vm.Query.Length == 0 ? Tr.T("search.placeholder", "Search titles") : Tail(vm.Query, fieldW - 96, UiScale.Heading, 1);
             LineIn(f, "search:query", rx + 28, UiScale.SafeTop, fieldH, fieldW - 56, vm.Query.Length == 0 ? shown : shown + (typing ? "▏" : ""), UiScale.Heading, vm.Query.Length == 0 ? UiTheme.TextFaint : UiTheme.Text, true);
-            var status = vm.Searching ? "Searching all catalogs…" : vm.ShownQuery.Length > 0 ? vm.Items.Count + " results" : vm.Items.Count > 0 ? "Popular now" : "";
+            var status = vm.Searching ? Tr.T("search.searching", "Searching all catalogs…") : vm.ShownQuery.Length > 0 ? Tr.P("search.results", vm.Items.Count, one: "{0} results", other: "{0} results") : vm.Items.Count > 0 ? Tr.T("search.popular", "Popular now") : "";
             LineIn(f, "search:status", RightEdge - 300, UiScale.SafeTop, fieldH, 300, status, UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
             var chips = vm.Chips;
             var chipY = UiScale.SafeTop + UiScale.LineH(UiScale.Title) + 24;
@@ -708,11 +708,11 @@ namespace Ru7100.Core.Ui
 
             // Keyboard panel.
             f.Box("search:kbpanel", 0, 0, SearchPanelW, UiFrame.Height, "#080A0F");
-            Line(f, "search:title", M, UiScale.SafeTop, SearchPanelW - M, "Search", UiScale.Heading, bold: true);
+            Line(f, "search:title", M, UiScale.SafeTop, SearchPanelW - M, Tr.T("search.title", "Search"), UiScale.Heading, bold: true);
             var kbTop = UiScale.SafeTop + UiScale.LineH(UiScale.Heading) + 24;
             Keyboard(f, "kb", vm.Keyboard, vm.Focus == SearchFocus.Keyboard, M, kbTop, SearchKeyCell, SearchKeyCell, SearchKeyGap);
             var kbBottom = kbTop + vm.Keyboard.Rows.Count * (SearchKeyCell + SearchKeyGap);
-            f.Paragraph("search:hint", M, kbBottom + 24, SearchPanelW - M - 40, 2, "Searches every installed catalog add-on and your library as you type.", UiScale.Hint, UiTheme.TextFaint);
+            f.Paragraph("search:hint", M, kbBottom + 24, SearchPanelW - M - 40, 2, Tr.T("search.hint", "Searches every installed catalog add-on and your library as you type."), UiScale.Hint, UiTheme.TextFaint);
         }
 
         /// The focused-title panel shared by Search and Browse: name, year · rating · length, genres, a two-line
@@ -727,17 +727,17 @@ namespace Ru7100.Core.Ui
             var y = py + 16;
             Line(f, k + ":name", px + pad, y, iw, meta.Name, UiScale.Body, bold: true);
             y += UiScale.LineH(UiScale.Body);
-            var length = meta.Type == MediaType.Series ? (e != null && e.Seasons > 0 ? e.Seasons + (e.Seasons == 1 ? " season" : " seasons") : null) : e?.Runtime;
+            var length = meta.Type == MediaType.Series ? (e != null && e.Seasons > 0 ? Tr.P("facts.seasons-lower", e.Seasons, one: "{0} season", other: "{0} seasons") : null) : e?.Runtime;
             Line(f, k + ":facts", px + pad, y, iw, UiFormat.Facts(meta.ReleaseInfo, Rating(e), length).Replace("  ·  ", " · "), UiScale.Small, UiTheme.TextDim);
             y += sm;
-            Line(f, k + ":genres", px + pad, y, iw, e == null ? "" : string.Join(" · ", e.Genres.Take(3)), UiScale.Small, UiTheme.TextDim);
+            Line(f, k + ":genres", px + pad, y, iw, e == null ? "" : string.Join(" · ", e.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), UiScale.Small, UiTheme.TextDim);
             y += sm;
             f.Paragraph(k + ":description", px + pad, y, iw, 2, e?.Description ?? fallback ?? "", UiScale.Small, UiTheme.Text);
             y += 2 * sm + 8;
             if (signature != null)
                 Line(f, k + ":signature", px + pad, y, iw, SourceBadges.Line(signature), UiScale.Small, UiTheme.Text, true);
             else if (checking)
-                Line(f, k + ":signature", px + pad, y, iw, "Checking sources…", UiScale.Small, UiTheme.TextFaint);
+                Line(f, k + ":signature", px + pad, y, iw, Tr.T("sources.checking", "Checking sources…"), UiScale.Small, UiTheme.TextFaint);
             Animate(f, start, UiEnter.SlideUp, 120);
         }
 
@@ -815,13 +815,13 @@ namespace Ru7100.Core.Ui
             var y = logoY + logoH + (string.IsNullOrEmpty(e?.Logo) ? 20 : 10);
             if (meta == null)
             {
-                Line(f, "details:loading", M, y, 1000, vm.Error == null ? "Loading…" : "", UiScale.Body, UiTheme.TextDim);
+                Line(f, "details:loading", M, y, 1000, vm.Error == null ? Tr.T("common.loading", "Loading…") : "", UiScale.Body, UiTheme.TextDim);
                 return;
             }
             var series = vm.Type == MediaType.Series;
             var seasons = series ? meta.Videos.Where(v => v.Season > 0).Select(v => v.Season).Distinct().Count() : 0;
-            var facts = UiFormat.Facts(series ? "Series" : "Movie", string.Join(", ", meta.Genres.Take(3)), summary.ReleaseInfo,
-                series ? seasons + (seasons == 1 ? " season" : " seasons") : e?.Runtime, Rating(e), vm.InLibrary ? "In your library" : null);
+            var facts = UiFormat.Facts(TypeName(series ? MediaType.Series : MediaType.Movie), string.Join(", ", meta.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), summary.ReleaseInfo,
+                series ? Tr.P("facts.seasons-lower", seasons, one: "{0} season", other: "{0} seasons") : e?.Runtime, Rating(e), vm.InLibrary ? Tr.T("details.in-library", "In your library") : null);
             Line(f, "details:facts", M, y, 1400, facts, UiScale.Facts, UiTheme.TextDim);
             y += UiScale.LineH(UiScale.Facts) + 6;
             SignatureLine(f, "details:signature", M, y, vm.Signature, vm.SignatureEntry);
@@ -843,7 +843,7 @@ namespace Ru7100.Core.Ui
             // Movies name the cast; series spend that line on the episode list below.
             if (!series && e != null && e.Cast.Count > 0)
             {
-                var cast = "Starring " + string.Join(", ", e.Cast.Take(3)) + (e.Cast.Count > 3 ? ", more" : "");
+                var cast = e.Cast.Count > 3 ? Tr.F("details.starring-more", "Starring {0}, more", string.Join(", ", e.Cast.Take(3))) : Tr.F("details.starring", "Starring {0}", string.Join(", ", e.Cast.Take(3)));
                 Line(f, "details:cast", M, y, 1040, cast, UiScale.Small, UiTheme.TextFaint).ExitMs = 180;
                 y += UiScale.LineH(UiScale.Small);
             }
@@ -899,13 +899,13 @@ namespace Ru7100.Core.Ui
             switch (state)
             {
                 case SignatureState.Checking:
-                    Line(f, key, x, y, 1000, "Checking sources…", UiScale.Secondary, UiTheme.TextFaint);
+                    Line(f, key, x, y, 1000, Tr.T("sources.checking", "Checking sources…"), UiScale.Secondary, UiTheme.TextFaint);
                     break;
                 case SignatureState.Found:
                     Line(f, key, x, y, 1300, SourceBadges.Line(entry), UiScale.Secondary, UiTheme.TextDim);
                     break;
                 case SignatureState.Unavailable:
-                    Line(f, key, x, y, 1000, "No playable source found yet", UiScale.Secondary, UiTheme.Warn);
+                    Line(f, key, x, y, 1000, Tr.T("sources.none-yet", "No playable source found yet"), UiScale.Secondary, UiTheme.Warn);
                     break;
             }
         }
@@ -919,7 +919,7 @@ namespace Ru7100.Core.Ui
             var x = M;
             for (var i = 0; i < vm.Seasons.Count; i++)
             {
-                var label = vm.Seasons[i] <= 0 ? "Specials" : "Season " + vm.Seasons[i];
+                var label = vm.Seasons[i] <= 0 ? Tr.T("details.specials", "Specials") : Tr.F("details.season", "Season {0}", vm.Seasons[i]);
                 var w = UiScale.TextW(label, UiScale.Secondary) + 56;
                 var focused = vm.Focus == DetailsFocus.Seasons && i == vm.SeasonIndex;
                 var current = i == vm.SeasonIndex;
@@ -930,7 +930,7 @@ namespace Ru7100.Core.Ui
                 x += w + 12;
             }
             if (vm.Episodes.Count > 0)
-                LineIn(f, "episodes:count", RightEdge - 460, y, TabsH, 460, "Episode " + (vm.EpisodeIndex + 1) + " of " + vm.Episodes.Count, UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
+                LineIn(f, "episodes:count", RightEdge - 460, y, TabsH, 460, Tr.F("details.episode-of", "Episode {0} of {1}", vm.EpisodeIndex + 1, vm.Episodes.Count), UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
         }
 
         private const int EpisodeCompactH = 96;
@@ -995,13 +995,13 @@ namespace Ru7100.Core.Ui
             if (focused)
             {
                 var actionStart = f.Nodes.Count;
-                var watchedW = ButtonWidth("Mark unwatched", UiScale.Small);
-                var queueW = vm.EpisodeColumnCount > 2 ? ButtonWidth("+ Queue", UiScale.Small) : 0;
+                var watchedW = ButtonWidth(Tr.T("details.mark-unwatched", "Mark unwatched"), UiScale.Small);
+                var queueW = vm.EpisodeColumnCount > 2 ? ButtonWidth(Tr.T("details.add-queue", "+ Queue"), UiScale.Small) : 0;
                 actionsW = watchedW + (queueW > 0 ? queueW + 16 : 0) + 24;
                 var bx = M + EpisodeW - actionsW;
-                Button(f, key + ":watched", bx, y + 16, watchedW, 68, e.Watched ? "Mark unwatched" : "Mark watched", vm.EpisodeColumn == 1, UiScale.Small, fill: "#FFFFFF26");
+                Button(f, key + ":watched", bx, y + 16, watchedW, 68, e.Watched ? Tr.T("details.mark-unwatched", "Mark unwatched") : Tr.T("details.mark-watched", "Mark watched"), vm.EpisodeColumn == 1, UiScale.Small, fill: "#FFFFFF26");
                 if (queueW > 0)
-                    Button(f, key + ":queue", bx + watchedW + 16, y + 16, queueW, 68, "+ Queue", vm.EpisodeColumn == 2, UiScale.Small, fill: "#FFFFFF26");
+                    Button(f, key + ":queue", bx + watchedW + 16, y + 16, queueW, 68, Tr.T("details.add-queue", "+ Queue"), vm.EpisodeColumn == 2, UiScale.Small, fill: "#FFFFFF26");
                 Animate(f, actionStart, UiEnter.Fade, 120);
             }
 
@@ -1020,14 +1020,14 @@ namespace Ru7100.Core.Ui
             var runtimeW = expanded || string.IsNullOrEmpty(runtime) ? 0 : UiScale.TextW(runtime, UiScale.Small) + 24;
             var textW = M + EpisodeW - 24 - actionsW - runtimeW - x;
             var color = e.Released ? UiTheme.Text : UiTheme.TextDim;
-            var name = e.Video.Episode + ".  " + (string.IsNullOrEmpty(e.Video.Title) ? "Episode " + e.Video.Episode : e.Video.Title);
+            var name = Tr.F("details.episode-name", "{0}.  {1}", e.Video.Episode, string.IsNullOrEmpty(e.Video.Title) ? Tr.F("details.episode-n", "Episode {0}", e.Video.Episode) : e.Video.Title);
             var bodyH = UiScale.LineH(UiScale.Body);
             if (expanded)
             {
                 Line(f, key + ":title", x, y + 16, textW, name, UiScale.Body, color, true);
                 var tx = M + 24 + StillW + 24;
-                var air = e.Video.Released?.ToString("d MMM yyyy", CultureInfo.InvariantCulture);
-                Line(f, key + ":facts", tx, y + 16 + bodyH + 4, M + EpisodeW - 40 - tx - actionsW, UiFormat.Facts(e.Marker, UiFormat.Episode(e.Video), air, runtime, e.Released ? null : "Upcoming"), UiScale.Small, UiTheme.TextDim);
+                var air = e.Video.Released == null ? null : Tr.Date(e.Video.Released.Value);
+                Line(f, key + ":facts", tx, y + 16 + bodyH + 4, M + EpisodeW - 40 - tx - actionsW, UiFormat.Facts(e.Marker, UiFormat.Episode(e.Video), air, runtime, e.Released ? null : Tr.T("details.upcoming", "Upcoming")), UiScale.Small, UiTheme.TextDim);
                 f.Paragraph(key + ":overview", tx, y + 16 + bodyH + 4 + UiScale.LineH(UiScale.Small) + 8, M + EpisodeW - 40 - tx, 3, extras?.Overview ?? "", UiScale.Small, UiTheme.Text);
             }
             else
@@ -1063,7 +1063,7 @@ namespace Ru7100.Core.Ui
                 var focused = i == vm.Index;
                 var key = "browse:" + item.Meta.Id;
                 var start = f.Nodes.Count;
-                Poster(f, key, x, y, cw, ch, item.Meta.Poster, item.Meta.Name, focused, 0, vm.IsChecking(item.Meta.Id) && !focused ? "Checking" : null);
+                Poster(f, key, x, y, cw, ch, item.Meta.Poster, item.Meta.Name, focused, 0, vm.IsChecking(item.Meta.Id) && !focused ? Tr.T("browse.badge.checking", "Checking") : null);
                 // The focused row's captions give way to the info panel, which names the focused title.
                 if (!(vm.Index >= 0 && delta == 0))
                 {
@@ -1079,7 +1079,7 @@ namespace Ru7100.Core.Ui
             if (vm.Service != null)
                 ServiceGlow(f, vm.Service, 276);
             if (vm.Loading)
-                Line(f, "browse:loading", M, gridTop + 40, CW, "Loading titles…", UiScale.Body, UiTheme.TextDim);
+                Line(f, "browse:loading", M, gridTop + 40, CW, Tr.T("browse.loading", "Loading titles…"), UiScale.Body, UiTheme.TextDim);
 
             // The same focused-title panel as Search, under the focused poster.
             var focusedItem = vm.FocusedItem;
@@ -1095,19 +1095,19 @@ namespace Ru7100.Core.Ui
             var filters = BrowseViewModel.Filters;
             var pills = filters.Count + (vm.AnyFilterSet ? 1 : 0);
             var filterY = UiScale.SafeTop + UiScale.LineH(UiScale.Title) + 18;
-            string PillLabel(int i) => i < filters.Count ? vm.Value(filters[i]) : "Clear filters";
+            string PillLabel(int i) => i < filters.Count ? vm.Label(filters[i]) : Tr.T("browse.clear-filters", "Clear filters");
             int PillW(int i) => Math.Max(150, UiScale.TextW(PillLabel(i), UiScale.Small) + 48);
             var pillFocus = vm.Index < 0 ? Math.Min(vm.FilterIndex, pills - 1) : -1;
             Strip(f, "filter", M, filterY, pills, PillLabel, PillW, pillFocus,
                 i => UiTheme.CardPanel, i => i < filters.Count && vm.IsSet(filters[i]));
             if (vm.Index < 0 && !vm.DropdownOpen)
-                Line(f, "browse:hint", M, filterY + UiScale.ChipH + 12, 1400, vm.ClearFocused ? "OK: clear every filter  ·  Down: titles  ·  Back: Home" : "OK: choose  ·  Down: titles  ·  Back: Home", UiScale.Hint, UiTheme.TextFaint);
+                Line(f, "browse:hint", M, filterY + UiScale.ChipH + 12, 1400, vm.ClearFocused ? Tr.T("browse.hint.clear", "OK: clear every filter  ·  Down: titles  ·  Back: Home") : Tr.T("browse.hint", "OK: choose  ·  Down: titles  ·  Back: Home"), UiScale.Hint, UiTheme.TextFaint);
 
             if (vm.DropdownOpen)
             {
                 // The options of the focused filter, under its pill: the current one ticked, the highlighted one filled.
                 var filter = filters[vm.FilterIndex];
-                var options = BrowseViewModel.Options[filter];
+                var options = BrowseViewModel.Options[filter].Select(o => BrowseViewModel.OptionLabel(filter, o)).ToArray();
                 const int optionH = 64, maxVisible = 11, padY = 12;
                 var x = StripStart(M, pills, PillW, pillFocus);
                 for (var i = 0; i < vm.FilterIndex; i++)
@@ -1148,10 +1148,10 @@ namespace Ru7100.Core.Ui
         internal static string BrowseCount(BrowseViewModel vm, int count)
         {
             if (vm.Loading)
-                return "Loading…";
+                return Tr.T("common.loading", "Loading…");
             var total = vm.Exhausted ? count.ToString(CultureInfo.InvariantCulture) : count + "+";
-            var text = vm.Index >= 0 && count > 0 ? "Title " + (vm.Index + 1) + " of " + total : total + " titles";
-            return vm.LoadingMore ? text + " · loading…" : text;
+            var text = vm.Index >= 0 && count > 0 ? Tr.F("browse.title-of", "Title {0} of {1}", vm.Index + 1, total) : Tr.F("browse.titles", "{0} titles", total);
+            return vm.LoadingMore ? Tr.F("browse.loading-more", "{0} · loading…", text) : text;
         }
 
         // ---- Source picker ----
@@ -1173,13 +1173,13 @@ namespace Ru7100.Core.Ui
                 SourceList(f, vm);
             HeaderBand(f, "sources", h: SourceChipsY + UiScale.ChipH + 12);
 
-            Line(f, "sources:title", M, UiScale.SafeTop, 900, "Choose a source", UiScale.Title, bold: true);
-            LineIn(f, "sources:subtitle", M + 900, UiScale.SafeTop, UiScale.LineH(UiScale.Title), CW - 900, vm.Title + (vm.Switching ? "  ·  switches the current playback" : ""), UiScale.Secondary, UiTheme.TextDim, align: UiAlign.End);
+            Line(f, "sources:title", M, UiScale.SafeTop, 900, Tr.T("sources.title", "Choose a source"), UiScale.Title, bold: true);
+            LineIn(f, "sources:subtitle", M + 900, UiScale.SafeTop, UiScale.LineH(UiScale.Title), CW - 900, vm.Switching ? Tr.F("sources.switching", "{0}  ·  switches the current playback", vm.Title) : vm.Title, UiScale.Secondary, UiTheme.TextDim, align: UiAlign.End);
 
             const int contentY = 268;
             if (vm.Loading)
             {
-                Line(f, "sources:loading", M, contentY, CW, "Asking your add-ons for sources…", UiScale.Body, UiTheme.TextDim);
+                Line(f, "sources:loading", M, contentY, CW, Tr.T("sources.loading", "Asking your add-ons for sources…"), UiScale.Body, UiTheme.TextDim);
                 return;
             }
             // Chip bar: quality chips, then the unplayable toggle at the right. The selected quality stays marked
@@ -1188,7 +1188,7 @@ namespace Ru7100.Core.Ui
             var x = M;
             for (var i = 0; i < qualities.Count; i++)
             {
-                var label = qualities[i] == SourcePickerViewModel.AllQualities ? "All" : qualities[i];
+                var label = qualities[i] == SourcePickerViewModel.AllQualities ? Tr.T("sources.quality.all", "All") : qualities[i];
                 var w = Math.Max(120, UiScale.TextW(label, UiScale.Small) + 56);
                 var focused = vm.Index < 0 && vm.ToolbarIndex == i;
                 var selected = vm.QualityIndex == i;
@@ -1199,7 +1199,7 @@ namespace Ru7100.Core.Ui
             }
             if (vm.HiddenCount > 0)
             {
-                var hiddenLabel = (vm.ShowHidden ? "Hide unplayable" : "Show unplayable") + " (" + vm.HiddenCount + ")";
+                var hiddenLabel = vm.ShowHidden ? Tr.F("sources.hide-unplayable", "Hide unplayable ({0})", vm.HiddenCount) : Tr.F("sources.show-unplayable", "Show unplayable ({0})", vm.HiddenCount);
                 var hw = ButtonWidth(hiddenLabel, UiScale.Small);
                 Button(f, "sources:hidden", RightEdge - hw, SourceChipsY, hw, UiScale.ChipH, hiddenLabel, vm.Index < 0 && vm.ToolbarIndex >= qualities.Count, UiScale.Small, fill: UiTheme.CardPanel);
                 x += 12;
@@ -1207,12 +1207,13 @@ namespace Ru7100.Core.Ui
             var entries = vm.Entries;
             if (entries.Count == 0 && !vm.HasShowAllRow)
             {
-                Line(f, "sources:empty", M, contentY, CW, vm.HiddenCount > 0 ? "No playable sources. Show unplayable to see why." : "No sources found", UiScale.Body, UiTheme.TextDim);
+                Line(f, "sources:empty", M, contentY, CW, vm.HiddenCount > 0 ? Tr.T("sources.none-playable", "No playable sources. Show unplayable to see why.") : Tr.T("sources.none", "No sources found"), UiScale.Body, UiTheme.TextDim);
                 return;
             }
-            var count = vm.ShowAllFocused || vm.Index < 0 ? entries.Count + (vm.MoreCount > 0 ? " of " + (entries.Count + vm.MoreCount) : "") + " sources"
-                : (vm.Index + 1) + " of " + entries.Count + (vm.MoreCount > 0 ? " shown" : "");
-            LineIn(f, "sources:count", x + 12, SourceChipsY, UiScale.ChipH, 520, count + "  ·  Left/Right: quality", UiScale.Hint, UiTheme.TextFaint);
+            var count = vm.ShowAllFocused || vm.Index < 0
+                ? vm.MoreCount > 0 ? Tr.F("sources.count-of", "{0} of {1} sources", entries.Count, entries.Count + vm.MoreCount) : Tr.F("sources.count", "{0} sources", entries.Count)
+                : vm.MoreCount > 0 ? Tr.F("sources.position-shown", "{0} of {1} shown", vm.Index + 1, entries.Count) : Tr.F("sources.position", "{0} of {1}", vm.Index + 1, entries.Count);
+            LineIn(f, "sources:count", x + 12, SourceChipsY, UiScale.ChipH, 520, Tr.F("sources.count-hint", "{0}  ·  Left/Right: quality", count), UiScale.Hint, UiTheme.TextFaint);
         }
 
         private const int SourceRowH = 88;          // one line per source
@@ -1270,7 +1271,7 @@ namespace Ru7100.Core.Ui
             LineIn(f, key + ":size", x, y, lineH, 150, UiFormat.Size(c.SizeBytes) ?? "", UiScale.Secondary, text, true);
             x += 150 + 16;
             UiIcons.Health(f, key + ":health", x, y + (lineH - UiIcons.HealthH) / 2, c.HealthBand);
-            LineIn(f, key + ":seeders", x + UiIcons.HealthW + 10, y, lineH, 110, c.Seeders != null ? c.Seeders.ToString() : c.InfoHash == null ? "direct" : "", UiScale.Small, dim);
+            LineIn(f, key + ":seeders", x + UiIcons.HealthW + 10, y, lineH, 110, c.Seeders != null ? c.Seeders.ToString() : c.InfoHash == null ? Tr.T("sources.direct", "direct") : "", UiScale.Small, dim);
             x += UiIcons.HealthW + 10 + 110 + 16;
 
             // Chips for what exists; nothing is drawn for what the release does not say.
@@ -1279,8 +1280,8 @@ namespace Ru7100.Core.Ui
             if (facts.VideoCodec != null) chips.Add(facts.VideoCodec);
             var audio = UiFormat.Facts(facts.AudioCodec, facts.Channels).Replace("  ·  ", " ");
             if (audio.Length > 0) chips.Add(audio);
-            if (facts.AudioLanguages.Count > 0) chips.Add(string.Join("/", facts.AudioLanguages.Take(3)) + " audio");
-            if (facts.SubtitleLanguages.Count > 0) chips.Add(string.Join("/", facts.SubtitleLanguages.Take(3)) + " subs");
+            if (facts.AudioLanguages.Count > 0) chips.Add(Tr.F("sources.chip.audio", "{0} audio", string.Join("/", facts.AudioLanguages.Take(3))));
+            if (facts.SubtitleLanguages.Count > 0) chips.Add(Tr.F("sources.chip.subs", "{0} subs", string.Join("/", facts.SubtitleLanguages.Take(3))));
             if (vm.ShowAddon && !string.IsNullOrEmpty(entry.AddonName)) chips.Add(entry.AddonName);
             const int bestW = 196;
             var chipsRight = RightEdge - 24 - (isBest ? bestW + 16 : 0);
@@ -1295,7 +1296,7 @@ namespace Ru7100.Core.Ui
             if (isBest)
             {
                 f.Box(key + ":best:bg", RightEdge - 24 - bestW, y + (lineH - 44) / 2, bestW, 44, UiTheme.Accent).R(UiTheme.RadiusBadge);
-                LineIn(f, key + ":best", RightEdge - 24 - bestW, y, lineH, bestW, "Best match", UiScale.Hint, UiTheme.TextOnAccent, true, UiAlign.Center);
+                LineIn(f, key + ":best", RightEdge - 24 - bestW, y, lineH, bestW, Tr.T("sources.best-match", "Best match"), UiScale.Hint, UiTheme.TextOnAccent, true, UiAlign.Center);
             }
 
             if (focused || !entry.Playable)
@@ -1304,7 +1305,7 @@ namespace Ru7100.Core.Ui
                 var lineY = y + lineH - 14;
                 var hintH = UiScale.LineH(UiScale.Hint);
                 if (!entry.Playable)
-                    Line(f, key + ":reject", M + 24, focused ? lineY : y + lineH - hintH - 2, CW - 48, "Can't play on this TV: " + entry.RejectReason + (focused ? "   ·   " + file : ""), UiScale.Hint, UiTheme.Bad);
+                    Line(f, key + ":reject", M + 24, focused ? lineY : y + lineH - hintH - 2, CW - 48, focused ? Tr.F("sources.reject-file", "Can't play on this TV: {0}   ·   {1}", entry.RejectReason, file) : Tr.F("sources.reject", "Can't play on this TV: {0}", entry.RejectReason), UiScale.Hint, UiTheme.Bad);
                 else
                     Line(f, key + ":file", M + 24, lineY, CW - 48, UiFormat.Facts(isBest ? "Why: " + SourcePickerViewModel.WhyBest(entry, vm.IsAnime) : null, facts.ReleaseType, file).Replace("  ·  ", " · "), UiScale.Hint, dim);
             }

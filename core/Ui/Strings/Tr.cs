@@ -1,6 +1,5 @@
 using System;
 using System.Globalization;
-using System.Text;
 using System.Threading;
 
 namespace Ru7100.Core.Ui
@@ -103,6 +102,78 @@ namespace Ru7100.Core.Ui
             var pack = Current;
             var template = pack == null || string.IsNullOrEmpty(id) ? null : pack.Get(id);
             return template == null ? fallback : Format(template, args, pack.Rtl);
+        }
+
+        /// Text that arrived as data with a key (discovery rows and reasons, kept in English for the agent API): the pack's
+        /// text for `id` with `args`, else `fallback`. Each arg is plain text, or "tr:<id>|<English>" (a nested phrase),
+        /// "genre:<Name>" (a catalog genre) or "genres:<A>|<B>" (genres joined by " & "), named in the UI language.
+        public static string Data(string id, string fallback, string[] args)
+        {
+            var pack = Current;
+            var template = pack == null || string.IsNullOrEmpty(id) ? null : pack.Get(id);
+            if (template == null)
+                return fallback;
+            var resolved = new object[args?.Length ?? 0];
+            for (var i = 0; i < resolved.Length; i++)
+                resolved[i] = DataArg(args[i]);
+            return Format(template, resolved, pack.Rtl);
+        }
+
+        /// One Data argument in the UI language (see Data); English for English.
+        public static string DataArg(string arg)
+        {
+            if (arg == null)
+                return "";
+            if (arg.StartsWith("tr:", StringComparison.Ordinal))
+            {
+                var bar = arg.IndexOf('|');
+                return bar < 0 ? arg.Substring(3) : T(arg.Substring(3, bar - 3), arg.Substring(bar + 1));
+            }
+            if (arg.StartsWith("genre:", StringComparison.Ordinal))
+                return BrowseViewModel.GenreLabel(arg.Substring(6));
+            if (arg.StartsWith("day:", StringComparison.Ordinal) && int.TryParse(arg.Substring(4), NumberStyles.None, CultureInfo.InvariantCulture, out var day) && day >= 0 && day < 7)
+                return Day((DayOfWeek)day);
+            if (TryMonthDay(arg, out var month, out var date))
+                return F("common.month-day", "{0} {1}", Month(month), date);
+            if (arg.StartsWith("genres:", StringComparison.Ordinal))
+            {
+                var names = arg.Substring(7).Split('|');
+                for (var i = 0; i < names.Length; i++)
+                    names[i] = BrowseViewModel.GenreLabel(names[i]);
+                return string.Join(T("common.and-joiner", " & "), names);
+            }
+            return arg;
+        }
+
+        /// The English text of a Data argument (what the agent API's English title says).
+        public static string DataArgEnglish(string arg)
+        {
+            if (arg == null)
+                return "";
+            if (arg.StartsWith("tr:", StringComparison.Ordinal))
+            {
+                var bar = arg.IndexOf('|');
+                return bar < 0 ? arg.Substring(3) : arg.Substring(bar + 1);
+            }
+            if (arg.StartsWith("genre:", StringComparison.Ordinal))
+                return arg.Substring(6);
+            if (arg.StartsWith("day:", StringComparison.Ordinal) && int.TryParse(arg.Substring(4), NumberStyles.None, CultureInfo.InvariantCulture, out var day) && day >= 0 && day < 7)
+                return CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedDayName((DayOfWeek)day);
+            if (TryMonthDay(arg, out var month, out var date))
+                return CultureInfo.InvariantCulture.DateTimeFormat.GetAbbreviatedMonthName(month) + " " + date.ToString(CultureInfo.InvariantCulture);
+            if (arg.StartsWith("genres:", StringComparison.Ordinal))
+                return arg.Substring(7).Replace("|", " & ");
+            return arg;
+        }
+
+        private static bool TryMonthDay(string arg, out int month, out int day)
+        {
+            month = day = 0;
+            if (!arg.StartsWith("monthday:", StringComparison.Ordinal))
+                return false;
+            var parts = arg.Substring(9).Split('-');
+            return parts.Length == 2 && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out month)
+                && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out day) && month >= 1 && month <= 12;
         }
 
         /// Short day name ("Thu" in English).

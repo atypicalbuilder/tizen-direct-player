@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using Ru7100.Core.Api;
+using Tr = Ru7100.Core.Ui.Tr;
 
 namespace Ru7100.Core.Discovery
 {
@@ -50,16 +51,19 @@ namespace Ru7100.Core.Discovery
             return year != null && year >= now.Year - years;
         }
 
-        private RecommendationItem Item(Scored item, string reason, double? score = null)
+        private RecommendationItem Item(Scored item, Phrase reason, double? score = null)
         {
             used.Add(item.Id);
             var t = item.Facts;
             return new RecommendationItem
             {
-                Id = t.Id, Type = t.Type, Name = t.Name, Poster = t.Poster, Reason = reason,
+                Id = t.Id, Type = t.Type, Name = t.Name, Poster = t.Poster, Reason = reason.Text, ReasonKey = reason.Key, ReasonArgs = reason.Args,
                 Score = Math.Round(score ?? item.Score, 4),
             };
         }
+
+        private static RecommendationRow Row(string id, Phrase title, IReadOnlyList<RecommendationItem> items) =>
+            new RecommendationRow { Id = id, Title = title.Text, TitleKey = title.Key, TitleArgs = title.Args, Items = items };
 
         // ---- reasons ----
 
@@ -77,40 +81,65 @@ namespace Ru7100.Core.Discovery
             c.Sources.OrderBy(p => p.Key, StringComparer.Ordinal).Where(p => p.Key.StartsWith("addon:", StringComparison.Ordinal) && p.Value.Label != null)
                 .Select(p => p.Value.Label).FirstOrDefault();
 
-        private string NewReason(Scored item)
+        // Reasons keep their English text (the agent API and the store) and carry a key for the TV's other UI languages.
+        private Phrase NewReason(Scored item)
         {
             var t = item.Facts;
-            var prefix = "New";
-            if (t.Type == TitleTypes.Series && t.LatestSeasonStart != null && t.Released != null && (now.UtcDateTime.Date - t.Released.Value.Date).TotalDays > s.NewDays)
-                prefix = "New season";
-            var label = item.Candidate.TrustedNew ? CatalogLabel(item.Candidate) : null;
-            if (label != null && prefix == "New") prefix = "New on " + label;
+            var season = t.Type == TitleTypes.Series && t.LatestSeasonStart != null && t.Released != null && (now.UtcDateTime.Date - t.Released.Value.Date).TotalDays > s.NewDays;
+            var label = !season && item.Candidate.TrustedNew ? CatalogLabel(item.Candidate) : null;
             var person = PersonNote(item.Notes, 0.3);
-            if (person != null) return prefix + " · " + (person.Value.Role == "cast" ? "with " : "from ") + person.Value.Feature;
             var genres = GenreNotes(item.Notes);
-            return genres.Count > 0 ? prefix + " · " + string.Join(" & ", genres) : prefix;
+            if (label != null)
+            {
+                if (person != null)
+                    return person.Value.Role == "cast"
+                        ? Phrase.Of(Tr.Ref("discovery.reason.new-on-with", "New on {0} · with {1}"), label, person.Value.Feature)
+                        : Phrase.Of(Tr.Ref("discovery.reason.new-on-from", "New on {0} · from {1}"), label, person.Value.Feature);
+                return genres.Count > 0
+                    ? Phrase.Of(Tr.Ref("discovery.reason.new-on-genres", "New on {0} · {1}"), label, Phrase.Genres(genres))
+                    : Phrase.Of(Tr.Ref("discovery.reason.new-on", "New on {0}"), label);
+            }
+            var prefix = season ? Tr.Ref("discovery.reason.new-season", "New season") : Tr.Ref("discovery.reason.new", "New");
+            if (person != null)
+                return person.Value.Role == "cast"
+                    ? Phrase.Of(Tr.Ref("discovery.reason.prefix-with", "{0} · with {1}"), Phrase.Nested(prefix), person.Value.Feature)
+                    : Phrase.Of(Tr.Ref("discovery.reason.prefix-from", "{0} · from {1}"), Phrase.Nested(prefix), person.Value.Feature);
+            return genres.Count > 0
+                ? Phrase.Of(Tr.Ref("discovery.reason.prefix-genres", "{0} · {1}"), Phrase.Nested(prefix), Phrase.Genres(genres))
+                : Phrase.Of(prefix);
         }
 
-        private static string PickReason(Scored item)
+        private static Phrase PickReason(Scored item)
         {
             var person = PersonNote(item.Notes, 0.4);
             if (person != null)
             {
                 var p = person.Value;
-                return p.Role == "director" ? "From director " + p.Feature : p.Role == "writer" ? "From writer " + p.Feature : "With " + p.Feature;
+                return p.Role == "director" ? Phrase.Of(Tr.Ref("discovery.reason.from-director", "From director {0}"), p.Feature)
+                    : p.Role == "writer" ? Phrase.Of(Tr.Ref("discovery.reason.from-writer", "From writer {0}"), p.Feature)
+                    : Phrase.Of(Tr.Ref("discovery.reason.with", "With {0}"), p.Feature);
             }
             var genres = GenreNotes(item.Notes);
-            if (genres.Count > 0) return "Matches your taste for " + string.Join(" & ", genres);
+            if (genres.Count > 0) return Phrase.Of(Tr.Ref("discovery.reason.taste", "Matches your taste for {0}"), Phrase.Genres(genres));
             var rating = item.Facts.Rating;
-            if (rating >= 7.5) return item.Facts.Genres.Count > 0 ? "Highly rated · " + item.Facts.Genres[0] : "Highly rated";
-            return "Popular now";
+            if (rating >= 7.5)
+                return item.Facts.Genres.Count > 0
+                    ? Phrase.Of(Tr.Ref("discovery.reason.highly-rated-genre", "Highly rated · {0}"), Phrase.Genre(item.Facts.Genres[0]))
+                    : Phrase.Of(Tr.Ref("discovery.reason.highly-rated", "Highly rated"));
+            return Phrase.Of(Tr.Ref("discovery.reason.popular", "Popular now"));
         }
 
-        private static string RatingReason(Scored item, string fallback)
+        /// `fallback`: a Phrase argument (a genre, or a nested phrase such as "Anime").
+        private static Phrase RatingReason(Scored item, string fallback)
         {
             var person = PersonNote(item.Notes, 0.4);
-            if (person != null) return (person.Value.Role == "cast" ? "With " : "From ") + person.Value.Feature;
-            return item.Facts.Rating != null ? "IMDb " + item.Facts.Rating.Value.ToString("0.0", CultureInfo.InvariantCulture) + " · " + fallback : fallback;
+            if (person != null)
+                return person.Value.Role == "cast"
+                    ? Phrase.Of(Tr.Ref("discovery.reason.with", "With {0}"), person.Value.Feature)
+                    : Phrase.Of(Tr.Ref("discovery.reason.from", "From {0}"), person.Value.Feature);
+            return item.Facts.Rating != null
+                ? Phrase.Of(Tr.Ref("discovery.reason.imdb", "IMDb {0} · {1}"), item.Facts.Rating.Value.ToString("0.0", CultureInfo.InvariantCulture), fallback)
+                : Phrase.Of(Tr.Ref("discovery.reason.plain", "{0}"), fallback);
         }
 
         // ---- rows ----
@@ -119,7 +148,7 @@ namespace Ru7100.Core.Discovery
         {
             var pool = eligible.Where(i => { var age = Ranker.AgeDays(i.Facts, now); return age != null && age <= s.NewDays && WithinYears(i, s.ReleaseWindowYears); });
             var items = Select(pool, s.RowSize).Select(i => Item(i, NewReason(i))).ToList();
-            return new RecommendationRow { Id = DiscoveryRowIds.NewForYou, Title = "New for you", Items = items };
+            return Row(DiscoveryRowIds.NewForYou, Phrase.Of(Tr.Ref("discovery.row.new-for-you", "New for you")), items);
         }
 
         public List<RecommendationRow> Because(IReadOnlyList<Scored> eligible)
@@ -146,12 +175,8 @@ namespace Ru7100.Core.Discovery
                     ThinSeeds.Add(seed.Id);
                     continue;
                 }
-                rows.Add(new RecommendationRow
-                {
-                    Id = DiscoveryRowIds.BecausePrefix + seed.Id,
-                    Title = "Because you watched " + name,
-                    Items = picked.Select(i => Item(i, "Because you watched " + name, linked[i.Id])).ToList(),
-                });
+                var because = Phrase.Of(Tr.Ref("discovery.row.because", "Because you watched {0}"), name);
+                rows.Add(Row(DiscoveryRowIds.BecausePrefix + seed.Id, because, picked.Select(i => Item(i, because, linked[i.Id])).ToList()));
             }
             return rows;
         }
@@ -169,12 +194,9 @@ namespace Ru7100.Core.Discovery
                 // Genre is fixed for this row, so diversity comes from the other genres and franchises.
                 var picked = Ranker.MmrSelect(pool.Where(i => !used.Contains(i.Id)), s.RowSize, i => i.Score, Relaxed(), accept, Rejected);
                 if (picked.Count < s.GenreRowMinItems) continue;
-                rows.Add(new RecommendationRow
-                {
-                    Id = DiscoveryRowIds.GenrePrefix + TitleKeys.TitleKey(genre).Replace(' ', '-'),
-                    Title = genre + " for you",
-                    Items = picked.Select(i => Item(i, RatingReason(i, genre))).ToList(),
-                });
+                rows.Add(Row(DiscoveryRowIds.GenrePrefix + TitleKeys.TitleKey(genre).Replace(' ', '-'),
+                    Phrase.Of(Tr.Ref("discovery.row.genre", "{0} for you"), Phrase.Genre(genre)),
+                    picked.Select(i => Item(i, RatingReason(i, Phrase.Genre(genre)))).ToList()));
             }
             return rows;
         }
@@ -190,14 +212,16 @@ namespace Ru7100.Core.Discovery
         /// "Anime for you" when anime is a real part of the viewer's taste (Cinemeta genres alone do not name it).
         public RecommendationRow Anime(IReadOnlyList<Scored> eligible)
         {
-            var row = new RecommendationRow { Id = DiscoveryRowIds.Anime, Title = "Anime for you", Items = Array.Empty<RecommendationItem>() };
+            var row = Row(DiscoveryRowIds.Anime, Phrase.Of(Tr.Ref("discovery.row.anime", "Anime for you")), Array.Empty<RecommendationItem>());
             if (animeShare < s.AnimeRowMinShare) return row;
             bool FromAnimeCatalog(Scored i) => i.Candidate.Sources.Keys.Any(k => k.StartsWith("addon:anime:", StringComparison.Ordinal));
             var pool = eligible.Where(i => (i.Language == LanguageClass.Anime || (FromAnimeCatalog(i) && i.Facts.Countries.Count == 0))
                 && WithinYears(i, s.BecauseWindowYears)).ToList();
             var picked = Ranker.MmrSelect(pool.Where(i => !used.Contains(i.Id)), s.RowSize, i => i.Score, Relaxed(), accept, Rejected);
             if (picked.Count < s.GenreRowMinItems) return row;
-            row.Items = picked.Select(i => Item(i, i.Candidate.Sources.Values.Any(x => x.Label == "Airing now") ? "Airing now" : RatingReason(i, "Anime"))).ToList();
+            row.Items = picked.Select(i => Item(i, i.Candidate.Sources.Values.Any(x => x.Label == "Airing now")
+                ? Phrase.Of(Tr.Ref("discovery.reason.airing", "Airing now"))
+                : RatingReason(i, Phrase.Nested(Tr.Ref("discovery.reason.anime", "Anime"))))).ToList();
             return row;
         }
 
@@ -206,7 +230,7 @@ namespace Ru7100.Core.Discovery
             var hasTaste = profile.HasTaste;
             var pool = eligible.Where(i => WithinYears(i, s.TopPicksWindowYears) && (!hasTaste || i.Affinity > s.TopPicksMinAffinity));
             var items = Select(pool, s.RowSize).Select(i => Item(i, PickReason(i))).ToList();
-            return new RecommendationRow { Id = DiscoveryRowIds.TopPicks, Title = "Top picks for you", Items = items };
+            return Row(DiscoveryRowIds.TopPicks, Phrase.Of(Tr.Ref("discovery.row.top-picks", "Top picks for you")), items);
         }
 
         /// Rows in fill order; empty rows are left out.

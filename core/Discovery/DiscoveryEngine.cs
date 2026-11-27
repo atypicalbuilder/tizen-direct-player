@@ -332,11 +332,11 @@ namespace Ru7100.Core.Discovery
                 {
                     Id = i.Id, Type = i.Type, Name = Cut(i.Name, RecommendationLimits.MaxName),
                     Poster = i.Poster != null && i.Poster.Length <= RecommendationLimits.MaxUrl ? i.Poster : null,
-                    Reason = Cut(i.Reason, RecommendationLimits.MaxReason), Score = i.Score,
+                    Reason = Cut(i.Reason, RecommendationLimits.MaxReason), Score = i.Score, ReasonKey = i.ReasonKey, ReasonArgs = i.ReasonArgs,
                 }).ToList();
                 if (items.Count == 0) continue;
                 total += items.Count;
-                result.Add(new RecommendationRow { Id = Cut(row.Id, 40), Title = Cut(row.Title, RecommendationLimits.MaxTitle), Items = items });
+                result.Add(new RecommendationRow { Id = Cut(row.Id, 40), Title = Cut(row.Title, RecommendationLimits.MaxTitle), TitleKey = row.TitleKey, TitleArgs = row.TitleArgs, Items = items });
             }
             return result;
         }

@@ -94,6 +94,9 @@ namespace Ru7100.Core.Ui
             LineIn(f, key + ":label", x + 12, y, h, w - 24, label, size, focused ? UiTheme.TextOnFocus : UiTheme.Text, focused, UiAlign.Center);
         }
 
+        /// "Series" / "Movie" in the UI language (facts lines).
+        internal static string TypeName(MediaType type) => type == MediaType.Series ? Tr.T("facts.type.series", "Series") : Tr.T("facts.type.movie", "Movie");
+
         private static int ButtonWidth(string label, int size = UiScale.Button) => Math.Max(UiScale.ButtonMinW, 2 * UiScale.ButtonPadX + UiScale.TextW(label, size));
 
         /// Screen title and optional subtitle; returns the y where content can start.

@@ -11,6 +11,9 @@ namespace Ru7100.Core.Ui
     {
         public string Id { get; set; }
         public string Title { get; set; }
+        /// Translation of Title in other UI languages (Tr.Data): the key and its arguments; null for titles without one.
+        public string TitleKey { get; set; }
+        public string[] TitleArgs { get; set; }
         public IReadOnlyList<RecommendationItem> Items { get; set; } = Array.Empty<RecommendationItem>();
     }
 

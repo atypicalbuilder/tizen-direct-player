@@ -96,14 +96,14 @@ namespace Ru7100.Core.Ui
                     break;
                 case BrowseViewModel browse:
                     b.Append(browse.Index < 0 ? "> " : "  ");
-                    b.Append(string.Join(" ", BrowseViewModel.Filters.Select((x, i) => (browse.Index < 0 && i == browse.FilterIndex ? ">" : "") + "[" + browse.Value(x) + "]")));
+                    b.Append(string.Join(" ", BrowseViewModel.Filters.Select((x, i) => (browse.Index < 0 && i == browse.FilterIndex ? ">" : "") + "[" + browse.Label(x) + "]")));
                     if (browse.AnyFilterSet) b.Append(browse.ClearFocused ? " >" : " ").Append("[Clear filters]");
                     b.Append('\n');
                     if (browse.DropdownOpen)
                     {
                         var filter = BrowseViewModel.Filters[browse.FilterIndex];
                         var options = BrowseViewModel.Options[filter];
-                        b.Append("[dropdown] ").Append(string.Join(" | ", options.Select((o, i) => (i == browse.DropdownIndex ? ">" : "") + (i == browse.Selected(filter) ? "*" : "") + o))).Append('\n');
+                        b.Append("[dropdown] ").Append(string.Join(" | ", options.Select((o, i) => (i == browse.DropdownIndex ? ">" : "") + (i == browse.Selected(filter) ? "*" : "") + BrowseViewModel.OptionLabel(filter, o)))).Append('\n');
                     }
                     if (browse.Loading) b.Append("Loading\n");
                     var found = browse.Results;
