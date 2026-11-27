@@ -84,7 +84,8 @@ namespace Ru7100.Core.Ui
                 if (!string.IsNullOrEmpty(year) && year.Length >= 4 && int.TryParse(year.Substring(0, 4), out var y) && y >= 2000)
                 {
                     var decade = (y / 10 * 10) + "s";
-                    chips.Add(SearchChip.Collection(type == MediaType.Movie ? Tr.F("search.chip.decade-movies", "Movies from the {0}", decade) : Tr.F("search.chip.decade-series", "Series from the {0}", decade), type, BrowseFilter.Year, decade));
+                    var decadeLabel = BrowseViewModel.OptionLabel(BrowseFilter.Year, decade);
+                    chips.Add(SearchChip.Collection(type == MediaType.Movie ? Tr.F("search.chip.decade-movies", "Movies from the {0}", decadeLabel) : Tr.F("search.chip.decade-series", "Series from the {0}", decadeLabel), type, BrowseFilter.Year, decade));
                 }
                 return chips;
             }

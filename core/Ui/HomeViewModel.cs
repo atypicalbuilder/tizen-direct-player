@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 
 namespace Ru7100.Core.Ui
 {
-    /// Extension: a card owned by an optional extension (HomeViewModel partial hooks), which decides what OK opens.
     /// Service: a Services-row card (opens that service's page). SeeAll: the last card of a service row (opens Browse
     /// with Tile.BrowsePreset). ServiceChip: a chip of a service page's header (Home, Series, Movies).
     public enum TileAction { Details, Resume, PlayFirst, Search, Browse, Queue, Addons, SignIn, Account, Motion, Home, Service, SeeAll, ServiceChip }
@@ -393,7 +392,7 @@ namespace Ru7100.Core.Ui
                 if (!current()) return;
                 var tiles = page.Titles.Select((t, i) => { var tile = TitleTile(t); tile.Rank = i + 1; return tile; }).ToList();
                 if (tiles.Count > 0) tiles.Add(SeeAll(Preset(null)));
-                SetRow("svc:popular", Tr.F("service.popular-in", "Popular in the {0}", Ru7100.Core.Addons.StreamingServices.Region), tiles, TileStyle.Ranked);
+                SetRow("svc:popular", Tr.F("service.popular-in", "Popular in the {0}", UiFormat.RegionName(Ru7100.Core.Addons.StreamingServices.Region)), tiles, TileStyle.Ranked);
                 startGenres();
             }, _ => startGenres(), cancel);
             Load(token => catalog.GetNewAsync(service, now, ServiceRows.NewDays, ServiceRows.RowCount * 2, token), titles =>
@@ -628,7 +627,7 @@ namespace Ru7100.Core.Ui
                     .Select(f => new Tile
                     {
                         Id = f.c.Item1, Type = MediaType.Series, Title = f.c.Item2, Poster = f.c.Item3,
-                        Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = Tr.F("home.short.runtime", "{0} episodes", f.Item2.Runtime)
+                        Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = Tr.F("home.short.runtime", "{0} episodes", UiFormat.RuntimeText(f.Item2.Runtime))
                     }).ToList();
             }, tiles => SetRow("short", Tr.T("home.row.short", "Short episodes"), tiles, TileStyle.Landscape), _ => { });
         }

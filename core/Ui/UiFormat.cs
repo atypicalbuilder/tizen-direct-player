@@ -222,6 +222,19 @@ namespace Ru7100.Core.Ui
                 : Tr.F("time.left-minutes", "{0}m left", minutes);
         }
 
+        /// A catalog runtime ("22 min") in the UI language: as the catalog wrote it in English, else the minutes through the
+        /// pack's "unit.minutes" text. Text the minutes cannot be read from is shown unchanged.
+        public static string RuntimeText(string runtime)
+        {
+            if (Tr.Current == null || !(RuntimeMinutes(runtime) is int minutes))
+                return runtime;
+            return Tr.F("unit.minutes", "{0} min", minutes);
+        }
+
+        /// A region code ("US") in the UI language: the pack's "region.<code>" text, else the code itself.
+        public static string RegionName(string code) =>
+            string.IsNullOrEmpty(code) ? code : Tr.Keyed("region." + code, code);
+
         /// "49 min" -> 49; "1h 30min" -> 90; null when unknown.
         public static int? RuntimeMinutes(string runtime)
         {
