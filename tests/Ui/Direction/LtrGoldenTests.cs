@@ -53,7 +53,17 @@ namespace Ru7100.Tests.Ui.Direction
         /// Visits every screen in a fixed order and records each built frame plus the text snapshot.
         internal static IEnumerable<Snapshot> Walk()
         {
-            var h = new UiHarness();
+            var h = HomeRowsTests.Harness();
+            h.Queue.State = new QueueSnapshot
+            {
+                Status = "playing", CurrentIndex = 1,
+                Items = new[]
+                {
+                    new QueueItemView { MetaId = "tt0903747", Name = "Breaking Bad", VideoId = "tt0903747:1:1", Season = 1, Episode = 1, Title = "Pilot" },
+                    new QueueItemView { MetaId = "tt0903747", Name = "Breaking Bad", VideoId = "tt0903747:1:2", Season = 1, Episode = 2, Title = "Cat's in the Bag..." },
+                    new QueueItemView { MetaId = "tt0903747", Name = "Breaking Bad", VideoId = "tt0903747:1:3", Season = 1, Episode = 3 }
+                }
+            };
             Snapshot Take(string name) => new Snapshot { Name = name, Dump = Dump(UiLayout.Build(h.Shell)) + "\n--- text ---\n" + h.Text };
 
             h.Shell.Start(new HomeViewModel());
@@ -61,6 +71,8 @@ namespace Ru7100.Tests.Ui.Direction
             yield return Take("home");
             h.Press(RemoteKey.Down);
             yield return Take("home-row");
+            h.Wait(1600);
+            yield return Take("home-row-pop");
             h.Press(RemoteKey.Right, RemoteKey.Right);
             h.Wait(1600);
             yield return Take("home-popcard");
@@ -150,8 +162,8 @@ namespace Ru7100.Tests.Ui.Direction
             yield return Take("player-actions");
             h.Press(RemoteKey.Select);
             yield return Take("player-tracks");
-            h.Press(RemoteKey.Right);
-            yield return Take("player-tracks-subs");
+            h.Press(RemoteKey.Left);
+            yield return Take("player-tracks-audio");
             h.Press(RemoteKey.Back, RemoteKey.Back);
             h.OpenSubtitleSettings(vm);
             yield return Take("player-style");
@@ -170,6 +182,45 @@ namespace Ru7100.Tests.Ui.Direction
             h.Player.Snapshot.PositionMs = 0;
             h.Wait(200);
             yield return Take("player-loading");
+            h.Player.Snapshot.StartStep = 1;
+            h.Player.Snapshot.StatusText = "Finding sources…";
+            h.Wait(200);
+            yield return Take("player-loading-1");
+            h.Player.Snapshot.StartStep = 3;
+            h.Player.Snapshot.StatusText = "Starting playback";
+            h.Wait(200);
+            yield return Take("player-loading-3");
+            h.Player.Snapshot.StartStep = 2;
+            h.Player.Snapshot.StatusText = "Trying other sources · 3 tried of 7";
+            h.Wait(200);
+            yield return Take("player-loading-retry");
+            h.Player.Snapshot.StartStep = 0;
+            h.Player.Snapshot.StatusText = null;
+            h.Player.Snapshot.State = PlayerState.Playing;
+            h.Player.Snapshot.PositionMs = 1_150_000;
+            h.Player.Snapshot.DurationMs = 1_200_000;
+            h.Player.Snapshot.Binge = true;
+            h.Shell.Tick();
+            yield return Take("player-credits-countdown");
+            h.Player.Snapshot.Binge = false;
+            h.Player.Snapshot.PositionMs = 1_190_000;
+            h.Shell.Tick();
+            yield return Take("player-credits");
+            h.Player.Snapshot.SessionActive = false;
+            h.Player.Snapshot.State = PlayerState.Completed;
+            h.Shell.Tick();
+            yield return Take("player-ended");
+
+            h.Shell.Start(new HomeViewModel());
+            h.Wait(300);
+            h.Press(RemoteKey.Back);
+            yield return Take("home-exit-hint");
+            h.Wait(5000);
+            var browse = new BrowseViewModel();
+            h.Shell.Push(browse);
+            h.Wait(300);
+            typeof(Screen).GetProperty("Error").SetValue(browse, "Couldn't load this catalog.");
+            yield return Take("screen-error");
         }
 
         internal static string Hash(string text)
