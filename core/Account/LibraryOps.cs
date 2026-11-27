@@ -116,6 +116,11 @@ namespace Ru7100.Core.Account
             DateTimeOffset at = IsoTime.Parse(op["at"]) ?? now;
             string type = (string)snapshot["type"];
             if (existing == null && type == null) return null;   // id-only change for an item we cannot create
+            // Newer wins: a position saved before the title last changed (on another device, or later on this TV)
+            // must not rewind it when it is replayed.
+            if (existing != null && (kind == Started || kind == Progress || kind == Completed)
+                && IsoTime.EpochMs(existing["_mtime"]) > at.ToUnixTimeMilliseconds())
+                return null;
             return LibraryRules.Upsert(existing, meta.Summary.Id, meta.Summary.Name, type, meta.Summary.Poster, item =>
             {
                 var state = LibraryRules.State(item);
@@ -148,7 +153,7 @@ namespace Ru7100.Core.Account
                     default:
                         throw new InvalidOperationException("Unknown library operation: " + kind);
                 }
-            }, now);
+            }, at);   // stamped with when the change happened, not when it synced, so the newer-wins check holds
         }
 
         /// Consecutive progress saves for the same title and video collapse into the newest one.

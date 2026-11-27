@@ -47,7 +47,7 @@ namespace Ru7100.Core.Account
             outbox = new OutboxQueue(store, AccountKeys.StremioOutbox, ApplyRemoteAsync, LibraryOps.CanReplace);
             if (auth is StremioAccount account)
             {
-                account.SignedOut += (sender, args) => ResetMemory();
+                // Signing out keeps the library: it is the TV's own (Stremio is optional sync).
                 // Just linked: the next read waits for the account's library instead of serving the TV's own copy, so
                 // Home shows the account's rows as soon as the sign-in screen closes.
                 account.SignedIn += (sender, args) => { fetchedThisRun = false; fetchBeforeServing = true; };

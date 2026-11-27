@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using Ru7100.Core;
 using Ru7100.Core.Account;
 using Xunit;
 
@@ -19,6 +20,16 @@ namespace Ru7100.Core.Tests.Account
         readonly FixedAuth auth = new FixedAuth();
 
         StremioLibrary Library() => new StremioLibrary(server.Client(), auth, store, catalog, () => clock);
+
+        /// Queues a position save exactly as StremioProgressSink does.
+        Task SaveProgress(StremioLibrary library, MetaDetail meta, string videoId, long positionMs, long durationMs)
+        {
+            var op = LibraryOps.Create(LibraryOps.Progress, meta, false, clock);
+            op["videoId"] = videoId;
+            op["positionMs"] = positionMs;
+            op["durationMs"] = durationMs;
+            return library.EnqueueAsync(op, CancellationToken.None);
+        }
 
         static JObject Parse(string json) => JsonConvert.DeserializeObject<JObject>(json, new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
 
@@ -348,10 +359,10 @@ namespace Ru7100.Core.Tests.Account
         }
 
         [Fact]
-        public async Task SignOutDropsCacheAndQueuedWrites()
+        public async Task SignOutKeepsTheTvLibraryAndSyncsItOnTheNextLink()
         {
             store.Values[AccountKeys.StremioAuth] = "{\"authKey\":\"key-1\"}";
-            server.Items["tt1"] = Parse(@"{""_id"":""tt1"",""name"":""Old account item"",""type"":""movie"",""state"":{}}");
+            server.Items["tt1"] = Parse(@"{""_id"":""tt1"",""name"":""Account item"",""type"":""movie"",""state"":{}}");
             var account = new StremioAccount(server.Client(), store, () => clock);
             var library = new StremioLibrary(server.Client(), account, store, catalog, () => clock);
             Assert.Single(await library.GetAllAsync(CancellationToken.None));
@@ -359,21 +370,63 @@ namespace Ru7100.Core.Tests.Account
             await library.AddAsync(Metas.Movie("tt9", "Nine"), CancellationToken.None);
             Assert.Equal(1, library.PendingWrites);
 
+            // Stremio is optional: signing out leaves the TV's titles and its unsynced write in place, across restarts.
             await account.SignOutAsync(CancellationToken.None);
-            Assert.Equal(0, library.PendingWrites);
-            Assert.Empty(await library.GetAllAsync(CancellationToken.None));
-
-            // Another account links; nothing from the previous one is replayed into it.
-            server.Handler.Offline = false;
-            server.Items.Clear();
-            server.AuthKey = "key-2";
-            server.Handler.On(System.Net.Http.HttpMethod.Get, FakeStremioServer.Link + "/read", r => FixtureHandler.Json(new { result = new { authKey = "key-2" } }));
-            Assert.True(await account.CompleteLinkAsync("NEW", CancellationToken.None));
-            Assert.True(await library.FlushAsync(CancellationToken.None));
-            Assert.Empty(server.Puts);
+            Assert.False(account.IsSignedIn);
+            Assert.Equal(1, library.PendingWrites);
+            Assert.Equal(new[] { "Account item", "Nine" }, (await library.GetAllAsync(CancellationToken.None)).Select(e => e.Name).OrderBy(n => n).ToArray());
             var restarted = new StremioLibrary(server.Client(), account, store, catalog, () => clock);
-            await restarted.InitializeAsync(CancellationToken.None);
+            Assert.Equal(2, (await restarted.GetAllAsync(CancellationToken.None)).Count);
+            Assert.Equal(1, restarted.PendingWrites);
+
+            // Linking again sends the TV's write to the account.
+            server.Handler.Offline = false;
+            server.Handler.On(System.Net.Http.HttpMethod.Get, FakeStremioServer.Link + "/read", r => FixtureHandler.Json(new { result = new { authKey = "key-1" } }));
+            Assert.True(await account.CompleteLinkAsync("NEW", CancellationToken.None));
+            Assert.True(await restarted.FlushAsync(CancellationToken.None));
+            Assert.True(server.Items.ContainsKey("tt9"));
             Assert.Equal(0, restarted.PendingWrites);
+        }
+
+        [Fact]
+        public async Task AnOlderTvPositionDoesNotRewindANewerOneOnTheAccount()
+        {
+            // Watched further on another device after the TV saved its position offline.
+            var meta = Metas.Movie("tt0133093", "The Matrix");
+            server.Items["tt0133093"] = Parse(@"{""_id"":""tt0133093"",""name"":""The Matrix"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""_mtime"":""2026-11-18T09:00:00.000Z"",""state"":{""video_id"":""tt0133093"",""timeOffset"":100000,""duration"":8000000}}");
+            var library = Library();
+            await library.GetAllAsync(CancellationToken.None);
+            auth.Key = null;   // offline from the account's point of view: the write queues
+            await SaveProgress(library, meta, "tt0133093", 600_000, 8_000_000);
+            Assert.Equal(600_000, (await library.GetAllAsync(CancellationToken.None)).Single().State.TimeOffsetMs);
+
+            server.Items["tt0133093"]["_mtime"] = "2026-11-18T11:00:00.000Z";   // the account moved on later
+            server.Items["tt0133093"]["state"]["timeOffset"] = 2_000_000;
+            auth.Key = "key-1";
+            Assert.True(await library.FlushAsync(CancellationToken.None));
+            Assert.Equal(2_000_000, (long)server.Items["tt0133093"]["state"]["timeOffset"]);   // newer wins
+            Assert.Empty(server.Puts);
+        }
+
+        [Fact]
+        public async Task TheTvsOwnWritesForOneTitleReplayInOrder()
+        {
+            // Several offline saves for the same title replay later; each is newer than the one before it.
+            var meta = Metas.Series("tt0903747", "Breaking Bad", (1, 7));
+            server.Items["tt0903747"] = Parse(ExistingItem);
+            var library = Library();
+            await library.GetAllAsync(CancellationToken.None);
+            auth.Key = null;
+            await SaveProgress(library, meta, "tt0903747:1:1", 600_000, 2_800_000);
+            clock = clock.AddHours(1);
+            await SaveProgress(library, meta, "tt0903747:1:2", 300_000, 2_800_000);
+            clock = clock.AddDays(1);   // synced a day later
+
+            auth.Key = "key-1";
+            Assert.True(await library.FlushAsync(CancellationToken.None));
+            Assert.Equal("tt0903747:1:2", (string)server.Items["tt0903747"]["state"]["video_id"]);
+            Assert.Equal(300_000, (long)server.Items["tt0903747"]["state"]["timeOffset"]);
+            Assert.Equal("2026-11-18T11:00:00.000Z", (string)server.Items["tt0903747"]["_mtime"]);   // when it was watched
         }
 
         [Fact]

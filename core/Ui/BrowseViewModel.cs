@@ -252,7 +252,7 @@ namespace Ru7100.Core.Ui
                         selected[pair.Key] = pair.Value;
                 restoreIndex = memory.BrowseIndex;
             }
-            if (Services.Library != null && (Services.Account == null || Services.Account.IsSignedIn))
+            if (Services.Library != null)   // the TV's own library, signed in or not
                 Load(token => Services.Library.GetAllAsync(token), list => { library = list ?? Array.Empty<LibraryEntry>(); libraryIndex = null; Invalidate(); }, _ => { });
             Query();
         }
