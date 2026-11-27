@@ -3,11 +3,17 @@
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <!-- The torrent engine's UPnP router search (SSDP) needs multicast on Wi-Fi (AppProcess holds a MulticastLock). -->
   <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+  <!-- The player keeps the CPU and Wi-Fi awake while it plays (ExoPlayer wake mode "network"). -->
   <uses-permission android:name="android.permission.WAKE_LOCK" />
   <uses-feature android:name="android.software.leanback" android:required="false" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+  <!-- supportsRtl is off: the app mirrors its own layout for right-to-left languages, so the platform must never flip
+       the views. Cleartext is needed for the loopback media endpoint and http add-ons. enableOnBackInvokedCallback is
+       off: the remote's Back must arrive as KEYCODE_BACK for the app's own navigation; apps targeting API 36 on
+       Android 16 otherwise get predictive back, which stops dispatching that key. -->
   <application android:label="Direct" android:icon="@drawable/icon" android:banner="@drawable/icon"
                android:usesCleartextTraffic="true" android:largeHeap="true" android:hardwareAccelerated="true"
-               android:supportsRtl="true" />
+               android:supportsRtl="false" android:enableOnBackInvokedCallback="false" />
 </manifest>

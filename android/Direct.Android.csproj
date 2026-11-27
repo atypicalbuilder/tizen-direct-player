@@ -33,6 +33,33 @@
     <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer" Version="1.11.1" />
     <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer.Hls" Version="1.11.1" />
   </ItemGroup>
+  <!-- Composition and player (android/App, android/Player). -->
+  <PropertyGroup>
+    <!-- Managed sockets for every HttpClient, as on the TV, the preview and the tests (same timeouts and pooling);
+         several core clients create `new HttpClient()` without a handler. -->
+    <UseNativeHttpHandler>false</UseNativeHttpHandler>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Plain .NET from the Tizen folder (no ElmSharp): the launch profile behind dev.diagnostics "launchProfile". -->
+    <Compile Include="../probe/Tizen/Ui/LaunchProfile.cs" Link="probe/Tizen/Ui/LaunchProfile.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- The torrent engine reaches MonoTorrent and Mono.Nat internals by reflection (EngineStart, RollingPieceWriter,
+         SafePortForwarder), and JSON reads DTOs by reflection: never trim them. -->
+    <TrimmerRootAssembly Include="MonoTorrent" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.BEncoding" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Client" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Connections" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Dht" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Factories" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Messages" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.PiecePicking" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.PieceWriter" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.PortForwarding" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Trackers" RootMode="All" />
+    <TrimmerRootAssembly Include="Mono.Nat" RootMode="All" />
+    <TrimmerRootAssembly Include="Newtonsoft.Json" RootMode="All" />
+  </ItemGroup>
   <ItemGroup>
     <!-- The UI stage: motion engine and node views in Java (android/Java), bound to C# at build time. -->
     <AndroidJavaSource Include="Java/**/*.java" Bind="true" />
