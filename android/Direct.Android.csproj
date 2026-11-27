@@ -34,6 +34,10 @@
     <PackageReference Include="Xamarin.AndroidX.Media3.ExoPlayer.Hls" Version="1.11.1" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The UI stage: motion engine and node views in Java (android/Java), bound to C# at build time. -->
+    <AndroidJavaSource Include="Java/**/*.java" Bind="true" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- The same UI glyphs and launch sound the Samsung build ships. -->
     <AndroidAsset Include="../probe/shared/res/ui/**/*.png" Link="Assets/ui/%(RecursiveDir)%(Filename)%(Extension)" />
     <AndroidAsset Include="../probe/shared/res/launch.wav" Link="Assets/launch.wav" />
