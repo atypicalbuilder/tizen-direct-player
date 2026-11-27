@@ -369,6 +369,8 @@ namespace Ru7100.Droid.Player
 
         public void Stop() => OnMain(() =>
         {
+            // An open still in flight belongs to an older generation now: it gives up without touching the state.
+            generation++;
             pendingReady?.TrySetCanceled();
             pendingReady = null;
             ReleasePlayer();
@@ -459,6 +461,7 @@ namespace Ru7100.Droid.Player
             }
             var position = PositionMs;
             Log("background: releasing the player at " + position + " ms");
+            generation++;
             ReleasePlayer();
             lock (gate)
             {
@@ -858,8 +861,12 @@ namespace Ru7100.Droid.Player
                 pendingReady?.TrySetResult(true);
                 if (player != null) { ReadDuration(player); ReadVideoFormat(player); }
             }
-            CheckSeekLanded();
+            // A cue delayed past the end of the file is never cleared by Media3: clear it with the end.
+            if (playbackState == Exo.StateEnded && selectedSubtitle.HasValue)
+                RaiseCue(Ru7100.Core.Playback.SubtitleCue.Clear);
+            // State first, so a seek that completes here returns with State already Playing or Paused.
             Publish();
+            CheckSeekLanded();
         }
 
         private void OnPlayerError(PlaybackException error)

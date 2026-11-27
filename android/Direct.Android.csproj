@@ -46,10 +46,19 @@
   <ItemGroup Condition="'$(Configuration)' == 'Release'">
     <!-- The torrent engine reaches MonoTorrent and Mono.Nat internals by reflection (EngineStart, RollingPieceWriter,
          SafePortForwarder), and JSON reads DTOs by reflection: never trim them. -->
-    <TrimmerRootAssembly Include="MonoTorrent" />
-    <TrimmerRootAssembly Include="MonoTorrent.Client" />
-    <TrimmerRootAssembly Include="Mono.Nat" />
-    <TrimmerRootAssembly Include="Newtonsoft.Json" />
+    <TrimmerRootAssembly Include="MonoTorrent" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.BEncoding" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Client" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Connections" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Dht" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Factories" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Messages" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.PiecePicking" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.PieceWriter" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.PortForwarding" RootMode="All" />
+    <TrimmerRootAssembly Include="MonoTorrent.Trackers" RootMode="All" />
+    <TrimmerRootAssembly Include="Mono.Nat" RootMode="All" />
+    <TrimmerRootAssembly Include="Newtonsoft.Json" RootMode="All" />
   </ItemGroup>
   <ItemGroup>
     <!-- The same UI glyphs and launch sound the Samsung build ships. -->
