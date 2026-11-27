@@ -637,6 +637,10 @@ namespace Ru7100.Droid.Ui
                 return;
             disposed = true;
             Shell.Changed -= shellChanged;
+            // A later Activity builds its own shell: this one's screens close, so a Home left here stops reloading its
+            // rows on every recommendations change and lets go of its data.
+            try { Shell.CloseAll(); }
+            catch (Exception error) { Trace?.Invoke("ui: closing screens failed: " + error.Message); }
             main.RemoveCallbacks(tick);
             main.RemoveCallbacks(restCheck);
             main.RemoveCallbacks(changedRepaint);

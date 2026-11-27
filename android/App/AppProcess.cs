@@ -241,6 +241,7 @@ namespace Ru7100.Droid.App
             Trace("ui: released (" + why + ")");
             devTools.Target = null;
             if (player != null) player.BeforeMainPlayback = null;
+            if (ui != null) app?.DetachShell(ui.Shell);   // no session attach or restore offer reaches a disposed shell
             try { ui?.Dispose(); } catch (Exception error) { Trace("ui dispose: " + error.Message); }
             try { trailers?.Dispose(); } catch (Exception error) { Trace("trailers dispose: " + error.Message); }
             ui = null;
@@ -389,15 +390,8 @@ namespace Ru7100.Droid.App
                     // rare until it is done (restored on "intro: done").
                     GC.Collect();
                     SetLatency(System.Runtime.GCLatencyMode.SustainedLowLatency);
-                    ui.Start(new HomeViewModel().WithLaunchIntro(
-                        () => init.ContinueWith(_ => dispatcher.Post(() =>
-                        {
-                            // Once per process: an Activity created again (after Back) does not ask again.
-                            if (lifetime.IsCancellationRequested || restoreOffered) return;
-                            restoreOffered = true;
-                            app.OfferRestore();
-                        }), TaskScheduler.Default),
-                        init));
+                    var host = ui;
+                    ui.Start(new HomeViewModel().WithLaunchIntro(() => OfferRestoreWhenReady(host), init));
                     // One shell tick now, while the splash is still static: the first tick compiles Home's tick paths,
                     // which otherwise land on the intro's first beat.
                     LaunchProfile.Timed("warm tick", () => ui.Shell.Tick());
@@ -410,6 +404,10 @@ namespace Ru7100.Droid.App
                     // AppHost's own attach, which waits for a session to start, never fires for it).
                     if (app.Session.GetStatus().Active)
                         ui.Shell.AttachPlayer();
+                    // The first Activity went before its offer reached a live UI (gone during the intro or before
+                    // the start-up reads finished): this one makes it.
+                    if (!restoreOffered)
+                        OfferRestoreWhenReady(ui);
                     ui.Shell.Tick();
                 }
                 ui.Repaint();
@@ -426,6 +424,18 @@ namespace Ru7100.Droid.App
                 // The API and the torrent engine also run when the UI failed: the agent can still read diagnostics.
                 StartBackgroundServices();
             }
+        }
+
+        /// Once the start-up reads are in: offers to resume the last session (AppHost.OfferRestore). Once per process,
+        /// and only to the UI host that asked while it is still the live one; if that host is gone, the next one asks.
+        private static void OfferRestoreWhenReady(AndroidUiHost host)
+        {
+            init.ContinueWith(_ => dispatcher.Post(() =>
+            {
+                if (lifetime.IsCancellationRequested || restoreOffered || host == null || host != ui) return;
+                restoreOffered = true;
+                app.OfferRestore();
+            }), TaskScheduler.Default);
         }
 
         /// Not needed for the first frames: the agent API, the soak sampler, then the torrent engine and its warm-up

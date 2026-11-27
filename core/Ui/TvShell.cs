@@ -284,6 +284,19 @@ namespace Ru7100.Core.Ui
             MarkChanged();
         }
 
+        /// Closes every screen and the dialog without starting a new root: the host that drew this shell is going away
+        /// (a platform that re-creates its window builds a new shell). Each screen's lifetime ends, so its loads and
+        /// subscriptions stop; no preload is cancelled and no screen is resumed.
+        public void CloseAll()
+        {
+            Dialog = null;
+            Toast = null;
+            for (var i = stack.Count - 1; i >= 0; i--)
+                stack[i].Close();
+            stack.Clear();
+            MarkChanged();
+        }
+
         public void Replace(Screen screen)
         {
             if (stack.Count > 0)

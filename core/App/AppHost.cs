@@ -277,6 +277,14 @@ namespace Ru7100.Core.App
             wasActive = Session.GetStatus().Active;
         }
 
+        /// The UI that drew `tvShell` is gone: sessions started elsewhere and the restore offer no longer go to it. A
+        /// different shell attached since is kept.
+        public void DetachShell(TvShell tvShell)
+        {
+            if (tvShell != null && shell == tvShell)
+                shell = null;
+        }
+
         /// I10: offers to resume the session the app was playing when it last closed. "Not now" or Back forgets it.
         public bool OfferRestore()
         {
