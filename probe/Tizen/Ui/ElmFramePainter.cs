@@ -115,6 +115,11 @@ namespace Ru7100.TvUi
             this.window = window;
             this.posters = posters;
             this.trailers = trailers ?? new StillImageTrailerPlayer();
+            // The frame arrives mirrored already (UiDirection) with physical alignment: EFL must not mirror anything
+            // again when the TV runs in any right-to-left system locale.
+            Elementary.IsMirrored = false;
+            window.IsAutoMirroredMode = false;
+            window.IsMirroredMode = false;
             background = new Rectangle(window) { Geometry = new Rect(0, 0, UiFrame.Width, UiFrame.Height) };
             background.Show();
         }
@@ -503,7 +508,7 @@ namespace Ru7100.TvUi
                     // but never draw (verified with the on-TV test card: elm cells blank, EvasImage cells visible).
                     return new EvasImage(window) { IsSmoothScaled = true };
                 default:
-                    return new Label(window);
+                    return new Label(window) { IsAutoMirroredMode = false, IsMirroredMode = false };
             }
         }
 
@@ -520,7 +525,7 @@ namespace Ru7100.TvUi
         /// Same text and style (the box size aside).
         private static bool SameText(UiNode a, UiNode b) =>
             a.Text == b.Text && a.FontSize == b.FontSize && a.Color == b.Color && a.Bold == b.Bold && a.Align == b.Align && a.Wrap == b.Wrap
-            && a.Outline == b.Outline && a.Stroke == b.Stroke && a.Fill == b.Fill;
+            && a.Outline == b.Outline && a.Stroke == b.Stroke && a.Fill == b.Fill && a.Rtl == b.Rtl && a.TextDir == b.TextDir;
 
         /// Applies a node to its object, touching only what differs from the node applied last: a glide moves the
         /// object, a fade recolours it, and text markup is rebuilt only when the text or its style changes.
@@ -551,7 +556,7 @@ namespace Ru7100.TvUi
             if (node.Kind == UiNodeKind.Image)
             {
                 var source = first || entry.ImageUrl != node.ImageUrl;
-                var placing = geometry || source || last.Contain != node.Contain || last.AnchorBottom != node.AnchorBottom || last.CropX != node.CropX || last.CropY != node.CropY || last.NinePatch != node.NinePatch || last.Stretch != node.Stretch;
+                var placing = geometry || source || last.Contain != node.Contain || last.AnchorBottom != node.AnchorBottom || last.AnchorRight != node.AnchorRight || last.CropX != node.CropX || last.CropY != node.CropY || last.NinePatch != node.NinePatch || last.Stretch != node.Stretch;
                 var tint = opacity || last.Fill != node.Fill;
                 if (!placing && !tint)
                     return;
@@ -678,9 +683,10 @@ namespace Ru7100.TvUi
             }
             if (node.Contain)
             {
-                // Left-aligned like the browser; the opaque part of a logo is fitted (its transparent margins fall
-                // outside the box and draw nothing), and logos sit on the box's bottom edge.
-                var fit = ImageTrim.Fit(node.X, node.Y, node.W, node.H, entry.ImageW, entry.ImageH, entry.Opaque, node.AnchorBottom);
+                // Left-aligned like the browser (right-aligned in a mirrored layout: AnchorRight); the opaque part of a
+                // logo is fitted (its transparent margins fall outside the box and draw nothing), and logos sit on the
+                // box's bottom edge.
+                var fit = ImageTrim.Fit(node.X, node.Y, node.W, node.H, entry.ImageW, entry.ImageH, entry.Opaque, node.AnchorBottom, node.AnchorRight);
                 image.Geometry = new Rect(fit.X, fit.Y, fit.W, fit.H);
                 SetFilled(entry, image, true);
                 return;
@@ -872,7 +878,7 @@ namespace Ru7100.TvUi
             if (n.Fill != null)
                 b.Append("<backing=on backing_color=").Append(TextblockColor(n.Fill)).Append('>');
             var lines = (n.Text ?? "").Replace("\r\n", "\n").Split('\n');
-            b.Append(string.Join("<br>", lines.Select(line => WebUtility.HtmlEncode(line ?? ""))));
+            b.Append(string.Join("<br>", lines.Select(line => BidiLine(line ?? "", n))));
             if (n.Fill != null)
                 b.Append("</backing>");
             if (n.Outline || n.Stroke != null)
@@ -882,6 +888,26 @@ namespace Ru7100.TvUi
                 b.Append("</font_weight>");
             b.Append("</font_size></align>");
             return b.ToString();
+        }
+
+        /// One encoded line. EFL lays every paragraph out left to right (mirroring is off), so a line that reads right to
+        /// left (the node's resolved direction, or each line's own for per-line text) is wrapped RLM RLE … PDF RLM: the
+        /// embedding makes even a line that starts with Latin read right to left, and the marks keep neutral punctuation
+        /// at its ends. Left-to-right lines are unchanged.
+        internal static string BidiLine(string line, UiNode n)
+        {
+            var encoded = WebUtility.HtmlEncode(line);
+            bool rtl;
+            if (n.TextDir == UiTextDir.PerLine)
+            {
+                var strong = UiBidi.FirstStrong(line);
+                rtl = strong == 0 ? n.Rtl : strong < 0;
+            }
+            else
+                rtl = n.Rtl;
+            if (!rtl || line.Length == 0)
+                return encoded;
+            return "\u200F\u202B" + encoded + "\u202C\u200F";
         }
 
         private static string TextblockColor(string hex) => string.IsNullOrEmpty(hex) ? "#FFFFFFFF" : hex.Length == 7 ? hex + "FF" : hex;

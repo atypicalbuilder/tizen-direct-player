@@ -399,12 +399,14 @@ namespace Ru7100.Preview
                     screen,
                     live,
                     background = frame.Background,
+                    rtl = frame.Rtl,
                     nodes = frame.Nodes.Select(n => new
                     {
                         k = n.Key, t = (int)n.Kind, x = n.X, y = n.Y, w = n.W, h = n.H, o = n.Opacity,
                         f = n.Fill, s = n.Text, fs = n.FontSize, c = n.Color, b = n.Bold, a = (int)n.Align,
                         wr = n.Wrap, ol = n.Outline, sk = n.Stroke, img = PreviewImage(n), mk = UiGlyphs.IsGlyph(n.ImageUrl, out _), sh = PreviewShadow(n), ct = n.Contain, ab = n.AnchorBottom, cx = n.CropX == 0.5 ? (double?)null : n.CropX, cy = n.CropY == 0.5 ? (double?)null : n.CropY, v = n.VideoId, ti = n.TitleId, m = n.Muted,
-                        r = n.EffectiveRadius, hz = !n.Vertical
+                        r = n.EffectiveRadius, hz = !n.Vertical,
+                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight
                     }),
                     text = UiText.RenderText(shell),
                     video = screen == "Player" ? video.VideoState : null

@@ -320,16 +320,19 @@ namespace Ru7100.Core.Ui
             }
         }
 
-        /// Where to draw the whole picture (image W x H) so its opaque part fits inside the box, at the box's left edge
-        /// and its bottom edge (anchorBottom) or vertical centre. The transparent margins fall outside the box; they draw
-        /// nothing. Without an opaque rect the whole picture is fitted the same way.
-        public static (int X, int Y, int W, int H) Fit(int boxX, int boxY, int boxW, int boxH, int imageW, int imageH, PixelRect? opaque, bool anchorBottom)
+        /// Where to draw the whole picture (image W x H) so its opaque part fits inside the box, at the box's left edge (or
+        /// its right edge: anchorRight, logos in a right-to-left layout) and its bottom edge (anchorBottom) or vertical
+        /// centre. The transparent margins fall outside the box; they draw nothing. Without an opaque rect the whole
+        /// picture is fitted the same way.
+        public static (int X, int Y, int W, int H) Fit(int boxX, int boxY, int boxW, int boxH, int imageW, int imageH, PixelRect? opaque, bool anchorBottom, bool anchorRight = false)
         {
             var o = opaque ?? new PixelRect(0, 0, imageW, imageH);
             var scale = Math.Min((double)boxW / o.W, (double)boxH / o.H);
             var w = (int)Math.Round(imageW * scale);
             var h = (int)Math.Round(imageH * scale);
-            var x = boxX - (int)Math.Round(o.X * scale);
+            var x = anchorRight
+                ? (int)Math.Round(boxX + boxW - o.W * scale - o.X * scale)
+                : boxX - (int)Math.Round(o.X * scale);
             var visibleH = o.H * scale;
             var top = anchorBottom ? boxY + boxH - visibleH : boxY + (boxH - visibleH) / 2;
             var y = (int)Math.Round(top - o.Y * scale);
