@@ -1307,7 +1307,7 @@ namespace Ru7100.Core.Ui
                 if (!entry.Playable)
                     Line(f, key + ":reject", M + 24, focused ? lineY : y + lineH - hintH - 2, CW - 48, focused ? Tr.F("sources.reject-file", "Can't play on this TV: {0}   ·   {1}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason), file) : Tr.F("sources.reject", "Can't play on this TV: {0}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason)), UiScale.Hint, UiTheme.Bad);
                 else
-                    Line(f, key + ":file", M + 24, lineY, CW - 48, UiFormat.Facts(isBest ? "Why: " + SourcePickerViewModel.WhyBest(entry, vm.IsAnime) : null, facts.ReleaseType, file).Replace("  ·  ", " · "), UiScale.Hint, dim);
+                    Line(f, key + ":file", M + 24, lineY, CW - 48, UiFormat.Facts(isBest ? Tr.F("sources.why", "Why: {0}", SourcePickerViewModel.WhyBest(entry, vm.IsAnime)) : null, facts.ReleaseType, file).Replace("  ·  ", " · "), UiScale.Hint, dim);
             }
 
             for (var n = start; n < f.Nodes.Count; n++)

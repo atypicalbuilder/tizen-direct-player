@@ -138,8 +138,12 @@ namespace Ru7100.Core.App
 
         private static string CinemetaTitle(HomeCatalog home)
         {
-            var noun = home.Catalog.MediaType == MediaType.Series ? "series" : "movies";
-            return home.Catalog.Id == "top" ? "Popular " + noun : home.Catalog.Id == "imdbRating" ? "Top rated " + noun : home.Title;
+            var series = home.Catalog.MediaType == MediaType.Series;
+            if (home.Catalog.Id == "top")
+                return series ? Tr.T("home.row.popular-series", "Popular series") : Tr.T("home.row.popular-movies", "Popular movies");
+            if (home.Catalog.Id == "imdbRating")
+                return series ? Tr.T("home.row.top-rated-series", "Top rated series") : Tr.T("home.row.top-rated-movies", "Top rated movies");
+            return home.Title;
         }
     }
 

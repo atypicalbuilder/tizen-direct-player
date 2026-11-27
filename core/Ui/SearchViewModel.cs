@@ -39,7 +39,7 @@ namespace Ru7100.Core.Ui
         private readonly Dictionary<string, MetaExtras> extras = new Dictionary<string, MetaExtras>();
         private readonly HashSet<string> extrasRequested = new HashSet<string>();
 
-        public SearchViewModel() => Keyboard = new OnScreenKeyboard(false, "Search");
+        public SearchViewModel() => Keyboard = new OnScreenKeyboard(false, Tr.T("search.submit", "Search"));
 
         public override ScreenKind Kind => ScreenKind.Search;
         public override string Title => Tr.T("search.title", "Search");

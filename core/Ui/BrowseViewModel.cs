@@ -290,7 +290,7 @@ namespace Ru7100.Core.Ui
         }
 
         public override ScreenKind Kind => ScreenKind.Browse;
-        public override string Title => "Browse";
+        public override string Title => Tr.T("browse.title", "Browse");
         /// The chosen streaming service (Service filter), or null for every catalogue.
         public Ru7100.Core.Addons.StreamingService Service => selected[BrowseFilter.Service] == 0 ? null : Ru7100.Core.Addons.StreamingServices.Find(Value(BrowseFilter.Service));
         /// Screen heading: the service's name inside a service, otherwise "Browse".
@@ -390,7 +390,7 @@ namespace Ru7100.Core.Ui
             {
                 if (loadedKey != key) return;
                 Loading = false;
-                Error = "Could not load the catalog: " + error.Message;
+                Error = Tr.F("browse.error", "Could not load the catalog: {0}", error.Message);
             }, queryCancel.Token);
         }
 
