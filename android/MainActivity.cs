@@ -30,7 +30,7 @@ namespace Ru7100.Droid
         private View stage;
         private FrameLayout splash;
         private ImageView splashMark;
-        private Android.Animation.ValueAnimator breathing;
+        private Android.Animation.ObjectAnimator breathing;
         private TextView fatal;
 
         protected override void OnCreate(Bundle savedInstanceState)
@@ -42,15 +42,17 @@ namespace Ru7100.Droid
             root.SetBackgroundColor(Color.Black);
             video = new SurfaceView(this);
             root.AddView(video, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent, GravityFlags.Left | GravityFlags.Top));
-            ShowSplash();
+            // The splash covers the cold start only; a relaunch into a warm process shows Home at once.
+            if (!AppProcess.Warm)
+                ShowSplash();
             SetContentView(root);
             // The views paint everything from here on; a window background would only be overdraw.
             Window.SetBackgroundDrawable(null);
-            Immersive();
+            ApplyImmersiveFlags();
             AppProcess.Attach(this, video);
         }
 
-        private void Immersive()
+        private void ApplyImmersiveFlags()
         {
 #pragma warning disable CA1422, CS0618 // SystemUiVisibility: the API 26 way; TVs mostly have no bars anyway
             Window.DecorView.SystemUiVisibility = (StatusBarVisibility)(SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation |
@@ -61,7 +63,7 @@ namespace Ru7100.Droid
         public override void OnWindowFocusChanged(bool hasFocus)
         {
             base.OnWindowFocusChanged(hasFocus);
-            if (hasFocus) Immersive();
+            if (hasFocus) ApplyImmersiveFlags();
         }
 
         // ---------------- splash ----------------
@@ -85,15 +87,13 @@ namespace Ru7100.Droid
                 var scale = Math.Min(metrics.WidthPixels / (double)UiFrame.Width, metrics.HeightPixels / (double)UiFrame.Height);
                 var size = (int)Math.Round(Math.Round(UiWordmark.MarkSize * LaunchIntro.Scale) * scale);
                 splash.AddView(splashMark, new FrameLayout.LayoutParams(size, size, GravityFlags.Center));
-                breathing = Android.Animation.ValueAnimator.OfFloat(0f, 1f);
-                breathing.SetDuration(1600);
+                // 100 % -> 70 % -> 100 % on a cosine (AccelerateDecelerate is half a cosine wave), run by the platform
+                // with no managed code per frame.
+                breathing = Android.Animation.ObjectAnimator.OfFloat(splashMark, "alpha", 1f, 0.7f);
+                breathing.SetDuration(800);
                 breathing.RepeatCount = Android.Animation.ValueAnimator.Infinite;
-                breathing.SetInterpolator(new Android.Views.Animations.LinearInterpolator());
-                breathing.Update += (_, e) =>
-                {
-                    var t = (float)e.Animation.AnimatedValue;
-                    if (splashMark != null) splashMark.Alpha = (float)(0.85 + 0.15 * Math.Cos(t * 2 * Math.PI));
-                };
+                breathing.RepeatMode = Android.Animation.ValueAnimatorRepeatMode.Reverse;
+                breathing.SetInterpolator(new Android.Views.Animations.AccelerateDecelerateInterpolator());
                 breathing.Start();
             }
             catch (Exception error) { AppProcess.Trace("splash: " + error.Message); }
@@ -186,24 +186,24 @@ namespace Ru7100.Droid
         protected override void OnStart()
         {
             base.OnStart();
-            AppProcess.OnStarted();
+            AppProcess.OnStarted(this);
         }
 
         protected override void OnResume()
         {
             base.OnResume();
-            AppProcess.OnForeground();
+            AppProcess.OnForeground(this);
         }
 
         protected override void OnPause()
         {
-            AppProcess.OnBackground();
+            AppProcess.OnBackground(this);
             base.OnPause();
         }
 
         protected override void OnStop()
         {
-            AppProcess.OnStopped();
+            AppProcess.OnStopped(this);
             base.OnStop();
         }
 

@@ -48,7 +48,9 @@ namespace Ru7100.Droid.App
         private static readonly DateTime processStart = SafeProcessStart();
         private static readonly List<string> early = new List<string>();
         private static Action<string> appLog;
-        private static volatile bool replaying;
+        /// Set on the thread copying the early start-up lines into AppHost's tail, so only those copies skip the log
+        /// file and logcat (they are already there); lines other threads write meanwhile are kept.
+        [ThreadStatic] private static bool replaying;
         private static string tracePath;
 
         private static Context appContext;
@@ -67,9 +69,15 @@ namespace Ru7100.Droid.App
         private static bool backgroundServicesStarted;
         private static bool restoreOffered;
         private static bool servicesReady;
+        /// The launch intro (with its sound and the GC settings around it) has been started: once per process. A UI
+        /// built again for a later Activity opens Home as it is, like the TV's resume after Back.
+        private static bool introStarted;
 
         // The current Activity and what belongs to it (main thread only).
         private static MainActivity activity;
+        /// The Activity whose window holds `ui` and `trailers` (it can differ from `activity` while a new Activity is
+        /// being created and the old one is not yet destroyed).
+        private static MainActivity uiOwner;
         private static AndroidUiHost ui;
         private static AndroidTrailerPlayer trailers;
         private static bool backgrounded;
@@ -79,6 +87,9 @@ namespace Ru7100.Droid.App
 
         public static Media3PlayerBackend Player => player;
         public static AppHost App => app;
+
+        /// The process already has its services: a new Activity attaches at once and needs no launch splash.
+        public static bool Warm => servicesReady;
 
         private static DateTime SafeProcessStart()
         {
@@ -172,6 +183,10 @@ namespace Ru7100.Droid.App
         /// the services on the pool, then the UI back on the main thread); a later one attaches its views to it.
         public static void Attach(MainActivity owner, Android.Views.SurfaceView surface)
         {
+            // A relaunch can create the new Activity before the old (finishing) one is destroyed: its UI goes now, so the
+            // new window gets its own host, and the old Activity's late callbacks are ignored from here on.
+            if (activity != null && activity != owner)
+                ReleaseUi("superseded");
             activity = owner;
             if (player == null)
             {
@@ -180,6 +195,8 @@ namespace Ru7100.Droid.App
                 player.TunnelingEnabled = File.Exists(Path.Combine(data, "player-tunneling"));   // an empty flag file turns tunnelled playback on
                 player.StateChanged += (_, state) => activity?.OnPlayerState(state);
                 dispatcher = new AndroidDispatcher();
+                // Player commands from core threads wait out the launch intro's held beats, as on the TV.
+                player.Post = dispatcher.Post;
                 Task.Run(() =>
                 {
                     try { CreateServices(); }
@@ -208,14 +225,25 @@ namespace Ru7100.Droid.App
         public static void Detach(MainActivity owner, Android.Views.SurfaceView surface)
         {
             player?.DetachSurface(surface);
-            if (owner != activity)
+            if (owner == uiOwner)
+                ReleaseUi("destroyed");
+            if (owner == activity)
+                activity = null;
+        }
+
+        /// Main thread: disposes the UI host and trailer player of the Activity that owns them.
+        private static void ReleaseUi(string why)
+        {
+            if (ui == null && trailers == null)
                 return;
+            Trace("ui: released (" + why + ")");
             devTools.Target = null;
+            if (player != null) player.BeforeMainPlayback = null;
             try { ui?.Dispose(); } catch (Exception error) { Trace("ui dispose: " + error.Message); }
             try { trailers?.Dispose(); } catch (Exception error) { Trace("trailers dispose: " + error.Message); }
             ui = null;
             trailers = null;
-            activity = null;
+            uiOwner = null;
         }
 
         private static void CreateServices()
@@ -248,7 +276,7 @@ namespace Ru7100.Droid.App
                 Dispatcher = dispatcher,
                 // One HTTP handler for add-ons, the Stremio API, subtitles and extras (connections and TLS are reused).
                 Http = new System.Net.Http.HttpClientHandler(),
-                Log = line => { if (!replaying) AppLog.Write(line); },
+                Log = line => { if (!replaying) AppLog.Write(line); },   // replaying: this thread is copying early lines
                 // Cheap by default (safe to poll during playback); {"full": true} adds the storage scan and the UI stacking dump.
                 Diagnostics = () => new
                 {
@@ -306,13 +334,16 @@ namespace Ru7100.Droid.App
             catch (Exception error) { return "ui diagnostics failed: " + error.GetType().Name + " " + error.Message; }
         }
 
-        /// Main thread. Builds the UI for `owner`: the trailer player, the UI host and Home with its launch intro.
+        /// Main thread. Builds the UI for `owner`: the trailer player, the UI host and Home, with the launch intro the
+        /// first time in the process.
         private static void CreateUi(MainActivity owner)
         {
             if (owner != activity || owner.IsFinishing || owner.IsDestroyed || ui != null)
                 return;
             owner.StopBreathing();   // building the UI holds the main thread: settle the splash first so it never hitches
-            Trace("create: ui");
+            var cold = !introStarted;
+            Trace(cold ? "create: ui" : "create: ui (warm)");
+            uiOwner = owner;
             try
             {
                 trailers = new AndroidTrailerPlayer(owner, dispatcher, () => player.IsBusy, player.ReleaseIfIdle, line => Trace(line));
@@ -323,6 +354,11 @@ namespace Ru7100.Droid.App
                 Trace("trailers unavailable: " + error.GetType().Name + " " + error.Message);
                 trailers = null;
             }
+            // The trailer must give up its decoder and sound before the main player is built. NOTE (merge with the UI
+            // track): its AndroidTrailerPlayer stops at once with no fade through AndroidTrailerGate (Tizen's
+            // TrailerGate); once that type exists here this becomes
+            //     player.BeforeMainPlayback = () => AndroidTrailerGate.BeforeMainPlayback?.Invoke();
+            // The contract stub has only Hide, which fades out over 300 ms.
             player.BeforeMainPlayback = () =>
             {
                 try { trailers?.Hide(); } catch (Exception error) { Trace("trailer hide: " + error.Message); }
@@ -342,22 +378,36 @@ namespace Ru7100.Droid.App
                     UiDevCommands.Register(app.Router, devTools);
                     devToolsRegistered = true;
                 }
-                // Start the intro with a clean heap (fewer collections mid-animation) and keep blocking collections
-                // rare until it is done (restored on "intro: done").
-                GC.Collect();
-                SetLatency(System.Runtime.GCLatencyMode.SustainedLowLatency);
-                ui.Start(new HomeViewModel().WithLaunchIntro(
-                    () => init.ContinueWith(_ => dispatcher.Post(() =>
-                    {
-                        // Once per process: an Activity created again (after Back) does not ask again.
-                        if (lifetime.IsCancellationRequested || restoreOffered) return;
-                        restoreOffered = true;
-                        app.OfferRestore();
-                    }), TaskScheduler.Default),
-                    init));
-                // One shell tick now, while the splash is still static: the first tick compiles Home's tick paths,
-                // which otherwise land on the intro's first beat.
-                LaunchProfile.Timed("warm tick", () => ui.Shell.Tick());
+                if (cold)
+                {
+                    introStarted = true;
+                    // Start the intro with a clean heap (fewer collections mid-animation) and keep blocking collections
+                    // rare until it is done (restored on "intro: done").
+                    GC.Collect();
+                    SetLatency(System.Runtime.GCLatencyMode.SustainedLowLatency);
+                    ui.Start(new HomeViewModel().WithLaunchIntro(
+                        () => init.ContinueWith(_ => dispatcher.Post(() =>
+                        {
+                            // Once per process: an Activity created again (after Back) does not ask again.
+                            if (lifetime.IsCancellationRequested || restoreOffered) return;
+                            restoreOffered = true;
+                            app.OfferRestore();
+                        }), TaskScheduler.Default),
+                        init));
+                    // One shell tick now, while the splash is still static: the first tick compiles Home's tick paths,
+                    // which otherwise land on the intro's first beat.
+                    LaunchProfile.Timed("warm tick", () => ui.Shell.Tick());
+                }
+                else
+                {
+                    // A later Activity (a relaunch after Back): Home as a resume, with no intro, sound or GC switch.
+                    ui.Start(new HomeViewModel());
+                    // A session still active gets its player screen back (AttachShell only records it as running, so
+                    // AppHost's own attach, which waits for a session to start, never fires for it).
+                    if (app.Session.GetStatus().Active)
+                        ui.Shell.AttachPlayer();
+                    ui.Shell.Tick();
+                }
                 ui.Repaint();
                 owner.HideSplashAfterNextFrame();
                 Trace("ui: home shown");
@@ -385,7 +435,7 @@ namespace Ru7100.Droid.App
             Task.Delay(WarmDelay, lifetime.Token).ContinueWith(t =>
             {
                 if (t.IsCanceled) return;
-                MainLooper.Handler.Post(AcquireMulticast);
+                MainLooper.Handler.Post(() => { if (!stopped) AcquireMulticast(); });   // not for an app already hidden
                 try { openerSource.Value.Warm(); } catch (Exception error) { Trace("warm: " + error.Message); }
             }, TaskScheduler.Default);
         }
@@ -449,9 +499,9 @@ namespace Ru7100.Droid.App
 
         /// Activity.OnPause (Home, another app, a system panel over us): nothing should play unseen. Like the TV's
         /// OnPause: hide the trailer, pause and save the session.
-        public static void OnBackground()
+        public static void OnBackground(MainActivity owner)
         {
-            if (app == null) return;
+            if (app == null || owner != activity) return;
             backgrounded = true;
             player.InBackground = true;
             RunEvent("background rss=" + ProcessInfo.ReadRssMb() + "MB");
@@ -460,9 +510,9 @@ namespace Ru7100.Droid.App
         }
 
         /// Activity.OnResume: back in front. The session reopens its source if the decoder was taken meanwhile.
-        public static void OnForeground()
+        public static void OnForeground(MainActivity owner)
         {
-            if (app == null || !backgrounded) return;
+            if (app == null || !backgrounded || owner != activity) return;
             backgrounded = false;
             player.InBackground = false;
             RunEvent("foreground");
@@ -474,8 +524,10 @@ namespace Ru7100.Droid.App
         /// Activity.OnStop: no longer visible. Android may end the process from here without another callback, so the
         /// TV's terminate work (save the session so it stays restorable, flush history, settings and feedback) runs
         /// now, off the main thread; after TrimDelay hidden, idle resources go back to the system.
-        public static void OnStopped()
+        public static void OnStopped(MainActivity owner)
         {
+            // A late onStop of an Activity already replaced by a new one must not arm the trim behind the visible app.
+            if (owner != activity) return;
             stopped = true;
             if (app == null) return;
             trimmed = false;
@@ -492,8 +544,9 @@ namespace Ru7100.Droid.App
         }
 
         /// Activity.OnStart.
-        public static void OnStarted()
+        public static void OnStarted(MainActivity owner)
         {
+            if (owner != activity) return;
             stopped = false;
             if (trimTask != null) MainLooper.Handler.RemoveCallbacks(trimTask);
             if (backgroundServicesStarted && opener != null) AcquireMulticast();
@@ -642,7 +695,35 @@ namespace Ru7100.Droid.App
             catch (Exception) { }
         }
 
-        private static object lastCrashObject;
+        private static readonly object crashGate = new object();
+        private static readonly List<Exception> recentCrashes = new List<Exception>();
+        private static string lastCrashKey;
+        private static long lastCrashAt = long.MinValue;
+
+        /// True when `error` (or an exception it wraps, such as the managed exception inside a JavaProxyThrowable) was
+        /// already written, or when the same exception type and message were written in the last two seconds (a Java
+        /// copy of a managed crash is a different object).
+        private static bool IsRepeatCrash(object error)
+        {
+            if (!(error is Exception exception))
+                return false;
+            var chain = new List<Exception>();
+            for (var e = exception; e != null && chain.Count < 8; e = e.InnerException)
+                chain.Add(e);
+            var root = chain[chain.Count - 1];
+            var key = root.GetType().Name + ": " + root.Message;
+            var now = System.Environment.TickCount64;
+            lock (crashGate)
+            {
+                var seen = chain.Any(e => recentCrashes.Any(r => ReferenceEquals(r, e)))
+                    || (key == lastCrashKey && now - lastCrashAt < 2000);
+                recentCrashes.AddRange(chain);
+                if (recentCrashes.Count > 32) recentCrashes.RemoveRange(0, recentCrashes.Count - 32);
+                lastCrashKey = key;
+                lastCrashAt = now;
+                return seen;
+            }
+        }
 
         /// Writes unhandled exceptions from any thread (managed threads, Java callbacks into managed code, Java threads)
         /// to last-crash.txt with the timeline's tail; dev.diagnostics shows it after the next launch.
@@ -672,8 +753,9 @@ namespace Ru7100.Droid.App
 
         internal static void WriteCrash(string kind, object error)
         {
-            // The same exception can arrive through more than one hook; write it once.
-            if (error != null && ReferenceEquals(Interlocked.Exchange(ref lastCrashObject, error), error))
+            // The same crash can arrive through more than one hook (AppDomain, AndroidEnvironment, the Java thread
+            // handler), wrapped differently each time: write it once.
+            if (IsRepeatCrash(error))
                 return;
             try
             {
