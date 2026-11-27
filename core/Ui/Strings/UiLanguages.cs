@@ -178,9 +178,13 @@ namespace Ru7100.Core.Ui
             get => systemLocale;
             set
             {
-                systemLocale = value;
-                if (!choiceMade)
-                    Tr.Use(Find(value) ?? English);
+                var pack = Find(value) ?? English;   // outside the lock: Find reads All, which takes it
+                lock (Gate)
+                {
+                    systemLocale = value;
+                    if (!choiceMade)
+                        Tr.Use(pack);
+                }
             }
         }
 
@@ -189,15 +193,22 @@ namespace Ru7100.Core.Ui
         {
             if (string.IsNullOrEmpty(code))
                 return;
-            choiceMade = true;
-            Tr.Use(Find(code) ?? English);
+            var pack = Find(code) ?? English;
+            lock (Gate)
+            {
+                choiceMade = true;
+                Tr.Use(pack);
+            }
         }
 
         /// The viewer picked a language in Settings.
         public static void Choose(UiLanguagePack pack)
         {
-            choiceMade = true;
-            Tr.Use(pack ?? English);
+            lock (Gate)
+            {
+                choiceMade = true;
+                Tr.Use(pack ?? English);
+            }
         }
 
         /// Adds a pack (tests). Disposing removes it and restores English with no choice made.
@@ -227,11 +238,11 @@ namespace Ru7100.Core.Ui
                 {
                     Registered.Remove(pack);
                     all = null;
+                    choiceMade = false;
+                    systemLocale = null;
+                    Tr.Use(null);
                 }
                 pack = null;
-                choiceMade = false;
-                systemLocale = null;
-                Tr.Use(null);
             }
         }
     }

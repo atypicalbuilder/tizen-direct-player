@@ -65,8 +65,8 @@ namespace Ru7100.Core.Ui
         public static string F(string id, string english, params object[] args)
         {
             var pack = Current;
-            var template = pack == null ? english : pack.Get(id) ?? english;
-            return Format(template, args, pack != null && pack.Rtl);
+            var template = pack?.Get(id);
+            return template != null ? TryFormat(template, args, pack.Rtl) ?? Format(english, args, pack.Rtl) : Format(english, args, pack != null && pack.Rtl);
         }
 
         /// Plural: `{0}` is n. English picks `one` for 1 and `other` otherwise (`two` for 2 when given); a pack may
@@ -83,13 +83,13 @@ namespace Ru7100.Core.Ui
                     template = pack.Get(id + ".two");
                 template = template ?? pack.Get(id);
             }
-            if (template == null)
-                template = n == 1 ? one : n == 2 && two != null ? two : other;
+            var english = n == 1 ? one : n == 2 && two != null ? two : other;
             var all = new object[1 + (args?.Length ?? 0)];
             all[0] = n;
             if (args != null)
                 Array.Copy(args, 0, all, 1, args.Length);
-            return Format(template, all, pack != null && pack.Rtl);
+            var rtl = pack != null && pack.Rtl;
+            return template != null ? TryFormat(template, all, rtl) ?? Format(english, all, rtl) : Format(english, all, rtl);
         }
 
         /// A string declared now and read later (option tables, row titles kept as data): Text looks it up when read.
@@ -101,7 +101,7 @@ namespace Ru7100.Core.Ui
         {
             var pack = Current;
             var template = pack == null || string.IsNullOrEmpty(id) ? null : pack.Get(id);
-            return template == null ? fallback : Format(template, args, pack.Rtl);
+            return template == null ? fallback : TryFormat(template, args, pack.Rtl) ?? fallback;
         }
 
         /// Text that arrived as data with a key (discovery rows and reasons, kept in English for the agent API): the pack's
@@ -116,7 +116,7 @@ namespace Ru7100.Core.Ui
             var resolved = new object[args?.Length ?? 0];
             for (var i = 0; i < resolved.Length; i++)
                 resolved[i] = DataArg(args[i]);
-            return Format(template, resolved, pack.Rtl);
+            return TryFormat(template, resolved, pack.Rtl) ?? fallback;
         }
 
         /// One Data argument in the UI language (see Data); English for English.
@@ -210,6 +210,14 @@ namespace Ru7100.Core.Ui
             return Rtl ? UiBidi.Wrap(text, true) : text;
         }
 
+        /// Format, or null when a pack's text does not fit the arguments (a stray "{2}", unbalanced braces): the caller
+        /// then shows the English text. A pack is data from outside the build and must never break a frame.
+        internal static string TryFormat(string template, object[] args, bool rtl)
+        {
+            try { return Format(template, args, rtl); }
+            catch (FormatException) { return null; }
+        }
+
         internal static string Format(string template, object[] args, bool rtl)
         {
             if (args == null || args.Length == 0)
@@ -240,8 +248,8 @@ namespace Ru7100.Core.Ui
         public string Format(params object[] args)
         {
             var pack = Tr.Current;
-            var template = pack == null ? English : pack.Get(Id) ?? English;
-            return Tr.Format(template, args, pack != null && pack.Rtl);
+            var template = pack?.Get(Id);
+            return template != null ? Tr.TryFormat(template, args, pack.Rtl) ?? Tr.Format(English, args, pack.Rtl) : Tr.Format(English, args, pack != null && pack.Rtl);
         }
 
         /// The English text formatted with the invariant culture (for logs, the agent API and persisted data).

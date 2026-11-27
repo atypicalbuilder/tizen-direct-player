@@ -130,7 +130,7 @@ namespace Ru7100.Core.Api
                 var where = "rows[" + r + "]";
                 if (!(rows[r] is JObject rowObject)) throw ApiException.Invalid(where + " must be an object");
                 var row = new ApiArgs(rowObject);
-                Prefixed(where, () => row.AssertAllowed(new[] { "id", "title", "items" }));
+                Prefixed(where, () => row.AssertAllowed(new[] { "id", "title", "items", "titleKey", "titleArgs" }));
                 var id = Prefixed(where, () => row.RequireString("id"));
                 if (!Slug.IsMatch(id)) throw ApiException.Invalid(where + ".id must be a lowercase slug (a-z, 0-9, - or _, up to 40 characters)");
                 if (!rowIds.Add(id)) throw ApiException.Invalid(where + ".id duplicates another row");
@@ -156,6 +156,8 @@ namespace Ru7100.Core.Api
                         Poster = item.OptionalString("poster"),
                         Reason = item.OptionalString("reason") ?? "",
                         Score = item.OptionalNumber("score"),
+                        ReasonKey = item.OptionalString("reasonKey"),
+                        ReasonArgs = Strings(item.OptionalArray("reasonArgs")),
                     });
                     if (value.Name.Length > RecommendationLimits.MaxName) throw ApiException.Invalid(at + ".name may be at most " + RecommendationLimits.MaxName + " characters");
                     if (value.Reason.Length > RecommendationLimits.MaxReason) throw ApiException.Invalid(at + ".reason may be at most " + RecommendationLimits.MaxReason + " characters");
@@ -165,14 +167,17 @@ namespace Ru7100.Core.Api
                     if (!itemIds.Add(value.Id)) throw ApiException.Invalid(at + ".id duplicates another item in the row");
                     parsed.Add(value);
                 }
-                result.Add(new RecommendationRow { Id = id, Title = title, Items = parsed });
+                // A snapshot read back from the TV may carry the TV's own translation keys; they come back as they were.
+                result.Add(new RecommendationRow { Id = id, Title = title, Items = parsed, TitleKey = row.OptionalString("titleKey"), TitleArgs = Strings(row.OptionalArray("titleArgs")) });
             }
             return result;
         }
 
+        private static string[] Strings(JArray array) => array == null ? null : array.Select(t => (string)t).ToArray();
+
         private static string CheckId(ApiArgs item)
         {
-            item.AssertAllowed(new[] { "id", "type", "name", "poster", "reason", "score" });
+            item.AssertAllowed(new[] { "id", "type", "name", "poster", "reason", "score", "reasonKey", "reasonArgs" });
             var id = item.RequireString("id");
             if (!Imdb.IsMatch(id)) throw ApiException.Invalid("id must be an IMDb id like tt0903747");
             return id;

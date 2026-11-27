@@ -345,6 +345,47 @@ namespace Ru7100.Tests.Ui.Direction
         }
 
         [Fact]
+        public void APackStringThatDoesNotFitItsArgumentsFallsBackToEnglish()
+        {
+            var pack = new UiLanguagePack
+            {
+                Code = "xb", Rtl = false, NativeName = "Broken",
+                Strings = new Dictionary<string, string>
+                {
+                    ["player.status.starting-next"] = "next {0} {2}", ["facts.seasons"] = "{1} {0", ["discovery.row.because"] = "bad {3}"
+                },
+                Keyboards = new List<KeyboardScript>()
+            };
+            using (UiLanguages.Register(pack))
+            {
+                UiLanguages.Choose(pack);
+                Assert.Equal("Starting next: Dark", Tr.F("player.status.starting-next", "Starting next: {0}", "Dark"));
+                Assert.Equal("3 Seasons", Tr.P("facts.seasons", 3, one: "{0} Season", other: "{0} Seasons"));
+                Assert.Equal("Because you watched Dark", Tr.Data("discovery.row.because", "Because you watched Dark", new[] { "Dark" }));
+                Assert.Equal("fallback", Tr.Keyed("discovery.row.because", "fallback", "x"));
+            }
+        }
+
+        [Fact]
+        public void ASavedLanguageAppliedDuringStartUpReachesHomesMenu()
+        {
+            using (var scope = new PseudoRtlScope(use: false, keyboard: false))
+            {
+                var h = new UiHarness();
+                var reads = new System.Threading.Tasks.TaskCompletionSource<bool>();
+                var home = new HomeViewModel().WithLaunchIntro(null, reads.Task);
+                h.Shell.Start(home);                         // the TV builds Home before the start-up reads finish
+                h.Wait(200);
+                UiLanguages.ApplySaved("xr");                // settings load (a worker) applies the saved language
+                reads.SetResult(true);
+                h.Wait(400);
+                var menu = home.Rows.Single(r => r.IsMenu);
+                Assert.All(menu.Items, t => Assert.StartsWith(UiBidi.Rlm.ToString(), t.Title));
+                Assert.True(UiLayout.Build(h.Shell).Rtl);
+            }
+        }
+
+        [Fact]
         public void FormattedArgumentsAreWrappedOnlyInARightToLeftUi()
         {
             Assert.Equal("Starting next: Dark", Tr.F("player.status.starting-next", "Starting next: {0}", "Dark"));

@@ -127,9 +127,16 @@ namespace Ru7100.Tests.Ui.Direction
             return entries;
         }
 
-        /// One English text per id (the first seen), sorted by id.
-        public static SortedDictionary<string, string> Table() =>
-            new SortedDictionary<string, string>(Entries().GroupBy(e => e.Id).ToDictionary(g => g.Key, g => g.First().English), StringComparer.Ordinal);
+        /// One English text per id (the first seen), sorted by id, plus the ids looked up by data: the names of the
+        /// languages the app knows ("language.<code>", UiFormat.LanguageName). Genres beyond Browse's list may also be
+        /// named in a pack as "genre.<lowercase id with dashes>".
+        public static SortedDictionary<string, string> Table()
+        {
+            var table = new SortedDictionary<string, string>(Entries().GroupBy(e => e.Id).ToDictionary(g => g.Key, g => g.First().English), StringComparer.Ordinal);
+            foreach (var code in Ru7100.Core.Playback.Languages.Codes)
+                table["language." + code] = Ru7100.Core.Playback.Languages.Name(code);
+            return table;
+        }
 
         /// Highest {n} index used in a format string, plus one (0 when none).
         public static int PlaceholderCount(string text)

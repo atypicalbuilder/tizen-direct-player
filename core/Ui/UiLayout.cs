@@ -161,7 +161,8 @@ namespace Ru7100.Core.Ui
         }
 
         /// A key that types one character (a letter with its combining marks counts as one).
-        private static bool IsCharKey(string label) => new System.Globalization.StringInfo(label ?? "").LengthInTextElements <= 1;
+        private static bool IsCharKey(string label) =>
+            label == null || label.Length <= 1 || label.Length <= 4 && new System.Globalization.StringInfo(label).LengthInTextElements <= 1;
 
         /// Letter rows follow their script, not the UI: they form one rigid block (a right-to-left script's rows are
         /// laid out from the right here), so mirroring the UI only moves the block. The action row mirrors with the UI.

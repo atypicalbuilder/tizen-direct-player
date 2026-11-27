@@ -151,7 +151,10 @@ namespace Ru7100.Core.Ui
 
         /// Reading direction of a row as drawn: a right-to-left script's letter rows run right to left in any UI; the
         /// action row follows the UI direction (it is mirrored with the layout).
-        public bool RowRtl(int row) => row == Rows.Count - 1 ? Tr.Rtl : !UrlMode && Script.Rtl;
+        public bool RowRtl(int row) => row == SourceRows.Length ? Tr.Rtl : !UrlMode && Script.Rtl;
+
+        /// The letter rows in use (the action row follows them).
+        private string[] SourceRows => UrlMode ? (Layout == KeyboardLayout.Symbols ? UrlSymbols : UrlLetters) : Script.Rows;
 
         /// Where a column sits across its row as drawn, 0 = left edge, 1 = right edge.
         private double VisualFraction(int row, int column, int count)
