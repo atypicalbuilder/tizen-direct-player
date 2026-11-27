@@ -111,6 +111,13 @@ namespace Ru7100.Core.Ui
                     for (var i = 0; i < found.Count && i < 24; i++)
                         b.Append(i == browse.Index ? "> " : "  ").Append(found[i].Meta.Name).Append(browse.IsChecking(found[i].Meta.Id) ? " [checking]" : "").Append('\n');
                     break;
+                case SettingsViewModel settings:
+                    foreach (var row in settings.Rows)
+                    {
+                        var value = settings.Value(row);
+                        b.Append(settings.Focused == row ? "> " : "  ").Append(settings.Label(row)).Append(string.IsNullOrEmpty(value) ? "" : ": " + value).Append('\n');
+                    }
+                    break;
                 case SignInViewModel signIn:
                     b.Append("Open ").Append(signIn.Link ?? "…").Append(" and enter ").Append(signIn.Code ?? "…").Append('\n');
                     b.Append(string.Join(" ", signIn.Buttons.Select((x, i) => (i == signIn.ButtonIndex ? ">" : "") + "[" + x + "]"))).Append('\n');

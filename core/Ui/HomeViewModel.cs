@@ -1232,54 +1232,14 @@ namespace Ru7100.Core.Ui
             });
         }
 
-        /// Settings list: the rarely used destinations (Add-ons, account) and the switches. Choosing a switch flips it
-        /// and keeps the list open with the new value.
-        private void ShowSettings()
+        /// After signing out (Settings or the account dialog): the account's rows go, and Home reloads when it shows.
+        internal void ForgetAccountRows()
         {
-            var settings = Services.Player?.Settings;
-            var buttons = new List<DialogButton>();
-            if (Services.Addons != null)
-                buttons.Add(new DialogButton("Add-ons", () => Shell.Push(new AddonsViewModel())));
-            if (Services.Account != null)
-                buttons.Add(Services.Account.IsSignedIn
-                    ? new DialogButton("Stremio account", () => Open(new Tile { Action = TileAction.Account }))
-                    : new DialogButton("Sign in to Stremio", () => Shell.Push(new SignInViewModel())));
-            if (settings != null)
-            {
-                buttons.Add(new DialogButton("Reduced motion: " + (settings.ReducedMotion ? "On" : "Off"), () =>
-                {
-                    settings.SetReducedMotion(!settings.ReducedMotion);
-                    ShowSettings(2);
-                }));
-                buttons.Add(new DialogButton("Autoplay previews: " + (settings.AutoplayPreviews ? "On" : "Off"), () =>
-                {
-                    settings.SetAutoplayPreviews(!settings.AutoplayPreviews);
-                    ShowSettings(3);
-                }));
-                buttons.Add(new DialogButton("Preview sound: " + (settings.PreviewSound ? "On" : "Off"), () =>
-                {
-                    settings.SetPreviewSound(!settings.PreviewSound);
-                    ShowSettings(4);
-                }));
-                buttons.Add(new DialogButton("Launch sound: " + (settings.LaunchSound ? "On" : "Off"), () =>
-                {
-                    settings.SetLaunchSound(!settings.LaunchSound);
-                    ShowSettings(5);
-                }));
-            }
-            buttons.Add(new DialogButton("Done", null));
-            Shell.ShowDialog(new ConfirmDialog("Settings", "Previews are trailers that play on a title you rest on. Reduced motion turns off animations.", buttons.ToArray()) { Focus = Math.Min(settingsFocus, buttons.Count - 1) });
-            settingsFocus = 0;
-        }
-
-        private int settingsFocus;
-
-        /// Reopens the list on the switch that was just flipped (counted from the end, so missing rows don't shift it).
-        private void ShowSettings(int switchRow)
-        {
-            var leading = (Services.Addons != null ? 1 : 0) + (Services.Account != null ? 1 : 0);
-            settingsFocus = leading + switchRow - 2;
-            ShowSettings();
+            rows.Remove("continue");
+            rows.Remove("library");
+            rows.Remove("new");
+            if (Shell?.Current == this)
+                OnResumed();
         }
 
         private void Open(Tile tile)
@@ -1318,18 +1278,10 @@ namespace Ru7100.Core.Ui
                     }
                     break;
                 case TileAction.Motion:
-                    ShowSettings();
+                    Shell.Push(new SettingsViewModel());
                     break;
                 case TileAction.Account:
-                    Shell.ShowDialog(new ConfirmDialog("Stremio account", "Signed in. Library and progress sync with Stremio.",
-                        new DialogButton("Done", null),
-                        new DialogButton("Sign out", () => Run(token => Services.Account.SignOutAsync(token), () =>
-                        {
-                            rows.Remove("continue");
-                            rows.Remove("library");
-                            rows.Remove("new");
-                            OnResumed();
-                        }))));
+                    AccountDialog.Show(Shell, ForgetAccountRows);
                     break;
                 default:
                     OpenDetails(tile);

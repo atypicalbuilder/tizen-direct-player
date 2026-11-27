@@ -31,6 +31,7 @@ namespace Ru7100.Core.Ui
                 case TextEntryViewModel entry: TextEntry(frame, entry); break;
                 case QueueViewModel queue: Queue(frame, queue); break;
                 case BrowseViewModel browse: Browse(frame, browse); break;
+                case SettingsViewModel settings: Settings(frame, settings); break;
             }
             // The launch intro covers Home while it loads, then lands its logo on Home's menu (LaunchIntro).
             if (shell.Current is HomeViewModel launching && launching.Intro != null)

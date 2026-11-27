@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 
 namespace Ru7100.Core.Ui
 {
-    public enum ScreenKind { Home, Search, Details, SourcePicker, Player, SignIn, Addons, TextEntry, Queue, Browse }
+    public enum ScreenKind { Home, Search, Details, SourcePicker, Player, SignIn, Addons, TextEntry, Queue, Browse, Settings }
 
     /// Base of every screen view-model. Screens mutate state only on the UI thread (key handlers, Tick,
     /// and Load continuations, which come back through IUiDispatcher).
@@ -262,6 +262,26 @@ namespace Ru7100.Core.Ui
                 screen.Close();
                 MarkChanged();
             }
+        }
+
+        /// Rebuilds the stack after a UI language change: `root` at the bottom, every running player kept as it is (its
+        /// session goes on; it is not pushed again), then `top`. Other screens are closed, so nothing keeps text in the
+        /// old language.
+        public void Rebuild(Screen root, Screen top)
+        {
+            Dialog = null;
+            Toast = null;
+            var players = stack.OfType<PlayerViewModel>().ToList();
+            for (var i = stack.Count - 1; i >= 0; i--)
+                if (!(stack[i] is PlayerViewModel))
+                    stack[i].Close();
+            stack.Clear();
+            Push(root);
+            foreach (var player in players)
+                stack.Add(player);
+            if (top != null)
+                Push(top);
+            MarkChanged();
         }
 
         public void Replace(Screen screen)

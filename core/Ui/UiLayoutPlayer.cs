@@ -478,7 +478,7 @@ namespace Ru7100.Core.Ui
 
         /// Sheet row: label left, value right. Focus is the soft light fill with a bold label; with `stepper` the
         /// focused value sits between two quiet chevrons (Left/Right change it).
-        private static void SettingRow(UiFrame f, string key, int x, int y, int w, int h, string label, string value, bool focused, bool stepper = false)
+        private static void SettingRow(UiFrame f, string key, int x, int y, int w, int h, string label, string value, bool focused, bool stepper = false, string valueColor = null)
         {
             f.Box(key + ":bg", x, y, w, h, focused ? UiTheme.FocusRow : "#FFFFFF00").R(UiTheme.RadiusRow).MoveMs = 150;
             var labelW = Math.Min(w - 240, UiScale.TextW(label, UiScale.Prose) + 8);   // the label never cuts; the value takes the rest
@@ -490,7 +490,7 @@ namespace Ru7100.Core.Ui
             var right = x + w - SheetPad - (arrows ? chevron + 10 : 0);
             var valueX = x + SheetPad + labelW + 16 + (arrows ? chevron + 10 : 0);
             var valueW = Math.Min(right - valueX, UiScale.TextW(value, UiScale.Meta) + 8);
-            LineIn(f, key + ":value", right - valueW, y, h, valueW, value, UiScale.Meta, focused ? UiTheme.Text : UiTheme.TextDim, align: UiAlign.End);
+            LineIn(f, key + ":value", right - valueW, y, h, valueW, value, UiScale.Meta, valueColor ?? (focused ? UiTheme.Text : UiTheme.TextDim), align: UiAlign.End);
             if (!arrows)
                 return;
             f.GlyphIn(key + ":less", UiGlyphs.Left, right - valueW - 10 - chevron, y, chevron, h, chevron, "#FFFFFF99");

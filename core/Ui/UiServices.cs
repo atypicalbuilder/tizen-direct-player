@@ -318,6 +318,14 @@ namespace Ru7100.Core.Ui
         /// Start-up trace (the TV's "+N ms" log): the launch intro reports when it starts, hands off and finishes.
         public Action<string> LaunchTrace { get; set; }
 
+        /// The platform's system locale tag ("fr-FR"), set by the host at start-up (null where it has none). Until the
+        /// viewer picks a UI language in Settings, the UI follows it when a language pack matches, else English.
+        public string SystemLocale
+        {
+            get => UiLanguages.SystemLocale;
+            set => UiLanguages.SystemLocale = value;
+        }
+
         public ICatalog Catalog { get; set; }
         public ILibrary Library { get; set; }
         public IAddonRegistry Addons { get; set; }

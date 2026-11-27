@@ -90,6 +90,9 @@ namespace Ru7100.Core.Ui
         public const string AutoplayPreviewsKey = "ui-autoplay-previews";
         public const string PreviewSoundKey = "ui-preview-sound";
         public const string LaunchSoundKey = "ui-launch-sound";
+        public const string UiLanguageKey = "ui-language";
+        public const string AudioLanguageKey = "ui-audio-language";
+        public const string SubtitleLanguageKey = "ui-subtitle-language";
 
         private readonly IKeyValueStore store;
         private readonly object gate = new object();
@@ -145,6 +148,33 @@ namespace Ru7100.Core.Ui
             Changed?.Invoke(this, EventArgs.Empty);
         }
 
+        /// The UI language the viewer chose in Settings (a pack code), or null when never chosen (the system locale
+        /// decides, see UiLanguages.SystemLocale).
+        public string UiLanguage { get; private set; }
+
+        public void SetUiLanguage(string code)
+        {
+            UiLanguage = code;
+            Persist(UiLanguageKey, code ?? "");
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// Preferred audio language for titles that are not anime (Playback.Languages.Audio), saved when set.
+        public void SetAudioLanguage(string code)
+        {
+            Languages.Audio = Languages.Normalize(code);
+            Persist(AudioLanguageKey, Languages.Audio);
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// Preferred subtitle language (Playback.Languages.Subtitles), saved when set.
+        public void SetSubtitleLanguage(string code)
+        {
+            Languages.Subtitles = Languages.Normalize(code);
+            Persist(SubtitleLanguageKey, Languages.Subtitles);
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
         public static TrackPreference DefaultFor(bool isAnime) => isAnime
             ? new TrackPreference { AudioLanguage = Languages.AnimeAudio, SubtitleLanguage = Languages.AnimeSubtitles }
             : new TrackPreference { AudioLanguage = Languages.Normalize(Languages.Audio), SubtitleLanguage = Languages.Normalize(Languages.Subtitles) };
@@ -160,12 +190,29 @@ namespace Ru7100.Core.Ui
             var autoplayRead = store.ReadAsync(AutoplayPreviewsKey, token);
             var soundRead = store.ReadAsync(PreviewSoundKey, token);
             var launchRead = store.ReadAsync(LaunchSoundKey, token);
+            var uiLanguageRead = store.ReadAsync(UiLanguageKey, token);
+            var audioLanguageRead = store.ReadAsync(AudioLanguageKey, token);
+            var subtitleLanguageRead = store.ReadAsync(SubtitleLanguageKey, token);
+            UiLanguages.EnsureLoaded();   // parse the language packs here, off the UI thread
             var styleJson = await styleRead.ConfigureAwait(false);
             var tracksJson = await tracksRead.ConfigureAwait(false);
             ReducedMotion = await motionRead.ConfigureAwait(false) == "true";
             AutoplayPreviews = await autoplayRead.ConfigureAwait(false) != "false";
             PreviewSound = await soundRead.ConfigureAwait(false) != "false";
             LaunchSound = await launchRead.ConfigureAwait(false) != "false";
+            // Languages the viewer never set keep the build's defaults (Playback.Languages, the system locale).
+            var audioLanguage = await audioLanguageRead.ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(audioLanguage))
+                Languages.Audio = audioLanguage;
+            var subtitleLanguage = await subtitleLanguageRead.ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(subtitleLanguage))
+                Languages.Subtitles = subtitleLanguage;
+            var uiLanguage = await uiLanguageRead.ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(uiLanguage))
+            {
+                UiLanguage = uiLanguage;
+                UiLanguages.ApplySaved(uiLanguage);
+            }
             lock (gate)
             {
                 try
