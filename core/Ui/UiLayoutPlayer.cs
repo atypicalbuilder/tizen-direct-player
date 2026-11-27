@@ -545,7 +545,8 @@ namespace Ru7100.Core.Ui
             }
             UiDirection.Rigid(f, transportStart, "transport");
             UiDirection.TextDir(f, transportStart, UiTextDir.Ltr);
-            f.DeclareMirrorGroup("transport", M, right - M);
+            if (Tr.Rtl)
+                f.DeclareMirrorGroup("transport", M, right - M);
         }
 
         private const int SubtitleWidth = 1280;   // about 42 characters at the default size: no head-turn reading
