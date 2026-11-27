@@ -82,6 +82,7 @@ namespace Ru7100.Droid.App
         private static AndroidTrailerPlayer trailers;
         private static bool backgrounded;
         private static bool stopped;
+        private static bool paused;   // between onPause and onResume of the current Activity
         private static bool trimmed;
         private static LoopRunnable trimTask;
 
@@ -350,6 +351,7 @@ namespace Ru7100.Droid.App
             try
             {
                 trailers = new AndroidTrailerPlayer(owner, dispatcher, () => player.IsBusy, player.ReleaseIfIdle, line => Trace(line));
+                trailers.Suspended = paused;   // the services can finish while the Activity is already paused
             }
             catch (Exception error)
             {
@@ -500,16 +502,21 @@ namespace Ru7100.Droid.App
 
         /// Activity.OnPause. Also fires for a transient overlay that leaves the video visible (Assistant, a system
         /// panel), so playback is left alone here (Media3's audio focus covers a speaking Assistant); the session pauses
-        /// on onStop, when the window is really hidden, as the TV's OnPause does. Only the trailer goes now.
+        /// on onStop, when the window is really hidden, as the TV's OnPause does. Only the trailer goes now, and none
+        /// may start until onResume: the UI host keeps ticking, so a card or billboard dwell can still ask for one.
         public static void OnBackground(MainActivity owner)
         {
-            if (app == null || owner != activity) return;
-            try { trailers?.Hide(); } catch (Exception) { }   // no trailer sound behind a panel or the launcher
+            if (owner != activity) return;
+            paused = true;
+            try { if (trailers != null) trailers.Suspended = true; } catch (Exception) { }   // hides the current preview
         }
 
-        /// Activity.OnResume: nothing to do; the session reconciles on onStart.
+        /// Activity.OnResume: previews may start again (the session reconciles on onStart).
         public static void OnForeground(MainActivity owner)
         {
+            if (owner != activity) return;
+            paused = false;
+            try { if (trailers != null) trailers.Suspended = false; } catch (Exception) { }
         }
 
         /// Activity.OnStop: no longer visible. Like the TV's OnPause: hide the trailer, pause and save the session, so

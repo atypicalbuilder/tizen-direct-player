@@ -63,6 +63,7 @@ namespace Ru7100.Droid.Ui
         private double volume, volumeFrom, volumeTo, volumeMs = 1;
         private bool soundRunning;
         private bool disposed;
+        private bool suspended;
 
         // Diagnostics (written on the main thread).
         private string videoId;
@@ -98,6 +99,23 @@ namespace Ru7100.Droid.Ui
         /// Trailer frames are on screen.
         public bool ShowingVideo { get; private set; }
 
+        /// The Activity is paused (a panel over the app, Home, another app): nothing may start or keep playing. Setting
+        /// it hides the current preview; while it is set, Show, a resolve finishing late and a first frame all stop
+        /// there. Android keeps the UI host ticking after onPause (a Tizen app is suspended instead), so a card or
+        /// billboard dwell that ends meanwhile would otherwise start a preview behind the panel.
+        public bool Suspended
+        {
+            get => suspended;
+            set
+            {
+                if (suspended == value)
+                    return;
+                suspended = value;
+                if (value && !disposed)
+                    Hide();
+            }
+        }
+
         /// The stage that shows the video (AndroidUiHost attaches it).
         internal void AttachStage(MotionStage target)
         {
@@ -118,6 +136,12 @@ namespace Ru7100.Droid.Ui
             if (disposed)
                 return;
             Stop(null);   // a preview still fading out goes at once
+            if (suspended)
+            {
+                videoId = youTubeId;
+                state = "suspended: app paused";
+                return;
+            }
             var gen = generation;
             shows++;
             videoId = youTubeId;
@@ -189,7 +213,7 @@ namespace Ru7100.Droid.Ui
 
         private void StartDirect(int gen, ImdbTrailer trailer)
         {
-            if (gen != generation || disposed)
+            if (gen != generation || disposed || suspended)
                 return;
             direct = trailer;
             resolveMs = clock.ElapsedMilliseconds;
@@ -241,6 +265,11 @@ namespace Ru7100.Droid.Ui
         {
             if (gen != generation || player == null || ShowingVideo)
                 return;
+            if (suspended)
+            {
+                Stop("app paused");
+                return;
+            }
             firstFrameMs = clock.ElapsedMilliseconds;
             ShowingVideo = true;
             if (frame != null)
