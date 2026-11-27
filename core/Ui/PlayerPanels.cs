@@ -106,7 +106,7 @@ namespace Ru7100.Core.Ui
                 var original = tracks.FirstOrDefault(t => (t.Label ?? "").IndexOf("original", StringComparison.OrdinalIgnoreCase) >= 0) ?? tracks.FirstOrDefault();
                 return tracks.OrderBy(t => t == original ? 0 : 1).Select(t => new TrackChoice
                 {
-                    Label = UiFormat.TrackLabel(t) + (t == original ? " [Original]" : ""),
+                    Label = t == original ? Tr.F("player.tracks.original", "{0} [Original]", UiFormat.TrackLabel(t)) : UiFormat.TrackLabel(t),
                     Selected = t.Index == s.SelectedAudio,
                     AudioIndex = t.Index,
                     Language = t.Language
@@ -124,7 +124,7 @@ namespace Ru7100.Core.Ui
                 var list = new List<TrackChoice>
                 {
                     new TrackChoice { Label = SettingsLabel(s.SubtitleOffsetMs), IsSettings = true },
-                    new TrackChoice { Label = "Off", IsOff = true, Selected = s.SelectedSubtitleId == null, Divider = true }
+                    new TrackChoice { Label = Tr.T("subtitles.off", "Off"), IsOff = true, Selected = s.SelectedSubtitleId == null, Divider = true }
                 };
                 var top = s.Subtitles.Where(o => preferred.Contains(PlayerSettings.Normalize(o.Language)))
                     .OrderBy(o => preferred.IndexOf(PlayerSettings.Normalize(o.Language))).ThenBy(o => o.External ? 1 : 0).ToList();
@@ -144,11 +144,19 @@ namespace Ru7100.Core.Ui
 
         /// Names the timing first (the setting viewers look for) and shows the current offset when there is one.
         public static string SettingsLabel(int offsetMs) =>
-            offsetMs == 0 ? "Timing, size & style  ›" : "Timing " + TimingLabel(offsetMs).Substring("Subtitles ".Length) + "  ›";
+            offsetMs == 0 ? Tr.T("player.tracks.settings", "Timing, size & style  ›") : Tr.F("player.tracks.timing", "Timing {0}  ›", TimingShort(offsetMs));
+
+        /// "Spanish · Forced (add-on)": the language in the UI language, then what the option's own label adds (labels
+        /// come from the engine in English and may start with the English language name).
+        private static string SubtitleChoiceLabel(SubtitleOption o)
+        {
+            var label = UiFormat.SubtitleName(o);
+            return o.External ? Tr.F("player.tracks.addon", "{0} (add-on)", label) : label;
+        }
 
         private static TrackChoice Choice(SubtitleOption o, PlayerSnapshot s) => new TrackChoice
         {
-            Label = UiFormat.LanguageName(o.Language) + (string.IsNullOrEmpty(o.Label) || o.Label == UiFormat.LanguageName(o.Language) ? "" : " · " + o.Label) + (o.External ? " (add-on)" : ""),
+            Label = SubtitleChoiceLabel(o),
             Selected = o.Id == s.SelectedSubtitleId,
             SubtitleId = o.Id,
             Language = o.Language
@@ -273,7 +281,7 @@ namespace Ru7100.Core.Ui
                     }
                     if (!UiFormat.IsReleased(video, Services.Clock.UtcNow))
                     {
-                        Shell.ShowToast(UiFormat.EpisodeColon(video) + " is not out yet");
+                        Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video)));
                         break;
                     }
                     var request = new PlayRequest { Meta = CurrentMeta, Video = video, Mode = Snapshot.Binge ? PlaybackMode.Binge : PlaybackMode.Single };

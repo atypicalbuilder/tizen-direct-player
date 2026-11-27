@@ -39,10 +39,10 @@ namespace Ru7100.Core.Ui
         private readonly Dictionary<string, MetaExtras> extras = new Dictionary<string, MetaExtras>();
         private readonly HashSet<string> extrasRequested = new HashSet<string>();
 
-        public SearchViewModel() => Keyboard = new OnScreenKeyboard(false, "Search");
+        public SearchViewModel() => Keyboard = new OnScreenKeyboard(false, Tr.T("search.submit", "Search"));
 
         public override ScreenKind Kind => ScreenKind.Search;
-        public override string Title => "Search";
+        public override string Title => Tr.T("search.title", "Search");
         public OnScreenKeyboard Keyboard { get; }
         public SearchFocus Focus { get; private set; }
         public int ResultIndex { get; private set; }
@@ -73,19 +73,18 @@ namespace Ru7100.Core.Ui
                 if (Items.Count == 0)
                     return chips;
                 var type = Items[0].Meta.Type;
-                var typeLabel = type == MediaType.Movie ? "Movies" : "Series";
                 var genres = Items.Take(ExtrasPrefetch).Select(i => ExtrasFor(i.Meta.Id)).Where(e => e != null)
                     .SelectMany(e => e.Genres).GroupBy(g => g).OrderByDescending(g => g.Count()).Select(g => g.Key)
                     .Where(g => Array.IndexOf(BrowseViewModel.Options[BrowseFilter.Genre], g) > 0).Take(2);
                 foreach (var g in genres)
-                    chips.Add(SearchChip.Collection(g + " " + typeLabel.ToLowerInvariant(), type, BrowseFilter.Genre, g));
-                chips.Add(SearchChip.Collection("With " + BrowseViewModel.SubtitleOption, type, BrowseFilter.Watchable, BrowseViewModel.SubtitleOption));
-                chips.Add(SearchChip.Collection("In 4K", type, BrowseFilter.Quality, "4K"));
+                    chips.Add(SearchChip.Collection(type == MediaType.Movie ? Tr.F("search.chip.genre-movies", "{0} movies", BrowseViewModel.GenreLabel(g)) : Tr.F("search.chip.genre-series", "{0} series", BrowseViewModel.GenreLabel(g)), type, BrowseFilter.Genre, g));
+                chips.Add(SearchChip.Collection(Tr.F("search.chip.with", "With {0}", BrowseViewModel.SubtitleOption), type, BrowseFilter.Watchable, BrowseViewModel.SubtitleOptionId));
+                chips.Add(SearchChip.Collection(Tr.T("search.chip.4k", "In 4K"), type, BrowseFilter.Quality, "4K"));
                 var year = Items[0].Meta.ReleaseInfo;
                 if (!string.IsNullOrEmpty(year) && year.Length >= 4 && int.TryParse(year.Substring(0, 4), out var y) && y >= 2000)
                 {
                     var decade = (y / 10 * 10) + "s";
-                    chips.Add(SearchChip.Collection(typeLabel + " from the " + decade, type, BrowseFilter.Year, decade));
+                    chips.Add(SearchChip.Collection(type == MediaType.Movie ? Tr.F("search.chip.decade-movies", "Movies from the {0}", decade) : Tr.F("search.chip.decade-series", "Series from the {0}", decade), type, BrowseFilter.Year, decade));
                 }
                 return chips;
             }

@@ -55,30 +55,42 @@ namespace Ru7100.Core.Ui
             {
                 switch (tier)
                 {
-                    case 5: return "JP audio · EN subs";
-                    case 4: return "JP/multi · EN subs";
-                    case 3: return "Multi audio · multi subs";
-                    case 2: return "JP audio or EN subs";
-                    case 1: return "Multi";
-                    case -1: return "English dub";
+                    case 5: return Tr.T("tier.anime.5", "JP audio · EN subs");
+                    case 4: return Tr.T("tier.anime.4", "JP/multi · EN subs");
+                    case 3: return Tr.T("tier.anime.3", "Multi audio · multi subs");
+                    case 2: return Tr.T("tier.anime.2", "JP audio or EN subs");
+                    case 1: return Tr.T("tier.anime.1", "Multi");
+                    case -1: return Tr.T("tier.anime.dub", "English dub");
                     default: return null;
                 }
             }
             switch (tier)
             {
-                case 7: return "EN audio · " + Languages.Short(Languages.Subtitles) + " subs";
-                case 6: return "EN audio · EN subs";
-                case 5: return "EN audio · multi subs";
-                case 4: return "EN audio";
-                case 3: return "Multi audio · " + Languages.Short(Languages.Subtitles) + " subs";
-                case 2: return "Multi audio · EN subs";
-                case 1: return "Multi audio";
-                case -1: return "Foreign audio";
+                case 7: return Tr.F("tier.7", "EN audio · {0} subs", Languages.Short(Languages.Subtitles));
+                case 6: return Tr.T("tier.6", "EN audio · EN subs");
+                case 5: return Tr.T("tier.5", "EN audio · multi subs");
+                case 4: return Tr.T("tier.4", "EN audio");
+                case 3: return Tr.F("tier.3", "Multi audio · {0} subs", Languages.Short(Languages.Subtitles));
+                case 2: return Tr.T("tier.2", "Multi audio · EN subs");
+                case 1: return Tr.T("tier.1", "Multi audio");
+                case -1: return Tr.T("tier.foreign", "Foreign audio");
                 default: return null;
             }
         }
 
+        /// The language's name in the UI language ("Spanish"): a pack may name it ("language.spa"), else the English
+        /// name, else the code as given.
         public static string LanguageName(string code)
+        {
+            var normalized = PlayerSettings.Normalize(code);
+            if (normalized.Length == 0)
+                return Tr.T("language.unknown", "Unknown");
+            var english = Languages.Name(normalized);
+            return english == normalized ? code : Tr.Keyed("language." + normalized, english);
+        }
+
+        /// English names of languages (logs, the agent API, persisted data): never translated.
+        public static string LanguageNameEnglish(string code)
         {
             var normalized = PlayerSettings.Normalize(code);
             return normalized.Length == 0 ? "Unknown" : Languages.Name(normalized) == normalized ? code : Languages.Name(normalized);
@@ -87,7 +99,7 @@ namespace Ru7100.Core.Ui
         public static string TrackLabel(TrackInfo track)
         {
             if (track == null)
-                return "Unavailable";
+                return Tr.T("track.unavailable", "Unavailable");
             var name = LanguageName(track.Language);
             return string.IsNullOrEmpty(track.Label) || track.Label == track.Language ? name : name + " · " + track.Label;
         }
@@ -95,9 +107,29 @@ namespace Ru7100.Core.Ui
         public static string SubtitleLabel(SubtitleOption option)
         {
             if (option == null)
-                return "Off";
-            var name = string.IsNullOrEmpty(option.Label) ? LanguageName(option.Language) : option.Label;
-            return name + (option.External ? " (external)" : "");
+                return Tr.T("subtitles.off", "Off");
+            var name = Tr.Current == null
+                ? string.IsNullOrEmpty(option.Label) ? LanguageName(option.Language) : option.Label
+                : SubtitleName(option);
+            return option.External ? Tr.F("subtitles.external", "{0} (external)", name) : name;
+        }
+
+        /// A subtitle option named in the UI language: "Spanish · Forced", the language's name, then what the option's
+        /// own label adds. Labels come from the engine in English and may start with the English language name, which
+        /// is dropped. In English the label is shown as the engine wrote it (callers keep that path).
+        public static string SubtitleName(SubtitleOption option)
+        {
+            var name = LanguageName(option.Language);
+            var extra = option.Label;
+            if (!string.IsNullOrEmpty(extra) && Tr.Current != null)
+            {
+                var english = LanguageNameEnglish(option.Language);
+                if (extra == english)
+                    extra = null;
+                else if (extra.StartsWith(english + " · ", StringComparison.Ordinal))
+                    extra = extra.Substring(english.Length + 3);
+            }
+            return string.IsNullOrEmpty(extra) || extra == name ? name : name + " · " + extra;
         }
 
         /// Cinemeta-style background art for an IMDb id (Tile/MetaSummary carry no background field).
@@ -185,7 +217,9 @@ namespace Ru7100.Core.Ui
         {
             if (ms <= 0) return null;
             var minutes = (int)Math.Ceiling(ms / 60000.0);
-            return (minutes >= 60 ? minutes / 60 + "h " + minutes % 60 + "m" : minutes + "m") + " left";
+            return minutes >= 60
+                ? Tr.F("time.left-hours", "{0}h {1}m left", minutes / 60, minutes % 60)
+                : Tr.F("time.left-minutes", "{0}m left", minutes);
         }
 
         /// "49 min" -> 49; "1h 30min" -> 90; null when unknown.
@@ -201,11 +235,11 @@ namespace Ru7100.Core.Ui
         /// "Show.Name.S01E01.1080p…GRP.mkv" → "Show.Name.S01E…GRP.mkv" when longer than max.
         public static string MiddleEllipsis(string text, int max)
         {
-            if (string.IsNullOrEmpty(text) || text.Length <= max || max < 8)
+            if (string.IsNullOrEmpty(text) || UiBidi.VisibleLength(text) <= max || max < 8)
                 return text;
             var head = (max - 1) * 3 / 5;
             var tail = max - 1 - head;
-            return text.Substring(0, head) + "…" + text.Substring(text.Length - tail);
+            return UiBidi.CutVisible(text, head) + "…" + UiBidi.TailVisible(text, tail);
         }
 
         /// Line height of wrapped text as a multiple of the font size. One constant for the layout, the browser
@@ -228,16 +262,20 @@ namespace Ru7100.Core.Ui
             text = text ?? "";
             var perLine = Math.Max(8, (int)(width / (fontSize * GlyphWidth)));
             var budget = Math.Max(1, maxLines) * perLine;
-            if (text.Length <= budget)
+            if (UiBidi.VisibleLength(text) <= budget)
                 return text;
-            var cut = text.Substring(0, Math.Max(0, budget - 1));
+            var cut = UiBidi.CutVisible(text, Math.Max(0, budget - 1));
             var space = cut.LastIndexOf(' ');
             if (space > budget / 2)
                 cut = cut.Substring(0, space);
-            return cut.TrimEnd(' ', ',', '.', ';', ':', '-', '–') + "…";
+            // Closing controls the cut left at the end are trimmed with the punctuation, then whatever is still open is
+            // closed again (the word-boundary cut may have dropped CutVisible's PDFs). Text without controls: as before.
+            return UiBidi.CloseOpen(cut.TrimEnd(' ', ',', '.', ';', ':', '-', '–', UiBidi.Pdf, UiBidi.Pdi)) + "…";
         }
 
-        public static string Facts(params string[] parts) => string.Join("  ·  ", parts.Where(p => !string.IsNullOrEmpty(p)));
+        /// Parts joined by a dot. In a right-to-left UI each part is bidi-wrapped, so "2008–2013" or "1h 5m" keep their order.
+        public static string Facts(params string[] parts) =>
+            string.Join("  ·  ", parts.Where(p => !string.IsNullOrEmpty(p)).Select(p => Tr.Rtl ? UiBidi.Wrap(p, true) : p));
 
         public static IEnumerable<string> Lines(string text) =>
             (text ?? "").Replace("\r\n", "\n").Split('\n').Where(l => l.Length > 0);

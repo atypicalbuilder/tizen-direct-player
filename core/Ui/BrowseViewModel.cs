@@ -137,21 +137,121 @@ namespace Ru7100.Core.Ui
         private long queryDueMs = -1;
         public const int SignatureChecks = 12;
 
-        /// The Watchable filter's subtitle option, in the viewer's preferred subtitle language ("Spanish subtitles").
-        public static string SubtitleOption => Languages.Name(Languages.Subtitles) + " subtitles";
+        /// The Watchable filter's subtitle option as the viewer reads it ("Spanish subtitles", in the UI language).
+        public static string SubtitleOption => Tr.F("browse.watchable.subtitles", "{0} subtitles", UiFormat.LanguageName(Languages.Subtitles));
 
-        public static readonly IReadOnlyDictionary<BrowseFilter, string[]> Options = new Dictionary<BrowseFilter, string[]>
+        /// The same option's id (English, follows the preferred subtitle language): what Value returns and presets pass.
+        public static string SubtitleOptionId
         {
-            [BrowseFilter.Service] = new[] { "Any service" }.Concat(Ru7100.Core.Addons.StreamingServices.All.Select(s => s.Name)).ToArray(),
-            [BrowseFilter.Type] = new[] { "Series", "Movies" },
-            [BrowseFilter.Genre] = new[] { "Any genre", "Action", "Adventure", "Animation", "Comedy", "Crime", "Documentary", "Drama", "Family", "Fantasy", "Horror", "Mystery", "Romance", "Sci-Fi", "Thriller" },
-            [BrowseFilter.Year] = new[] { "Any year", "2020s", "2010s", "2000s", "Before 2000" },
-            [BrowseFilter.Rating] = new[] { "Any rating", "7+", "8+" },
-            [BrowseFilter.Runtime] = new[] { "Any length", "Short (< 30 min)", "Under 2 h" },
-            [BrowseFilter.Watchable] = new[] { "Any language", SubtitleOption, "English audio" },
-            [BrowseFilter.Quality] = new[] { "Any quality", "4K", "HDR" },
-            [BrowseFilter.Status] = new[] { "Any status", "New", "Not started", "In progress", "Finished" }
+            get
+            {
+                var language = Languages.Subtitles;
+                var cached = subtitleOptionId;
+                if (cached == null || !string.Equals(cached.Item1, language, StringComparison.Ordinal))
+                    subtitleOptionId = cached = Tuple.Create(language, Languages.Name(language) + " subtitles");
+                return cached.Item2;
+            }
+        }
+        private static Tuple<string, string> subtitleOptionId;
+
+        /// Each filter's options as ids: English values (genres also go to the catalog as `genre=`), never shown as
+        /// they are. OptionLabel gives the text in the UI language.
+        public static IReadOnlyDictionary<BrowseFilter, string[]> Options
+        {
+            get
+            {
+                var cached = options;
+                var subtitles = SubtitleOptionId;
+                if (cached != null && cached.Subtitles == subtitles)
+                    return cached.Table;
+                var table = new Dictionary<BrowseFilter, string[]>
+                {
+                    [BrowseFilter.Service] = new[] { "Any service" }.Concat(Ru7100.Core.Addons.StreamingServices.All.Select(s => s.Name)).ToArray(),
+                    [BrowseFilter.Type] = new[] { "Series", "Movies" },
+                    [BrowseFilter.Genre] = new[] { "Any genre" }.Concat(Genres.Select(g => g.Id)).ToArray(),
+                    [BrowseFilter.Year] = new[] { "Any year", "2020s", "2010s", "2000s", "Before 2000" },
+                    [BrowseFilter.Rating] = new[] { "Any rating", "7+", "8+" },
+                    [BrowseFilter.Runtime] = new[] { "Any length", "Short (< 30 min)", "Under 2 h" },
+                    [BrowseFilter.Watchable] = new[] { "Any language", subtitles, "English audio" },
+                    [BrowseFilter.Quality] = new[] { "Any quality", "4K", "HDR" },
+                    [BrowseFilter.Status] = new[] { "Any status", "New", "Not started", "In progress", "Finished" }
+                };
+                options = new OptionTable { Subtitles = subtitles, Table = table };
+                return table;
+            }
+        }
+
+        private sealed class OptionTable
+        {
+            public string Subtitles;
+            public IReadOnlyDictionary<BrowseFilter, string[]> Table;
+        }
+
+        private static OptionTable options;
+
+        /// Browse's genre list: Cinemeta genre ids and their names in the UI language.
+        private static readonly (string Id, TrRef Label)[] Genres =
+        {
+            ("Action", Tr.Ref("genre.action", "Action")), ("Adventure", Tr.Ref("genre.adventure", "Adventure")),
+            ("Animation", Tr.Ref("genre.animation", "Animation")), ("Comedy", Tr.Ref("genre.comedy", "Comedy")),
+            ("Crime", Tr.Ref("genre.crime", "Crime")), ("Documentary", Tr.Ref("genre.documentary", "Documentary")),
+            ("Drama", Tr.Ref("genre.drama", "Drama")), ("Family", Tr.Ref("genre.family", "Family")),
+            ("Fantasy", Tr.Ref("genre.fantasy", "Fantasy")), ("Horror", Tr.Ref("genre.horror", "Horror")),
+            ("Mystery", Tr.Ref("genre.mystery", "Mystery")), ("Romance", Tr.Ref("genre.romance", "Romance")),
+            ("Sci-Fi", Tr.Ref("genre.sci-fi", "Sci-Fi")), ("Thriller", Tr.Ref("genre.thriller", "Thriller")),
         };
+
+        /// A catalog genre ("Sci-Fi", "Reality-TV") in the UI language; packs may name genres beyond Browse's list as
+        /// "genre.<lowercase id with dashes>". Unknown genres come back as given.
+        public static string GenreLabel(string genre)
+        {
+            if (string.IsNullOrEmpty(genre) || Tr.Current == null)
+                return genre;
+            foreach (var g in Genres)
+                if (string.Equals(g.Id, genre, StringComparison.OrdinalIgnoreCase))
+                    return g.Label.Text;
+            return Tr.Keyed("genre." + genre.Trim().ToLowerInvariant().Replace(' ', '-').Replace('&', '-'), genre);
+        }
+
+        private static readonly Dictionary<string, TrRef> OptionLabels = new Dictionary<string, TrRef>
+        {
+            ["Service:Any service"] = Tr.Ref("browse.service.any", "Any service"),
+            ["Type:Series"] = Tr.Ref("browse.type.series", "Series"),
+            ["Type:Movies"] = Tr.Ref("browse.type.movies", "Movies"),
+            ["Genre:Any genre"] = Tr.Ref("browse.genre.any", "Any genre"),
+            ["Year:Any year"] = Tr.Ref("browse.year.any", "Any year"),
+            ["Year:2020s"] = Tr.Ref("browse.year.2020s", "2020s"),
+            ["Year:2010s"] = Tr.Ref("browse.year.2010s", "2010s"),
+            ["Year:2000s"] = Tr.Ref("browse.year.2000s", "2000s"),
+            ["Year:Before 2000"] = Tr.Ref("browse.year.before-2000", "Before 2000"),
+            ["Rating:Any rating"] = Tr.Ref("browse.rating.any", "Any rating"),
+            ["Runtime:Any length"] = Tr.Ref("browse.runtime.any", "Any length"),
+            ["Runtime:Short (< 30 min)"] = Tr.Ref("browse.runtime.short", "Short (< 30 min)"),
+            ["Runtime:Under 2 h"] = Tr.Ref("browse.runtime.under-2h", "Under 2 h"),
+            ["Watchable:Any language"] = Tr.Ref("browse.watchable.any", "Any language"),
+            ["Watchable:English audio"] = Tr.Ref("browse.watchable.english-audio", "English audio"),
+            ["Quality:Any quality"] = Tr.Ref("browse.quality.any", "Any quality"),
+            ["Status:Any status"] = Tr.Ref("browse.status.any", "Any status"),
+            ["Status:New"] = Tr.Ref("browse.status.new", "New"),
+            ["Status:Not started"] = Tr.Ref("browse.status.not-started", "Not started"),
+            ["Status:In progress"] = Tr.Ref("browse.status.in-progress", "In progress"),
+            ["Status:Finished"] = Tr.Ref("browse.status.finished", "Finished"),
+        };
+
+        /// An option id as the viewer reads it.
+        public static string OptionLabel(BrowseFilter filter, string id)
+        {
+            if (Tr.Current == null || id == null)
+                return id;
+            if (filter == BrowseFilter.Watchable && id == SubtitleOptionId)
+                return SubtitleOption;
+            if (filter == BrowseFilter.Genre && id != "Any genre")
+                return GenreLabel(id);
+            return OptionLabels.TryGetValue(filter + ":" + id, out var label) ? label.Text : id;
+        }
+
+        /// The current option of a filter as the viewer reads it.
+        public string Label(BrowseFilter filter) => OptionLabel(filter, Value(filter));
 
         private readonly Dictionary<BrowseFilter, int> selected = Enum.GetValues(typeof(BrowseFilter)).Cast<BrowseFilter>().ToDictionary(f => f, f => 0);
         private IReadOnlyList<BrowseItem> pool = Array.Empty<BrowseItem>();
@@ -201,7 +301,7 @@ namespace Ru7100.Core.Ui
         }
 
         public override ScreenKind Kind => ScreenKind.Browse;
-        public override string Title => "Browse";
+        public override string Title => Tr.T("browse.title", "Browse");
         /// The chosen streaming service (Service filter), or null for every catalogue.
         public Ru7100.Core.Addons.StreamingService Service => selected[BrowseFilter.Service] == 0 ? null : Ru7100.Core.Addons.StreamingServices.Find(Value(BrowseFilter.Service));
         /// Screen heading: the service's name inside a service, otherwise "Browse".
@@ -301,7 +401,7 @@ namespace Ru7100.Core.Ui
             {
                 if (loadedKey != key) return;
                 Loading = false;
-                Error = "Could not load the catalog: " + error.Message;
+                Error = Tr.F("browse.error", "Could not load the catalog: {0}", error.Message);
             }, queryCancel.Token);
         }
 
@@ -394,7 +494,7 @@ namespace Ru7100.Core.Ui
                 return false;
             var facts = entry.Facts ?? SourceFacts.Parse(entry.Candidate, false);
             var watchable = Value(BrowseFilter.Watchable);
-            if (watchable == SubtitleOption && !facts.SubtitleLanguages.Contains(Languages.Short(Languages.Subtitles))) return false;
+            if (watchable == SubtitleOptionId && !facts.SubtitleLanguages.Contains(Languages.Short(Languages.Subtitles))) return false;
             if (watchable == "English audio" && !facts.AudioLanguages.Contains("EN")) return false;
             switch (Value(BrowseFilter.Quality))
             {

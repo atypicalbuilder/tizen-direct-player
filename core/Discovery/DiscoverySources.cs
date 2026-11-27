@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using Ru7100.Core.Addons;
 using Ru7100.Core.Api;
+using Tr = Ru7100.Core.Ui.Tr;
 
 namespace Ru7100.Core.Discovery
 {
@@ -230,7 +231,7 @@ namespace Ru7100.Core.Discovery
                 // "Season N is out" only when we know which season the viewer reached.
                 if (seen != null && prev?.Airdate != null && prev.Season > seen && (today - prev.Airdate.Value.Date).TotalDays <= OutDays)
                 {
-                    outNow.Add((prev.Airdate.Value, Item(facts, "New Season", show.Id + ":" + prev.Season + ":1")));
+                    outNow.Add((prev.Airdate.Value, Item(facts, Phrase.Of(Tr.Ref("home.badge.new-season", "New Season")), show.Id + ":" + prev.Season + ":1")));
                     continue;
                 }
                 var next = info.Next;
@@ -238,19 +239,24 @@ namespace Ru7100.Core.Discovery
                 var days = (next.Airdate.Value.Date - today).TotalDays;
                 if (days < 0 || days > AheadDays) continue;
                 // Badge-length labels in Home's corner-badge vocabulary ("New Season", "Next episode · Fri").
-                string when = days < 1 ? "today" : days < 7 ? next.Airdate.Value.ToString("ddd", CultureInfo.InvariantCulture) : next.Airdate.Value.ToString("MMM d", CultureInfo.InvariantCulture);
-                var text = next.Number == 1 ? "Season " + next.Season + " · " + when : "Next episode · " + when;
+                var when = days < 1 ? Phrase.Nested(Tr.Ref("discovery.when.today", "today")) : days < 7 ? Phrase.Day(next.Airdate.Value.DayOfWeek) : Phrase.MonthDay(next.Airdate.Value);
+                var text = next.Number == 1
+                    ? Phrase.Of(Tr.Ref("discovery.badge.season-when", "Season {0} · {1}"), next.Season.ToString(CultureInfo.InvariantCulture), when)
+                    : Phrase.Of(Tr.Ref("home.badge.next-episode-day", "Next episode · {0}"), when);
                 coming.Add((next.Airdate.Value, Item(facts, text, null)));
             }
             var items = outNow.OrderByDescending(x => x.Date).Select(x => x.Item)
                 .Concat(coming.OrderBy(x => x.Date).Select(x => x.Item)).ToList();
             if (items.Count > 0)
-                ctx.Rows.Add(new RecommendationRow { Id = RowId, Title = "Your shows: new and coming up", Items = items });
+            {
+                var title = Phrase.Of(Tr.Ref("discovery.row.your-shows", "Your shows: new and coming up"));
+                ctx.Rows.Add(new RecommendationRow { Id = RowId, Title = title.Text, TitleKey = title.Key, Items = items });
+            }
         }
 
-        private static RecommendationItem Item(TitleFacts facts, string reason, string videoId) => new RecommendationItem
+        private static RecommendationItem Item(TitleFacts facts, Phrase reason, string videoId) => new RecommendationItem
         {
-            Id = facts.Id, Type = TitleTypes.Series, Name = facts.Name, Poster = facts.Poster, Reason = reason, Score = 1,
+            Id = facts.Id, Type = TitleTypes.Series, Name = facts.Name, Poster = facts.Poster, Reason = reason.Text, ReasonKey = reason.Key, ReasonArgs = reason.Args, Score = 1,
         };
 
         private async Task<ShowInfo> FetchAsync(string imdbId, int tvMazeId, DateTimeOffset now, CancellationToken token)

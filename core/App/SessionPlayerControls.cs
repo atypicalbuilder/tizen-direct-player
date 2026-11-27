@@ -73,8 +73,9 @@ namespace Ru7100.Core.App
                     Binge = current != null && (current.Mode == "binge" || current.Mode == "queue"),
                     StopAfterCurrent = current?.StopAfterCurrent ?? false,
                     SubtitleOffsetMs = status.Tracks?.SubtitleOffsetMs ?? 0,
-                    SubtitleSync = PlaybackMapping.SyncLabel(status.Tracks?.SubtitleSync ?? SubtitleTiming.Identity),
-                    StatusText = StatusText(status, sessionActive),
+                    SubtitleSync = PlaybackMapping.SyncLabel(status.Tracks?.SubtitleSync ?? SubtitleTiming.Identity, localized: true),
+                    StatusText = StatusText(status, sessionActive, out var statusStage),
+                    StatusStage = statusStage,
                     StartStep = StartStep(status, sessionActive),
                     Error = sessionActive ? null : status.LastError,
                 };
@@ -314,17 +315,21 @@ namespace Ru7100.Core.App
             }
         }
 
-        internal static string StatusText(PlaybackStatus status, bool sessionActive)
+        internal static string StatusText(PlaybackStatus status, bool sessionActive) => StatusText(status, sessionActive, out _);
+
+        /// The start card's status line; `stage` names the start stage when the line is only that stage's name.
+        internal static string StatusText(PlaybackStatus status, bool sessionActive, out StartStage stage)
         {
+            stage = StartStage.None;
             if (!sessionActive)
                 return null;
             switch (status.Phase)
             {
-                case "resolving": return "Finding the title";
+                case "resolving": return Tr.T("player.status.finding-title", "Finding the title");
                 case "starting":
                 case "recovering":
                     if (status.Active && status.Phase == "starting")
-                        return "Starting next: " + status.Pending;
+                        return Tr.F("player.status.starting-next", "Starting next: {0}", status.Pending);
                     switch (status.Step)
                     {
                         case "connecting":
@@ -333,18 +338,28 @@ namespace Ru7100.Core.App
                             // that move one way: how many sources were found and how many have been tried.
                             var found = status.StepSources;
                             if (status.StepTry > 1)
-                                return "Trying other sources · " + (status.StepTry - 1) + " tried" + (found > 1 ? " of " + found : "");
-                            return found > 1 ? "Trying the best of " + found + " sources" : "Connecting to the source";
-                        case "opening": return "Starting playback";
-                        default: return status.Phase == "recovering" ? "Switching to another source" : "Finding sources";
+                                return found > 1
+                                    ? Tr.F("player.status.trying-other-of", "Trying other sources · {0} tried of {1}", status.StepTry - 1, found)
+                                    : Tr.F("player.status.trying-other", "Trying other sources · {0} tried", status.StepTry - 1);
+                            return found > 1 ? Tr.F("player.status.trying-best", "Trying the best of {0} sources", found) : Tr.T("player.status.connecting", "Connecting to the source");
+                        case "opening": return Tr.T("player.status.starting-playback", "Starting playback");
+                        // "Finding sources" is also the first stage's name, which the start card shows once (StatusStage).
+                        default:
+                            if (status.Phase == "recovering")
+                                return Tr.T("player.status.switching", "Switching to another source");
+                            stage = StartStage.FindingSources;
+                            return Tr.T("player.stage.finding", "Finding sources");
                     }
                 default:
                     if (status.PlayerState == PlayerState.Buffering || status.Health?.Action == "wait")
                     {
                         var peers = status.Source?.Peers ?? 0;
-                        return peers > 0 ? "Buffering · " + peers + " peers" : "Buffering";
+                        return peers > 0 ? Tr.P("player.status.buffering-peers", peers, one: "Buffering · {0} peers", other: "Buffering · {0} peers") : Tr.T("player.status.buffering", "Buffering");
                     }
-                    return status.Active ? null : "Starting";
+                    if (status.Active)
+                        return null;
+                    stage = StartStage.Starting;
+                    return Tr.T("player.stage.starting", "Starting");
             }
         }
 

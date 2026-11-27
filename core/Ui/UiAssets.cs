@@ -274,7 +274,7 @@ namespace Ru7100.Core.Ui
 
         public static UiFrame Lower(UiFrame frame, UiAssets assets)
         {
-            var output = new UiFrame { Background = frame.Background, ScreenKey = frame.ScreenKey };
+            var output = new UiFrame { Background = frame.Background, ScreenKey = frame.ScreenKey, Rtl = frame.Rtl, LanguageVersion = frame.LanguageVersion };
             output.Nodes.Capacity = frame.Nodes.Count + 8;
             foreach (var n in frame.Nodes)
             {

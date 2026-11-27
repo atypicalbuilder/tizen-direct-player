@@ -229,7 +229,7 @@ namespace Ru7100.Core.Ui
                 items.Add(new SearchItem
                 {
                     Meta = new MetaSummary { Id = entry.Id, Type = entry.Type, Name = entry.Name, Poster = entry.Poster },
-                    AddonName = "Library", InLibrary = true, Match = StremioCatalog.TitleSimilarity(query, entry.Name ?? "")
+                    AddonName = Tr.T("search.addon.library", "Library"), InLibrary = true, Match = StremioCatalog.TitleSimilarity(query, entry.Name ?? "")
                 });
             }
             var ranked = items.Select((item, index) => new { item, index })

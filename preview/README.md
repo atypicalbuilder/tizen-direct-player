@@ -9,7 +9,7 @@ dotnet run --project preview -- --fake  # offline fixtures only
 dotnet run --project preview -- --live  # insist on live data
 ```
 
-Frames come from the same `UiAnimator` the TV uses (focus growth, gliding rows, overlay slides, screen transitions, billboard crossfades) at 30 fps; the page only moves and fades elements it already has, like the ElmSharp painter. "Settings" in the Home menu switches reduced motion on.
+Frames come from the same `UiAnimator` the TV uses (focus growth, gliding rows, overlay slides, screen transitions, billboard crossfades) at 30 fps; the page only moves and fades elements it already has, like the ElmSharp painter. "Settings" in the Home menu opens the Settings screen (UI, audio and subtitle language, reduced motion, previews, launch sound, add-ons, account).
 
 ## Discovery
 

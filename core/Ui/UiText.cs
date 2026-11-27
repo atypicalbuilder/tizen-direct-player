@@ -96,20 +96,27 @@ namespace Ru7100.Core.Ui
                     break;
                 case BrowseViewModel browse:
                     b.Append(browse.Index < 0 ? "> " : "  ");
-                    b.Append(string.Join(" ", BrowseViewModel.Filters.Select((x, i) => (browse.Index < 0 && i == browse.FilterIndex ? ">" : "") + "[" + browse.Value(x) + "]")));
+                    b.Append(string.Join(" ", BrowseViewModel.Filters.Select((x, i) => (browse.Index < 0 && i == browse.FilterIndex ? ">" : "") + "[" + browse.Label(x) + "]")));
                     if (browse.AnyFilterSet) b.Append(browse.ClearFocused ? " >" : " ").Append("[Clear filters]");
                     b.Append('\n');
                     if (browse.DropdownOpen)
                     {
                         var filter = BrowseViewModel.Filters[browse.FilterIndex];
                         var options = BrowseViewModel.Options[filter];
-                        b.Append("[dropdown] ").Append(string.Join(" | ", options.Select((o, i) => (i == browse.DropdownIndex ? ">" : "") + (i == browse.Selected(filter) ? "*" : "") + o))).Append('\n');
+                        b.Append("[dropdown] ").Append(string.Join(" | ", options.Select((o, i) => (i == browse.DropdownIndex ? ">" : "") + (i == browse.Selected(filter) ? "*" : "") + BrowseViewModel.OptionLabel(filter, o)))).Append('\n');
                     }
                     if (browse.Loading) b.Append("Loading\n");
                     var found = browse.Results;
                     if (!browse.Loading) b.Append(UiLayout.BrowseCount(browse, found.Count)).Append('\n');
                     for (var i = 0; i < found.Count && i < 24; i++)
                         b.Append(i == browse.Index ? "> " : "  ").Append(found[i].Meta.Name).Append(browse.IsChecking(found[i].Meta.Id) ? " [checking]" : "").Append('\n');
+                    break;
+                case SettingsViewModel settings:
+                    foreach (var row in settings.Rows)
+                    {
+                        var value = settings.Value(row);
+                        b.Append(settings.Focused == row ? "> " : "  ").Append(settings.Label(row)).Append(string.IsNullOrEmpty(value) ? "" : ": " + value).Append('\n');
+                    }
                     break;
                 case SignInViewModel signIn:
                     b.Append("Open ").Append(signIn.Link ?? "…").Append(" and enter ").Append(signIn.Code ?? "…").Append('\n');
@@ -173,7 +180,7 @@ namespace Ru7100.Core.Ui
             b.Append('\n');
             if (p.Loading)
             {
-                b.Append("[start] ").Append(s.StatusText ?? UiLayout.StartSteps[Math.Max(1, Math.Min(3, s.StartStep)) - 1]).Append('\n');
+                b.Append("[start] ").Append(s.StatusText ?? UiLayout.StartStepText(s.StartStep)).Append('\n');
                 if (p.StartHintVisible)
                     b.Append(p.CanChooseSource ? "Back: cancel · OK: choose a source\n" : "Back: cancel\n");
                 return;
@@ -269,7 +276,8 @@ function ruFitLogo(img) {
   const box = img.parentElement, W = parseFloat(box.style.width) || 0, H = parseFloat(box.style.height) || 0;
   const nw = img.naturalWidth, nh = img.naturalHeight, o = ruBounds(img) || { x: 0, y: 0, w: nw, h: nh };
   const s = Math.min(W / o.w, H / o.h), top = img.dataset.ab ? H - o.h * s : (H - o.h * s) / 2;
-  Object.assign(img.style, { position: 'absolute', objectFit: 'fill', maxWidth: 'none', left: (-o.x * s) + 'px', top: (top - o.y * s) + 'px', width: (nw * s) + 'px', height: (nh * s) + 'px' });
+  const left = img.dataset.ar ? W - o.w * s - o.x * s : -o.x * s;   // a mirrored layout hugs the right edge
+  Object.assign(img.style, { position: 'absolute', objectFit: 'fill', maxWidth: 'none', left: left + 'px', top: (top - o.y * s) + 'px', width: (nw * s) + 'px', height: (nh * s) + 'px' });
 }
 function ruLogoError(img) {
   if (img.crossOrigin) { const src = img.getAttribute('src'); img.removeAttribute('crossorigin'); img.src = ''; img.src = src; }
@@ -285,7 +293,7 @@ function ruLogoError(img) {
         public static string RenderStage(UiFrame frame)
         {
             var b = new StringBuilder(TrimScript);
-            b.Append("<div class=\"stage\" style=\"position:relative;width:1920px;height:1080px;overflow:hidden;font-family:'Helvetica Neue',Arial,sans-serif;background:")
+            b.Append("<div class=\"stage\"").Append(frame.Rtl ? " data-rtl=\"1\"" : "").Append(" style=\"position:relative;width:1920px;height:1080px;overflow:hidden;font-family:'Helvetica Neue',Arial,sans-serif;background:")
                 .Append(frame.Background == null ? "transparent" : Css(frame.Background)).Append("\">");
             foreach (var n in frame.Nodes)
             {
@@ -306,8 +314,8 @@ function ruLogoError(img) {
                         else if (UiGlyphs.IsShadow(n.ImageUrl, out var shadowRadius, out var shadowSpread))
                             b.Append("\"><div style=\"").Append(ShadowCss(shadowRadius, shadowSpread, n.Fill)).Append("\"></div></div>");
                         else if (n.Contain)   // logos: fitted by their opaque part once loaded (TrimScript)
-                            b.Append("\"><img crossorigin=\"anonymous\" data-ab=\"").Append(n.AnchorBottom ? "1" : "").Append("\" src=\"").Append(Enc(n.ImageUrl))
-                                .Append("\" style=\"width:100%;height:100%;object-fit:contain;object-position:left ").Append(n.AnchorBottom ? "bottom" : "center")
+                            b.Append("\"><img crossorigin=\"anonymous\" data-ab=\"").Append(n.AnchorBottom ? "1" : "").Append(n.AnchorRight ? "\" data-ar=\"1" : "").Append("\" src=\"").Append(Enc(n.ImageUrl))
+                                .Append("\" style=\"width:100%;height:100%;object-fit:contain;object-position:").Append(n.AnchorRight ? "right " : "left ").Append(n.AnchorBottom ? "bottom" : "center")
                                 .Append("\" onload=\"ruFitLogo(this)\" onerror=\"ruLogoError(this)\"></div>");
                         else
                             b.Append("\"><img src=\"").Append(Enc(n.ImageUrl)).Append("\" style=\"width:100%;height:100%;object-fit:cover;object-position:").Append((n.CropX * 100).ToString("0.#", CultureInfo.InvariantCulture)).Append("% ").Append((n.CropY * 100).ToString("0.#", CultureInfo.InvariantCulture)).Append("%\" onerror=\"this.style.display='none'\"></div>");
@@ -324,6 +332,11 @@ function ruLogoError(img) {
                         b.Append("font-size:").Append(n.FontSize).Append("px;color:").Append(Css(n.Color)).Append(";font-weight:").Append(n.Bold ? "700" : "400")
                             .Append(n.Stroke == null ? "" : ";-webkit-text-stroke:4px " + Css(n.Stroke) + ";paint-order:stroke fill")
                             .Append(";text-align:").Append(align).Append(";line-height:").Append(n.Wrap ? "1.45" : n.H + "px").Append(';');
+                        // Physical alignment (above) plus the resolved paragraph direction; per-line text resolves each line.
+                        if (n.Rtl)
+                            b.Append("direction:rtl;");
+                        if (n.TextDir == UiTextDir.PerLine)
+                            b.Append("unicode-bidi:plaintext;");
                         if (!n.Wrap)
                             b.Append("white-space:nowrap;overflow:hidden;text-overflow:ellipsis;");
                         else if (n.Fill != null || n.Outline)
@@ -335,7 +348,7 @@ function ruLogoError(img) {
                         for (var i = 0; i < lines.Length; i++)
                         {
                             if (i > 0) b.Append("<br>");
-                            if (n.Fill != null || n.Outline)
+                            if (n.Fill != null || n.Outline || n.TextDir == UiTextDir.PerLine)
                             {
                                 b.Append("<span style=\"");
                                 if (n.Fill != null) b.Append("background:").Append(Css(n.Fill)).Append(";padding:2px 12px;box-decoration-break:clone;-webkit-box-decoration-break:clone;");

@@ -88,6 +88,7 @@ namespace Ru7100.Preview
             {
                 state.State = PlayerState.Playing;
                 state.StatusText = null;
+                state.StatusStage = StartStage.None;
                 state.StartStep = 0;
                 baseClockMs = Now;
             }
@@ -97,6 +98,7 @@ namespace Ru7100.Preview
                 var left = readyAtMs - Now;
                 state.StartStep = left > 2 * prepareMs / 3 ? 1 : left > prepareMs / 3 ? 2 : 3;
                 state.StatusText = state.StartStep == 1 ? "Finding sources" : state.StartStep == 2 ? "Checking 7 sources…" : "Starting playback";
+                state.StatusStage = state.StartStep == 1 ? StartStage.FindingSources : StartStage.None;
             }
             var position = basePositionMs + (state.State == PlayerState.Playing ? Now - baseClockMs : 0);
             if (position >= state.DurationMs && state.DurationMs > 0)
@@ -140,6 +142,7 @@ namespace Ru7100.Preview
                 SessionActive = true,
                 State = PlayerState.Preparing,
                 StatusText = "Finding sources",
+                StatusStage = StartStage.FindingSources,
                 StartStep = 1,
                 Meta = meta,
                 Video = video,

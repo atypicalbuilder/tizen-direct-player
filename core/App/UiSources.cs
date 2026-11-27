@@ -41,7 +41,7 @@ namespace Ru7100.Core.App
                 var items = (row.Items ?? Array.Empty<ApiRecommendationItem>())
                     .Where(item => item?.Id != null && !hiddenSet.Contains(item.Id) && seen.Add(item.Id))
                     .Select(item => ToUi(row, item)).ToList();
-                if (items.Count > 0) rows.Add(new RecommendationRowView { Id = row.Id, Title = row.Title, Items = items });
+                if (items.Count > 0) rows.Add(new RecommendationRowView { Id = row.Id, Title = row.Title, TitleKey = row.TitleKey, TitleArgs = row.TitleArgs, Items = items });
             }
             return rows;
         }
@@ -53,9 +53,15 @@ namespace Ru7100.Core.App
                 Id = item.Id, Name = item.Name, Poster = item.Poster,
                 Type = item.Type == "movie" ? MediaType.Movie : MediaType.Series,
             },
-            Reason = string.IsNullOrEmpty(item.Reason) && row.Id != "for-you" ? row.Title : item.Reason,
+            Reason = Reason(row, item),
             Score = item.Score ?? 0,
         };
+
+        /// The card's reason in the UI language (the row title when the item has none, except in For you).
+        private static string Reason(RecommendationRow row, ApiRecommendationItem item) =>
+            string.IsNullOrEmpty(item.Reason) && row.Id != "for-you"
+                ? Tr.Data(row.TitleKey, row.Title, row.TitleArgs)
+                : Tr.Data(item.ReasonKey, item.Reason, item.ReasonArgs);
 
         public async Task<IReadOnlyList<UiRecommendationItem>> GetAsync(CancellationToken token)
         {
@@ -76,7 +82,7 @@ namespace Ru7100.Core.App
                             Id = item.Id, Name = item.Name, Poster = item.Poster,
                             Type = item.Type == "movie" ? MediaType.Movie : MediaType.Series,
                         },
-                        Reason = string.IsNullOrEmpty(item.Reason) && row.Id != "for-you" ? row.Title : item.Reason,
+                        Reason = Reason(row, item),
                         Score = item.Score ?? 0,
                     });
                     if (items.Count >= MaxItems) return items;
@@ -132,8 +138,12 @@ namespace Ru7100.Core.App
 
         private static string CinemetaTitle(HomeCatalog home)
         {
-            var noun = home.Catalog.MediaType == MediaType.Series ? "series" : "movies";
-            return home.Catalog.Id == "top" ? "Popular " + noun : home.Catalog.Id == "imdbRating" ? "Top rated " + noun : home.Title;
+            var series = home.Catalog.MediaType == MediaType.Series;
+            if (home.Catalog.Id == "top")
+                return series ? Tr.T("home.row.popular-series", "Popular series") : Tr.T("home.row.popular-movies", "Popular movies");
+            if (home.Catalog.Id == "imdbRating")
+                return series ? Tr.T("home.row.top-rated-series", "Top rated series") : Tr.T("home.row.top-rated-movies", "Top rated movies");
+            return home.Title;
         }
     }
 

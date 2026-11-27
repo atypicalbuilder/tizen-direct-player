@@ -119,12 +119,17 @@ namespace Ru7100.Tests.Ui
                 h.Press(RemoteKey.Right);
             Assert.Equal("Settings", home.FocusedTile.Title);   // the nav shows a plain "Settings", not the value
             h.Press(RemoteKey.Select);
-            Assert.Contains(">[Add-ons] [Stremio account] [Reduced motion: Off]", h.Text);   // the rarely used items live here
+            var settings = Assert.IsType<SettingsViewModel>(h.Shell.Current);   // the Settings screen holds the rarely used items
+            Assert.Contains("> Audio language: English", h.Text);
+            Assert.Contains("  Subtitle language: Spanish", h.Text);
+            Assert.Contains("  Reduced motion: Off", h.Text);
+            Assert.Contains("  Add-ons", h.Text);
+            Assert.Contains("  Stremio account: Signed in", h.Text);
             h.Press(RemoteKey.Down, RemoteKey.Down, RemoteKey.Select);
             Assert.True(h.Player.Settings.ReducedMotion);
-            Assert.Contains(">[Reduced motion: On]", h.Text);   // the list stays open on the same row
+            Assert.Contains("> Reduced motion: On", h.Text);   // the list stays open on the same row
             h.Press(RemoteKey.Back);
-            Assert.Null(h.Shell.Dialog);
+            Assert.Same(home, h.Shell.Current);
         }
 
         // ---- scroll anchoring ----

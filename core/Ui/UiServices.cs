@@ -155,6 +155,15 @@ namespace Ru7100.Core.Ui
     }
 
     /// Everything the player overlay shows. Read by polling IPlayerControls.Snapshot from TvShell.Tick.
+    /// The start card's stages (PlayerSnapshot.StartStep holds the same numbers).
+    public enum StartStage
+    {
+        None = 0,
+        FindingSources = 1,
+        Connecting = 2,
+        Starting = 3,
+    }
+
     public sealed class PlayerSnapshot
     {
         public bool SessionActive { get; set; }
@@ -179,8 +188,11 @@ namespace Ru7100.Core.Ui
         public string SourceLabel { get; set; }       // "1080p · 2.1 GB · Torrentio"
         public int BufferingPercent { get; set; }
         public string StatusText { get; set; }        // "Finding sources", "Connecting to 12 peers"
+        /// The start stage that StatusText only names, in whatever language it was written ("Finding sources"): the start
+        /// card already shows the stage, so it does not repeat the line. None when StatusText carries detail.
+        public StartStage StatusStage { get; set; }
         /// Starting stage for the loading screen: 0 none (or mid-playback), 1 finding sources, 2 connecting to a source,
-        /// 3 starting the player. StatusText carries the detail ("Checking 7 sources…").
+        /// 3 starting the player (the values of StartStage). StatusText carries the detail ("Checking 7 sources…").
         public int StartStep { get; set; }
         public string Error { get; set; }
     }
@@ -317,6 +329,14 @@ namespace Ru7100.Core.Ui
 
         /// Start-up trace (the TV's "+N ms" log): the launch intro reports when it starts, hands off and finishes.
         public Action<string> LaunchTrace { get; set; }
+
+        /// The platform's system locale tag ("fr-FR"), set by the host at start-up (null where it has none). Until the
+        /// viewer picks a UI language in Settings, the UI follows it when a language pack matches, else English.
+        public string SystemLocale
+        {
+            get => UiLanguages.SystemLocale;
+            set => UiLanguages.SystemLocale = value;
+        }
 
         public ICatalog Catalog { get; set; }
         public ILibrary Library { get; set; }

@@ -15,12 +15,12 @@ namespace Ru7100.Core.Ui
         private bool polling;
 
         public override ScreenKind Kind => ScreenKind.SignIn;
-        public override string Title => "Sign in to Stremio";
+        public override string Title => Tr.T("signin.title", "Sign in to Stremio");
         public string Code { get; private set; }
         public string Link { get; private set; }
         public bool SignedIn { get; private set; }
         public int ButtonIndex { get; private set; }
-        public IReadOnlyList<string> Buttons { get; } = new[] { "New code", "Cancel" };
+        public IReadOnlyList<string> Buttons => new[] { Tr.T("signin.new-code", "New code"), Tr.T("common.cancel", "Cancel") };
 
         protected internal override void OnPushed() => NewCode();
 
@@ -35,7 +35,7 @@ namespace Ru7100.Core.Ui
                 Link = result.Link;
                 codeExpiresMs = NowMs + CodeLifetimeMs;
                 nextPollMs = NowMs + PollIntervalMs;
-            }, error => Error = "Could not get a sign-in code: " + error.Message);
+            }, error => Error = Tr.F("signin.error", "Could not get a sign-in code: {0}", error.Message));
         }
 
         protected internal override void Tick(long nowMs)
@@ -59,7 +59,7 @@ namespace Ru7100.Core.Ui
                     return;
                 SignedIn = true;
                 Shell.Pop(this);
-                Shell.ShowToast("Signed in to Stremio");
+                Shell.ShowToast(Tr.T("signin.toast", "Signed in to Stremio"));
             }, _ =>
             {
                 polling = false;
@@ -89,7 +89,7 @@ namespace Ru7100.Core.Ui
     public sealed class AddonsViewModel : Screen
     {
         public override ScreenKind Kind => ScreenKind.Addons;
-        public override string Title => "Add-ons";
+        public override string Title => Tr.T("addons.title", "Add-ons");
         public IReadOnlyList<AddonDescriptor> Addons { get; private set; } = Array.Empty<AddonDescriptor>();
         public bool Loading { get; private set; } = true;
         /// 0 = "Install from URL", 1.. = Addons[index - 1].
@@ -123,20 +123,20 @@ namespace Ru7100.Core.Ui
                     if (Index == 0)
                     {
                         var registry = Services.Addons;
-                        Shell.Push(new TextEntryViewModel("Install add-on", "Type the add-on's manifest URL", "Install", async (url, token) =>
+                        Shell.Push(new TextEntryViewModel(Tr.T("addons.install.title", "Install add-on"), Tr.T("addons.install.prompt", "Type the add-on's manifest URL"), Tr.T("addons.install.submit", "Install"), async (url, token) =>
                         {
                             var added = await registry.InstallAsync(url, token).ConfigureAwait(false);
-                            return "Installed " + (added?.Name ?? url);
+                            return Tr.F("addons.installed-toast", "Installed {0}", added?.Name ?? url);
                         }, "https://"));
                     }
                     else
                     {
                         var addon = Addons[Index - 1];
-                        Shell.ShowDialog(new ConfirmDialog("Remove " + addon.Name + "?", addon.TransportUrl,
-                            new DialogButton("Keep", null),
-                            new DialogButton("Remove", () => Run(token => Services.Addons.RemoveAsync(addon.Id, token), () =>
+                        Shell.ShowDialog(new ConfirmDialog(Tr.F("addons.remove.title", "Remove {0}?", addon.Name), addon.TransportUrl,
+                            new DialogButton(Tr.T("common.keep", "Keep"), null),
+                            new DialogButton(Tr.T("common.remove", "Remove"), () => Run(token => Services.Addons.RemoveAsync(addon.Id, token), () =>
                             {
-                                Shell.ShowToast("Removed " + addon.Name);
+                                Shell.ShowToast(Tr.F("addons.removed-toast", "Removed {0}", addon.Name));
                                 Refresh();
                             }))));
                     }
@@ -152,7 +152,24 @@ namespace Ru7100.Core.Ui
     public sealed class QueueViewModel : Screen
     {
         public override ScreenKind Kind => ScreenKind.Queue;
-        public override string Title => "Queue";
+        public override string Title => Tr.T("queue.title", "Queue");
+
+        /// The queue's state word for the screen (the engine's status values stay English).
+        public static string StatusText(string status)
+        {
+            switch (status)
+            {
+                case "empty": return Tr.T("queue.status.empty", "empty");
+                case "ready": return Tr.T("queue.status.ready", "ready");
+                case "playing": return Tr.T("queue.status.playing", "playing");
+                case "paused": return Tr.T("queue.status.paused", "paused");
+                case "completed": return Tr.T("queue.status.completed", "completed");
+                case "stopped": return Tr.T("queue.status.stopped", "stopped");
+                case "interrupted": return Tr.T("queue.status.interrupted", "interrupted");
+                case "error": return Tr.T("queue.status.error", "error");
+                default: return status;
+            }
+        }
         public QueueSnapshot Queue { get; private set; } = new QueueSnapshot();
         public bool Loading { get; private set; } = true;
         /// -1 = buttons row, otherwise item index.
@@ -164,9 +181,9 @@ namespace Ru7100.Core.Ui
         {
             switch (button)
             {
-                case QueueButton.Start: return Queue.Status == "playing" ? "Show player" : Queue.Status == "ready" ? "Start queue" : "Resume queue";
-                case QueueButton.Skip: return "Skip current";
-                default: return "Clear queue";
+                case QueueButton.Start: return Queue.Status == "playing" ? Tr.T("queue.show-player", "Show player") : Queue.Status == "ready" ? Tr.T("queue.start", "Start queue") : Tr.T("queue.resume", "Resume queue");
+                case QueueButton.Skip: return Tr.T("queue.skip", "Skip current");
+                default: return Tr.T("queue.clear", "Clear queue");
             }
         }
 
@@ -205,9 +222,9 @@ namespace Ru7100.Core.Ui
                     {
                         var at = Index;
                         var item = Queue.Items[at];
-                        Shell.ShowDialog(new ConfirmDialog("Remove from queue?", item.Name + " " + UiFormat.Episode(item.Season, item.Episode),
-                            new DialogButton("Keep", null),
-                            new DialogButton("Remove", () => Run(token => Services.Queue.RemoveAtAsync(at, token), Refresh))));
+                        Shell.ShowDialog(new ConfirmDialog(Tr.T("queue.remove.title", "Remove from queue?"), item.Name + " " + UiFormat.Episode(item.Season, item.Episode),
+                            new DialogButton(Tr.T("common.keep", "Keep"), null),
+                            new DialogButton(Tr.T("common.remove", "Remove"), () => Run(token => Services.Queue.RemoveAtAsync(at, token), Refresh))));
                         return true;
                     }
                     switch (Buttons[ButtonIndex])
@@ -222,9 +239,9 @@ namespace Ru7100.Core.Ui
                             Run(token => Services.Queue.SkipAsync(token), Refresh);
                             break;
                         case QueueButton.Clear:
-                            Shell.ShowDialog(new ConfirmDialog("Clear the queue?", null,
-                                new DialogButton("Keep", null),
-                                new DialogButton("Clear", () => Run(token => Services.Queue.ClearAsync(token), Refresh))));
+                            Shell.ShowDialog(new ConfirmDialog(Tr.T("queue.clear.title", "Clear the queue?"), null,
+                                new DialogButton(Tr.T("common.keep", "Keep"), null),
+                                new DialogButton(Tr.T("common.clear", "Clear"), () => Run(token => Services.Queue.ClearAsync(token), Refresh))));
                             break;
                     }
                     return true;

@@ -57,6 +57,9 @@ namespace Ru7100.Core.Playback
             new Language { Code = "hin", Short = "HI", Name = "Hindi", Aliases = new[] { "hi" } },
         };
 
+        /// The languages the app can name, as three-letter codes in table order (the Settings language rows).
+        public static IReadOnlyList<string> Codes => Known.Select(l => l.Code).ToList();
+
         private static Language Find(string code)
         {
             code = Normalize(code);

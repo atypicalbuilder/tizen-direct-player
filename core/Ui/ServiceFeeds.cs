@@ -18,12 +18,40 @@ namespace Ru7100.Core.Ui
         public string Backdrop => UiFormat.BackgroundFor(TopId);
         /// Card-sized art for the row.
         public string CardArt => UiFormat.CardArtFor(TopId);
+        /// The numbers behind the lines (the cache keeps them for hours; the lines are written in the UI language when read).
+        public int SeriesCount { get; set; }
+        public int MovieCount { get; set; }
+        public int NewCount { get; set; }
+        public IReadOnlyList<string> TopNames { get; set; } = Array.Empty<string>();
+
+        private string facts, description, caption;
+
         /// "228 series · 132 movies · 5 new this week"
-        public string Facts { get; set; }
+        public string Facts
+        {
+            get => facts ?? UiFormat.Facts(SeriesCount > 0 ? Tr.P("service.count.series", SeriesCount, one: "{1} series", other: "{1} series", two: null, Grouped(SeriesCount)) : null,
+                MovieCount > 0 ? Tr.P("service.count.movies", MovieCount, one: "{1} movie", other: "{1} movies", two: null, Grouped(MovieCount)) : null,
+                NewCount > 0 ? NewThisWeek : null);
+            set => facts = value;
+        }
+
         /// "Popular now: Nocturne, Slow Horses, Dark Matter"
-        public string Description { get; set; }
+        public string Description
+        {
+            get => description ?? Tr.F("service.popular-now", "Popular now: {0}", string.Join(", ", TopNames));
+            set => description = value;
+        }
+
         /// Line inside the card: "5 new this week" (or the most popular title when nothing is new).
-        public string Caption { get; set; }
+        public string Caption
+        {
+            get => caption ?? (NewCount > 0 ? NewThisWeek : Tr.F("service.popular", "Popular: {0}", TopNames.Count > 0 ? TopNames[0] : ""));
+            set => caption = value;
+        }
+
+        private string NewThisWeek => Tr.P("service.new-this-week", NewCount, one: "{0} new this week", other: "{0} new this week");
+
+        private static string Grouped(int n) => n.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// One service's headline numbers, cached for CacheHours: each card costs about ten small catalogue requests, so
@@ -81,18 +109,13 @@ namespace Ru7100.Core.Ui
             {
                 Service = service,
                 TopId = top[0].Meta.Id,
-                Facts = UiFormat.Facts(series.Result > 0 ? Count(series.Result, "series", "series") : null,
-                    movies.Result > 0 ? Count(movies.Result, "movie", "movies") : null,
-                    fresh.Result > 0 ? fresh.Result + " new this week" : null),
-                Description = "Popular now: " + string.Join(", ", top.Select(t => t.Meta.Name)),
-                Caption = fresh.Result > 0 ? fresh.Result + " new this week" : "Popular: " + top[0].Meta.Name
+                SeriesCount = series.Result, MovieCount = movies.Result, NewCount = fresh.Result,
+                TopNames = top.Select(t => t.Meta.Name).ToList()
             };
             lock (cards)
                 cards[service.Id] = (now, card);
             return card;
         }
-
-        private static string Count(int n, string one, string many) => n.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " " + (n == 1 ? one : many);
 
         private static async Task<int> Total(Task<ServicePage> page)
         {

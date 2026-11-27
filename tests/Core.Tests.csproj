@@ -18,4 +18,9 @@
     <!-- Remote UI dev mode wire protocol (shared by devhost/ and the TV dev client). -->
     <Compile Include="../devhost/Protocol/**/*.cs" LinkBase="devhost" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The tests describe the public build: language packs dropped into core/Ui/Strings (a private build) are left out
+         of the registry here (StringTableTests still parses each one). -->
+    <RuntimeHostConfigurationOption Include="Ru7100.Ui.IgnoreEmbeddedLanguagePacks" Value="true" />
+  </ItemGroup>
 </Project>

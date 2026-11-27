@@ -250,7 +250,7 @@ function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').
 function textHtml(n) {
   const lines = String(n.s || '').split('\n');
   return lines.map(l => {
-    if (!n.f && !n.ol) return esc(l);
+    if (!n.f && !n.ol && !n.pl) return esc(l);
     let st = '';
     if (n.f) st += 'background:' + css(n.f) + ';padding:2px 12px;box-decoration-break:clone;-webkit-box-decoration-break:clone;';
     if (n.ol) st += 'text-shadow:-2px -2px 0 #000,2px -2px 0 #000,-2px 2px 0 #000,2px 2px 0 #000,3px 4px 6px rgba(0,0,0,.8);';
@@ -292,6 +292,9 @@ function applyTrailerMute(box, muted) {
 }
 function paint(state) {
   stage.style.background = state.background ? css(state.background) : 'transparent';
+  // Frames arrive mirrored and animated by the server (UiDirection, UiAnimator: screens slide in from the left in a
+  // right-to-left UI); the page only marks the direction.
+  stage.dataset.rtl = state.rtl ? '1' : '';
   const seen = new Set();
   (state.nodes || []).forEach((n, i) => {
     seen.add(n.k);
@@ -310,7 +313,7 @@ function paint(state) {
     s.opacity = n.o || 0; s.zIndex = i + 1;
     s.borderRadius = (n.r || 0) + 'px'; s.overflow = n.r || kind === 1 ? 'hidden' : '';   // every frame: text clips (ellipsis) even when its content is unchanged
     if (kind === 2 && n.ct) ruFitLogo(el.firstChild);   // logos follow their box as it moves (opaque-part fit, TrimScript)
-    const sig = JSON.stringify([kind === 1 ? n.h : 0, n.sk, n.f, n.s, n.fs, n.c, n.b, n.a, n.wr, n.ol, n.img, n.ct, n.ab, n.cx, n.cy, n.v, n.ti, n.m, n.hz, n.mk, n.sh]);
+    const sig = JSON.stringify([kind === 1 ? n.h : 0, n.sk, n.f, n.s, n.fs, n.c, n.b, n.a, n.wr, n.ol, n.img, n.ct, n.ab, n.cx, n.cy, n.v, n.ti, n.m, n.hz, n.mk, n.sh, n.rtl, n.pl, n.ar]);
     if (el._sig === sig) return;
     el._sig = sig;
     if (kind === 0) s.background = css(n.f);
@@ -321,7 +324,7 @@ function paint(state) {
       el.innerHTML = '<div style=""' + n.sh + '""></div>'; s.overflow = 'visible';
     } else if (kind === 2) {
       const img = el.firstChild;
-      img.dataset.ct = n.ct ? '1' : ''; img.dataset.ab = n.ab ? '1' : '';
+      img.dataset.ct = n.ct ? '1' : ''; img.dataset.ab = n.ab ? '1' : ''; img.dataset.ar = n.ar ? '1' : '';
       if (!n.ct) { const hidden = img.style.visibility; img.style.cssText = 'width:100%;height:100%;display:block;object-fit:cover;object-position:' + ((n.cx ?? 0.5) * 100) + '% ' + ((n.cy ?? 0.5) * 100) + '%'; img.style.visibility = hidden; }
       if (img.getAttribute('src') !== n.img) {
         img.style.visibility = 'visible';
@@ -337,6 +340,7 @@ function paint(state) {
     } else {
       const align = n.a === 1 ? 'center' : n.a === 2 ? 'right' : 'left';
       s.fontSize = (n.fs || 32) + 'px'; s.color = css(n.c); s.fontWeight = n.b ? '700' : '400'; s.textAlign = align;
+      s.direction = n.rtl ? 'rtl' : 'ltr'; s.unicodeBidi = n.pl ? 'plaintext' : '';   // physical align; resolved direction
       s.webkitTextStroke = n.sk ? '4px ' + css(n.sk) : ''; s.paintOrder = n.sk ? 'stroke fill' : '';
       s.lineHeight = n.wr ? '1.45' : (n.h || 0) + 'px'; s.overflow = 'hidden';   // one-line text is centred in its box, as on the TV
       s.whiteSpace = n.wr ? 'pre-wrap' : 'nowrap'; s.textOverflow = n.wr ? 'clip' : 'ellipsis';
