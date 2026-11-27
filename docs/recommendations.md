@@ -1,6 +1,27 @@
 # Recommendation feed
 
-The Mac builds the TV's recommendation rows with plain rules. Nothing is trained. A scheduled CLI reads the taste signals, gathers candidates from free sources, filters and scores them, checks that each shown title has a stream the RU7100 can play, and writes a versioned snapshot. The publish step sends the snapshot to the TV, which keeps showing the last one while the Mac sleeps.
+Recommendations come from plain rules. Nothing is trained.
+
+## On the TV (current direction)
+
+Discovery runs in the TV app (`core/Discovery`, decision of 2026-11-27). The engine builds the taste profile from the TV's own data (viewing and feedback events, the Stremio library, and a Netflix seed imported once), gathers candidates from Cinemeta, filters and scores them with the rules below, checks the shown titles through the installed stream add-ons, and writes the rows into the recommendations snapshot. Home shows each row on its own. `DiscoveryRefresher` runs it about 20 s after launch when the feed is stale, every 6 hours, and 30 minutes or more after a taste change (a finished title, a thumb, an abandon, a library change), never while playback runs. Facts per title and playability verdicts are cached in the app store (`discovery/*` keys).
+
+Differences from the Mac feed below: IMDb vote counts do not fit on the TV, so Cinemeta's popularity figures (Trakt watchers, TMDB popularity) stand in for them (`few_viewers`); "New episodes of your shows" is Home's own live check for library shows, not a feed row. A show with five seasons or fewer counts as recent by its newest season (a 30-season procedural's yearly season does not).
+
+Sources (`core/Discovery/DiscoverySources.cs`), each optional and isolated:
+
+- Cinemeta: popular, top rated, this and last year's lists, and popular titles in the viewer's three strongest genres.
+- Kitsu anime catalog add-on (`anime-kitsu.strem.fun`): airing now, trending and popular anime, only when anime is at least 8% of the viewer's positive taste. Entries carry IMDb ids; facts come from Cinemeta. Anime is genre Anime or Japanese-language animation; without a known language, animation made first in Japan and not co-produced in the US.
+- TVmaze (no key): for up to 40 followed shows (watched, positive, not dropped, not in the library), the previous and next episode, cached 12 hours. Builds "Your shows: new and coming up": "Season N is out" when a season newer than the one the viewer reached aired in the last 60 days (only when that season is known), then next episodes and premieres within 60 days ("Season 3 premieres Jan 14", "S2:E10 · Friday").
+- TMDB (the viewer's own free key, `discovery/api-keys`; the preview reads `RU7100_TMDB_API_KEY` or `RU7100_TMDB_READ_TOKEN`): this week's trending titles and related titles for the six strongest seeds, mapped to IMDb ids once (cached) and linked to their seed for "Because you watched". Off without a key.
+
+Rows in display order: Your shows, New for you, Top picks, Anime for you, then up to four Because you watched X and two "<Genre> for you" rows interleaved. Not yet: Trakt, the viewer's installed catalog add-ons, themed rotating rows, fading titles shown often without interest.
+
+The Netflix seed is the Mac's only part: `python3 -m mac.feed netflix-seed --profile NAME --output FILE` exports each Netflix title's weighted signals; the TV applies decay and the bootstrap fade. Not yet: an API command that sends the seed to the TV (today only the preview loads it, with `--netflix-seed`). The preferred language is still the engine default (`en`), not the app's language settings. Review changes in the Mac preview first (`preview/README.md`, "Discovery").
+
+## The Mac feed (reference)
+
+The Mac builds the TV's recommendation rows with plain rules. A scheduled CLI reads the taste signals, gathers candidates from free sources, filters and scores them, checks that each shown title has a stream the RU7100 can play, and writes a versioned snapshot. The publish step sends the snapshot to the TV, which keeps showing the last one while the Mac sleeps. It stays as the reference until the TV engine matches it.
 
 The Netflix history only bootstraps the profile. As in-app feedback grows, Netflix signals lose weight, and once the user cancels Netflix the profile keeps learning from what happens on the TV. An agent is a fallback for thin feeds. The deterministic feed ships either way.
 

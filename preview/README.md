@@ -11,6 +11,22 @@ dotnet run --project preview -- --live  # insist on live data
 
 Frames come from the same `UiAnimator` the TV uses (focus growth, gliding rows, overlay slides, screen transitions, billboard crossfades) at 30 fps; the page only moves and fades elements it already has, like the ElmSharp painter. "Settings" in the Home menu switches reduced motion on.
 
+## Discovery
+
+In live mode the preview runs the TV's own discovery engine (`core/Discovery`): it builds the taste profile, gathers candidates from Cinemeta, filters and scores them, and Home shows its rows (New for you, Top picks, Because you watched X, <Genre> for you) as it will on the TV. The first refresh starts a few seconds after launch and Home reloads its rows when it finishes.
+
+```sh
+python3 -m mac.feed netflix-seed --profile 'Profile name' --output local-data/netflix-seed.json   # once, on the Mac
+dotnet run --project preview -- --live --data /tmp/my-preview --netflix-seed local-data/netflix-seed.json
+dotnet run --project preview -- --live --account          # sign in to Stremio in the preview; the library feeds the profile
+node mcp/tv-feedback.mjs > /tmp/tv-events.json             # optional: the TV's viewing events (read only, no --ack)
+dotnet run --project preview -- --live --feedback /tmp/tv-events.json
+```
+
+- `--netflix-seed FILE` loads the Netflix seed into the preview's store; `--feedback FILE` replaces the preview's event log with the TV's events; `--account` uses the app's own Stremio sign-in instead of the fixture library; `--data DIR` keeps this preview's store apart; `--no-discovery` shows the fixture feed instead.
+- `POST /discovery/refresh` rebuilds the rows now and returns the report (`curl -X POST -d '' http://127.0.0.1:5191/discovery/refresh`; the listener rejects a POST without a length); `GET /discovery/report` returns the last report (profile summary, candidate and filter counts, rows, playability, errors).
+- Playability is checked through the installed stream add-ons, as on the TV. Without a stream add-on nothing can answer, so every title shows.
+
 ## Keys
 
 The keyboard acts as the Samsung remote. The page also has a clickable remote.

@@ -446,21 +446,78 @@ namespace Ru7100.Core.Ui
                     BuildFirstEpisodes();
                 }, _ => { });
             }
-            if (Services.Recommendations != null)
-            {
-                Load(token => Services.Recommendations.GetAsync(token), items =>
-                {
-                    feed = (items ?? Array.Empty<RecommendationItem>()).Where(i => i?.Meta != null).ToList();
-                    SetRow("foryou", "For you", feed.Select(i => new Tile
-                    {
-                        Id = i.Meta.Id, Type = i.Meta.Type, Title = i.Meta.Name, Subtitle = i.Reason, Poster = i.Meta.Poster,
-                        Image = UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id)
-                    }).ToList(), TileStyle.Landscape);
-                    BuildFirstEpisodes();
-                    LoadShortEpisodes();
-                }, _ => { });
-            }
+            LoadFeed();
         }
+
+        private bool feedSubscribed;
+
+        /// The recommendation feed: one "For you" row, or, when the feed keeps its rows (the TV's discovery engine),
+        /// its first row in the "For you" place and the others after the Services row. Reloads when a new feed is stored.
+        private void LoadFeed()
+        {
+            if (Services.Recommendations == null)
+                return;
+            if (!feedSubscribed)
+            {
+                feedSubscribed = true;
+                Action changed = () => Services.Dispatcher?.Post(() => { if (!Lifetime.IsCancellationRequested) LoadFeed(); });
+                Services.RecommendationsChanged += changed;
+                Lifetime.Register(() => Services.RecommendationsChanged -= changed);
+            }
+            if (Services.Recommendations is IRecommendationRowsFeed rowsFeed)
+            {
+                Load(token => rowsFeed.GetRowsAsync(token), list => ApplyFeedRows(list ?? Array.Empty<RecommendationRowView>()), _ => { });
+                return;
+            }
+            Load(token => Services.Recommendations.GetAsync(token), items =>
+            {
+                feed = (items ?? Array.Empty<RecommendationItem>()).Where(i => i?.Meta != null).ToList();
+                SetRow("foryou", "For you", feed.Select(FeedTile).ToList(), TileStyle.Landscape);
+                BuildFirstEpisodes();
+                LoadShortEpisodes();
+            }, _ => { });
+        }
+
+        private static Tile FeedTile(RecommendationItem i) => new Tile
+        {
+            Id = i.Meta.Id, Type = i.Meta.Type, Title = i.Meta.Name, Subtitle = i.Reason, Poster = i.Meta.Poster,
+            Image = UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id)
+        };
+
+        private void ApplyFeedRows(IReadOnlyList<RecommendationRowView> list)
+        {
+            var shown = list.Where(r => r?.Items != null && r.Items.Any(i => i?.Meta != null)).ToList();
+            feed = shown.SelectMany(r => r.Items).Where(i => i?.Meta != null).ToList();
+            if (shown.Count == 0)
+                SetRow("foryou", "For you", Array.Empty<Tile>(), TileStyle.Landscape);
+            else
+                SetRow("foryou", shown[0].Title ?? "For you", RowTiles(shown[0]), TileStyle.Landscape);
+            var keys = shown.Skip(1).Select(r => "feed:" + r.Id).ToList();
+            foreach (var stale in order.Where(k => k.StartsWith("feed:", StringComparison.Ordinal) && !keys.Contains(k)).ToList())
+            {
+                order.Remove(stale);
+                rows.Remove(stale);
+            }
+            var at = order.IndexOf("services") + 1;
+            foreach (var row in shown.Skip(1))
+            {
+                var key = "feed:" + row.Id;
+                order.Remove(key);
+                order.Insert(Math.Min(at++, order.Count), key);
+                SetRow(key, row.Title, RowTiles(row));
+            }
+            BuildFirstEpisodes();
+            LoadShortEpisodes();
+        }
+
+        /// The "Your shows" row's reasons are short status labels ("New Season", "Season 3 · Jan 14"): shown as the
+        /// card's corner badge, like the New episodes row.
+        private static List<Tile> RowTiles(RecommendationRowView row) => row.Items.Where(i => i?.Meta != null).Select(i =>
+        {
+            var tile = FeedTile(i);
+            if (row.Id == "your-shows") tile.Badge = i.Reason;
+            return tile;
+        }).ToList();
 
         /// Shows with episodes that came out since the viewer last watched them (filled by the new-episodes check;
         /// kept between reloads so Continue watching keeps its labels at once).
