@@ -49,7 +49,7 @@ namespace Ru7100.Droid.Ui
         private long lastKeyAt = long.MinValue / 2;
         private bool restedFetchDone;
         private long nextTickAt;
-        private bool started, disposed;
+        private bool started, disposed, hidden;
         private bool firstFrameTraced, firstRenderTraced, firstFramePainted, introFrameRendered, preFlightCollected;
         private int lastBuiltNodes;
         private double lastHeavyMs = -1;
@@ -189,9 +189,34 @@ namespace Ru7100.Droid.Ui
                 nextTickAt += ShellTickEveryMs;
                 if (nextTickAt <= now)
                     nextTickAt = now + ShellTickEveryMs;
-                if (!disposed)
+                // Hidden (onStop) the loop rests, as a suspended TV app does, except while the launch intro still holds
+                // posted work (DrainHeld above releases it); SetHidden(false) starts it again.
+                if (!disposed && (!hidden || IntroHolding))
                     main.PostAtTime(tick, nextTickAt);
             }
+        }
+
+        private static bool IntroHolding
+        {
+            get
+            {
+                try { return AndroidDispatcher.Hold?.Invoke() == true; }
+                catch (Exception) { return false; }
+            }
+        }
+
+        /// Activity.OnStop / OnStart: the Activity now stays alive in the background after Back, so the 100 ms shell
+        /// tick stops while the window is hidden and restarts when it shows again.
+        public void SetHidden(bool value)
+        {
+            if (disposed || hidden == value)
+                return;
+            hidden = value;
+            if (value || !started)
+                return;
+            main.RemoveCallbacks(tick);
+            nextTickAt = NowMs + ShellTickEveryMs;
+            main.PostAtTime(tick, nextTickAt);
         }
 
         /// Frame timings and draw counts the stage collected since the last tick (one call, no per-frame managed code).

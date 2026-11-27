@@ -144,11 +144,14 @@ namespace Ru7100.Droid
             if (root != null && root.KeepScreenOn != on) root.KeepScreenOn = on;
         }
 
-        /// Back on Home: leave the app (the process and its warm engine stay cached for the next launch).
+        /// Back on Home: leave the app by moving the task back, as the TV lowers its window. The Activity, its UI host
+        /// and Home stay, so a relaunch is a resume (focus, rows and art as they were); onStop still saves and arms the
+        /// trim. Finishes only if the task could not be moved.
         internal void ExitToBackground()
         {
             AppProcess.ExitedWithBack();
-            Finish();
+            if (!MoveTaskToBack(true))
+                Finish();
         }
 
         /// Keeps the app open with the error on screen instead of silently returning to the launcher.

@@ -373,6 +373,7 @@ namespace Ru7100.Droid.App
             {
                 ui = new AndroidUiHost(owner, app.Ui, Path.Combine(data, "posters"), owner.ExitToBackground, trailers);
                 ui.Trace = Trace;
+                ui.SetHidden(stopped);   // built while the Activity is already hidden: the tick rests until onStart
                 owner.SetStage(ui.View);
                 app.AttachShell(ui.Shell);
                 devTools.Target = ui;
@@ -528,6 +529,7 @@ namespace Ru7100.Droid.App
             // A late onStop of an Activity already replaced by a new one must not arm the trim behind the visible app.
             if (owner != activity) return;
             stopped = true;
+            try { ui?.SetHidden(true); } catch (Exception error) { Trace("ui hidden: " + error.Message); }
             if (app == null) return;
             var host = app;
             Task pause = null;
@@ -563,6 +565,7 @@ namespace Ru7100.Droid.App
         {
             if (owner != activity) return;
             stopped = false;
+            try { ui?.SetHidden(false); } catch (Exception error) { Trace("ui shown: " + error.Message); }
             if (trimTask != null) MainLooper.Handler.RemoveCallbacks(trimTask);
             if (backgroundServicesStarted && opener != null) AcquireMulticast();
             if (app == null || !backgrounded) return;
@@ -617,8 +620,9 @@ namespace Ru7100.Droid.App
             }
         }
 
-        /// Back on Home (the shell asked to exit): the Activity finishes and the process stays cached, so the next
-        /// launch reuses this composition (no services rebuilt, the torrent engine still warm).
+        /// Back on Home (the shell asked to exit): the task moves back with the Activity kept, so the next launch
+        /// resumes it; if the system destroys it meanwhile, a new Activity reuses this composition (no services rebuilt,
+        /// the torrent engine still warm).
         public static void ExitedWithBack() => RunEvent("back: to background");
 
         /// Main thread. Releases what is idle first (trailer, a finished player's decoder, prefetches, idle torrent
