@@ -332,15 +332,25 @@ namespace Ru7100.Core.Discovery
                 {
                     Id = i.Id, Type = i.Type, Name = Cut(i.Name, RecommendationLimits.MaxName),
                     Poster = i.Poster != null && i.Poster.Length <= RecommendationLimits.MaxUrl ? i.Poster : null,
-                    Reason = Cut(i.Reason, RecommendationLimits.MaxReason), Score = i.Score, ReasonKey = i.ReasonKey, ReasonArgs = i.ReasonArgs,
+                    Reason = Cut(i.Reason, RecommendationLimits.MaxReason), Score = i.Score,
+                    ReasonKey = Key(i.ReasonKey, i.ReasonArgs), ReasonArgs = Key(i.ReasonKey, i.ReasonArgs) == null ? null : Args(i.ReasonArgs),
                 }).ToList();
                 if (items.Count == 0) continue;
                 total += items.Count;
-                result.Add(new RecommendationRow { Id = Cut(row.Id, 40), Title = Cut(row.Title, RecommendationLimits.MaxTitle), TitleKey = row.TitleKey, TitleArgs = row.TitleArgs, Items = items });
+                result.Add(new RecommendationRow { Id = Cut(row.Id, 40), Title = Cut(row.Title, RecommendationLimits.MaxTitle),
+                    TitleKey = Key(row.TitleKey, row.TitleArgs), TitleArgs = Key(row.TitleKey, row.TitleArgs) == null ? null : Args(row.TitleArgs), Items = items });
             }
             return result;
         }
 
         private static string Cut(string s, int max) => s == null || s.Length <= max ? s : s.Substring(0, max - 1).TrimEnd() + "…";
+
+        // Translation keys within the API's limits, so a snapshot read back through recommendations.set passes: a key
+        // that does not fit (or has too many arguments) is dropped and the English text is shown instead.
+        private static string Key(string key, string[] args) =>
+            key == null || key.Length > RecommendationLimits.MaxKey || (args?.Length ?? 0) > RecommendationLimits.MaxArgs ? null : key;
+
+        private static string[] Args(string[] args) =>
+            args?.Select(a => Cut(a ?? "", RecommendationLimits.MaxArg)).ToArray();
     }
 }
