@@ -19,8 +19,8 @@
     <Compile Include="../devhost/Protocol/**/*.cs" LinkBase="devhost" />
   </ItemGroup>
   <ItemGroup>
-    <!-- The tests describe the public build: language packs dropped into core/Ui/Strings (a private build) are left out
-         of the registry here (StringTableTests still parses each one). -->
+    <!-- The tests describe the repository's own build (English only): language packs added to core/Ui/Strings are left
+         out of the registry here (StringTableTests still parses each one). -->
     <RuntimeHostConfigurationOption Include="Ru7100.Ui.IgnoreEmbeddedLanguagePacks" Value="true" />
   </ItemGroup>
 </Project>

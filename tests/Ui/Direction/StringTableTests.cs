@@ -37,8 +37,8 @@ namespace Ru7100.Tests.Ui.Direction
             Assert.Empty(wrong);
         }
 
-        /// The tests see the public build (English only) even when a pack has been dropped in for a private build, and
-        /// every embedded pack still has to parse.
+        /// The tests see the repository's own build (English only) even when a pack has been added, and every embedded
+        /// pack still has to parse.
         [Fact]
         public void TestsSeeEnglishOnlyAndEveryEmbeddedPackParses()
         {

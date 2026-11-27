@@ -2,7 +2,7 @@
 
 English is built in: its text is written inline at every `Tr.T` / `Tr.F` / `Tr.P` / `Tr.Ref` call. Any other UI language
 is a JSON pack in this folder named `<code>.json`. `core/Core.props` embeds every pack as `ui-strings.<code>.json` in
-each app that compiles the core, and Settings offers the language once a pack exists. Public builds ship none.
+each app that compiles the core, and Settings offers the language once a pack exists. This repository ships none.
 
 `scripts/strings-extract.sh` writes a template with every id and its English text. Pack fields:
 
@@ -19,6 +19,6 @@ Packs are parsed once on a worker when settings load, and a host's system locale
 for that. On a cold start the launch intro waits up to `LaunchIntro.LanguageWaitMs` for the saved language, so a
 right-to-left choice never flips the layout in the middle of the intro.
 
-The tests describe the public build: `tests/Core.Tests.csproj` sets the runtime switch
-`Ru7100.Ui.IgnoreEmbeddedLanguagePacks`, so a pack dropped in here leaves their results unchanged. They still parse every
+The tests describe the repository's own build (English only): `tests/Core.Tests.csproj` sets the runtime switch
+`Ru7100.Ui.IgnoreEmbeddedLanguagePacks`, so a pack added here leaves their results unchanged. They still parse every
 embedded pack (`StringTableTests`), and the test-only pseudo pack covers the right-to-left layout.

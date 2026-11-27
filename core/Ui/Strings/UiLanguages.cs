@@ -91,8 +91,8 @@ namespace Ru7100.Core.Ui
         private static bool startupSettled;
         private static bool? hasEmbeddedResources;
 
-        /// Runtime switch (runtimeconfig) that leaves embedded packs out: the tests describe the public build, so a pack
-        /// dropped into core/Ui/Strings for a private build does not change what they see.
+        /// Runtime switch (runtimeconfig) that leaves embedded packs out: the tests describe the repository's own build
+        /// (English only), so a pack added to core/Ui/Strings does not change what they see.
         public const string IgnoreEmbeddedSwitch = "Ru7100.Ui.IgnoreEmbeddedLanguagePacks";
 
         /// Problems met while loading embedded packs (a malformed file is skipped, never fatal).
