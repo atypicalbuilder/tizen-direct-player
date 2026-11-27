@@ -88,8 +88,9 @@ namespace Ru7100.Droid.App
         public static Media3PlayerBackend Player => player;
         public static AppHost App => app;
 
-        /// The process already has its services: a new Activity attaches at once and needs no launch splash.
-        public static bool Warm => servicesReady;
+        /// The process has already shown its UI (services built, intro started): a new Activity attaches at once and
+        /// needs no launch splash.
+        public static bool Warm => introStarted;
 
         private static DateTime SafeProcessStart()
         {
@@ -697,13 +698,14 @@ namespace Ru7100.Droid.App
 
         private static readonly object crashGate = new object();
         private static readonly List<Exception> recentCrashes = new List<Exception>();
-        private static string lastCrashKey;
+        private static string lastFatalKey;
         private static long lastCrashAt = long.MinValue;
 
         /// True when `error` (or an exception it wraps, such as the managed exception inside a JavaProxyThrowable) was
-        /// already written, or when the same exception type and message were written in the last two seconds (a Java
-        /// copy of a managed crash is a different object).
-        private static bool IsRepeatCrash(object error)
+        /// already written, or, between fatal kinds only, when the same exception type and message were written in the
+        /// last two seconds (a Java copy of a managed crash is a different object). A non-fatal record never hides a
+        /// fatal one by that rule.
+        private static bool IsRepeatCrash(object error, bool fatal)
         {
             if (!(error is Exception exception))
                 return false;
@@ -716,11 +718,14 @@ namespace Ru7100.Droid.App
             lock (crashGate)
             {
                 var seen = chain.Any(e => recentCrashes.Any(r => ReferenceEquals(r, e)))
-                    || (key == lastCrashKey && now - lastCrashAt < 2000);
+                    || (fatal && key == lastFatalKey && now - lastCrashAt < 2000);
                 recentCrashes.AddRange(chain);
                 if (recentCrashes.Count > 32) recentCrashes.RemoveRange(0, recentCrashes.Count - 32);
-                lastCrashKey = key;
-                lastCrashAt = now;
+                if (fatal)
+                {
+                    lastFatalKey = key;
+                    lastCrashAt = now;
+                }
                 return seen;
             }
         }
@@ -755,7 +760,7 @@ namespace Ru7100.Droid.App
         {
             // The same crash can arrive through more than one hook (AppDomain, AndroidEnvironment, the Java thread
             // handler), wrapped differently each time: write it once.
-            if (IsRepeatCrash(error))
+            if (IsRepeatCrash(error, kind.StartsWith("unhandled", StringComparison.Ordinal)))
                 return;
             try
             {

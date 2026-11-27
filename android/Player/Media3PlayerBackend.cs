@@ -1096,7 +1096,15 @@ namespace Ru7100.Droid.Player
             }
             var post = Post;
             if (MainLooper.IsCurrent || post == null) MainLooper.Run(Run);
-            else post(Run);
+            else PostOrFallback(post, Run);
+        }
+
+        /// A dispatcher that throws (not yet available) must never lose a command or, from an awaiter, end the
+        /// process: the work then goes to the main looper directly.
+        private static void PostOrFallback(Action<Action> post, Action work)
+        {
+            try { post(work); }
+            catch (Exception) { MainLooper.Handler.Post(work); }
         }
 
         /// The first hop of OpenAsync / SeekAsync onto the main thread, through Post like OnMain.
@@ -1110,7 +1118,7 @@ namespace Ru7100.Droid.Player
             public bool IsCompleted => MainLooper.IsCurrent;
             public void OnCompleted(Action continuation)
             {
-                if (post != null) post(continuation);
+                if (post != null) PostOrFallback(post, continuation);
                 else MainLooper.Handler.Post(continuation);
             }
             public void GetResult() { }
