@@ -498,59 +498,73 @@ namespace Ru7100.Droid.App
 
         // ---------------- lifecycle (main thread) ----------------
 
-        /// Activity.OnPause (Home, another app, a system panel over us): nothing should play unseen. Like the TV's
-        /// OnPause: hide the trailer, pause and save the session.
+        /// Activity.OnPause. Also fires for a transient overlay that leaves the video visible (Assistant, a system
+        /// panel), so playback is left alone here (Media3's audio focus covers a speaking Assistant); the session pauses
+        /// on onStop, when the window is really hidden, as the TV's OnPause does. Only the trailer goes now.
         public static void OnBackground(MainActivity owner)
         {
             if (app == null || owner != activity) return;
-            backgrounded = true;
-            player.InBackground = true;
-            RunEvent("background rss=" + ProcessInfo.ReadRssMb() + "MB");
-            try { trailers?.Hide(); } catch (Exception) { }   // no trailer sound behind the launcher
-            _ = app.PauseForBackgroundAsync(CancellationToken.None);
+            try { trailers?.Hide(); } catch (Exception) { }   // no trailer sound behind a panel or the launcher
         }
 
-        /// Activity.OnResume: back in front. The session reopens its source if the decoder was taken meanwhile.
+        /// Activity.OnResume: nothing to do; the session reconciles on onStart.
         public static void OnForeground(MainActivity owner)
         {
-            if (app == null || !backgrounded || owner != activity) return;
-            backgrounded = false;
-            player.InBackground = false;
-            RunEvent("foreground");
-            Trace("resume" + (trimmed ? " (after trim)" : "") + ": rss " + ProcessInfo.ReadRssMb() + " MB");
-            try { ui?.Invalidate(); } catch (Exception error) { Trace("ui invalidate: " + error.Message); }
-            _ = app.ResumeFromBackgroundAsync(CancellationToken.None);
         }
 
-        /// Activity.OnStop: no longer visible. Android may end the process from here without another callback, so the
-        /// TV's terminate work (save the session so it stays restorable, flush history, settings and feedback) runs
-        /// now, off the main thread; after TrimDelay hidden, idle resources go back to the system.
+        /// Activity.OnStop: no longer visible. Like the TV's OnPause: hide the trailer, pause and save the session, so
+        /// nothing plays unseen. Android may end the process from here without another callback, so the TV's terminate
+        /// work (save the session so it stays restorable, flush history, settings and feedback) runs now, off the main
+        /// thread; after TrimDelay hidden, idle resources go back to the system.
         public static void OnStopped(MainActivity owner)
         {
             // A late onStop of an Activity already replaced by a new one must not arm the trim behind the visible app.
             if (owner != activity) return;
             stopped = true;
             if (app == null) return;
+            var host = app;
+            Task pause = null;
+            if (!backgrounded)
+            {
+                backgrounded = true;
+                player.InBackground = true;
+                RunEvent("background rss=" + ProcessInfo.ReadRssMb() + "MB");
+                try { trailers?.Hide(); } catch (Exception) { }
+                // Started here so SetBackground(true) applies at once; the flush below waits for its save.
+                pause = host.PauseForBackgroundAsync(CancellationToken.None);
+            }
             trimmed = false;
             trimTask = trimTask ?? new LoopRunnable(() => { if (stopped) Trim("background"); });
             MainLooper.Handler.RemoveCallbacks(trimTask);
             MainLooper.Handler.PostDelayed(trimTask, (long)TrimDelay.TotalMilliseconds);
-            var host = app;
             Task.Run(async () =>
             {
+                if (pause != null)
+                {
+                    try { await pause.ConfigureAwait(false); }
+                    catch (Exception error) { Trace("background pause: " + error.Message); }
+                }
                 try { await host.ShutdownAsync(CancellationToken.None).ConfigureAwait(false); }
                 catch (Exception error) { Trace("shutdown flush: " + error.Message); }
                 FlushPlaybackTrace();
             });
         }
 
-        /// Activity.OnStart.
+        /// Activity.OnStart: visible again (the TV's OnResume). The session reopens its source if the decoder was taken
+        /// meanwhile.
         public static void OnStarted(MainActivity owner)
         {
             if (owner != activity) return;
             stopped = false;
             if (trimTask != null) MainLooper.Handler.RemoveCallbacks(trimTask);
             if (backgroundServicesStarted && opener != null) AcquireMulticast();
+            if (app == null || !backgrounded) return;
+            backgrounded = false;
+            player.InBackground = false;
+            RunEvent("foreground");
+            Trace("resume" + (trimmed ? " (after trim)" : "") + ": rss " + ProcessInfo.ReadRssMb() + " MB");
+            try { ui?.Invalidate(); } catch (Exception error) { Trace("ui invalidate: " + error.Message); }
+            _ = app.ResumeFromBackgroundAsync(CancellationToken.None);
         }
 
         /// ComponentCallbacks2.OnTrimMemory. UI_HIDDEN needs nothing extra (OnStop's timer covers it); BACKGROUND trims

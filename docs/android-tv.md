@@ -49,7 +49,7 @@ One project, `android/` (`net10.0-android`, `SupportedOSPlatformVersion` 26, `Ru
 
 | Android piece | Replaces | Notes |
 |---|---|---|
-| `MainActivity` + `AndroidUiHost` | `probe/Program.cs` composition, `TvUiHost` | Builds `AppHost` with an `AppPlatform`, runs the frame loop on `Choreographer` while `UiAnimator.IsAnimating`, posts work with a `Handler` (`IUiDispatcher`), pauses and saves on `onPause` like Home/Source on Tizen |
+| `MainActivity` + `AndroidUiHost` | `probe/Program.cs` composition, `TvUiHost` | Builds `AppHost` with an `AppPlatform`, runs the frame loop on `Choreographer` while `UiAnimator.IsAnimating`, posts work with a `Handler` (`IUiDispatcher`), pauses and saves on `onStop` like Home/Source on Tizen (`onPause` only hides the trailer: it also fires for overlays such as Assistant) |
 | `CanvasFramePainter` | `ElmFramePainter` | A full-screen `View` drawing `UiFrame` nodes with `android.graphics` (Skia underneath): rounded rects, `LinearGradient`, bitmaps with crop/contain, tinted glyphs, shadows, text with `StaticLayout`. The view scales the 1920 × 1080 frame to the surface. Paint objects, text layouts and bitmaps are cached by node key and reused; nothing is created per frame for a node that did not change |
 | `AndroidImageLoader` | EvasImage loading in the painter | Uses the shared `PosterCache` for downloads; decodes on a worker thread with `inSampleSize` to the node size, never on the UI thread during navigation |
 | `AndroidKeys` | `RemoteKey.FromTizen` | `KeyEvent` codes → `RemoteKey` (D-pad, Center/Enter, Back, media keys, channel keys, colour keys). Back is consumed by the app; Home leaves it |
