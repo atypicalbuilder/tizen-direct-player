@@ -37,12 +37,34 @@ namespace Ru7100.Tests.Ui.Direction
             Assert.Empty(wrong);
         }
 
+        /// The tests see the public build (English only) even when a pack has been dropped in for a private build, and
+        /// every embedded pack still has to parse.
         [Fact]
-        public void PublicBuildShipsEnglishOnly()
+        public void TestsSeeEnglishOnlyAndEveryEmbeddedPackParses()
         {
-            var dir = Path.Combine(RepoPaths.Root, "core", "Ui", "Strings");
-            Assert.Empty(Directory.GetFiles(dir, "*.json"));
+            Assert.True(AppContext.TryGetSwitch(UiLanguages.IgnoreEmbeddedSwitch, out var ignored) && ignored);
             Assert.Empty(UiLanguages.LoadErrors);
+            var assembly = typeof(UiLanguages).Assembly;
+            foreach (var name in UiLanguages.EmbeddedResourceNames())
+            {
+                using (var stream = assembly.GetManifestResourceStream(name))
+                using (var reader = new StreamReader(stream))
+                {
+                    var pack = UiLanguagePack.Parse(reader.ReadToEnd());
+                    Assert.Equal(UiLanguages.ResourcePrefix + pack.Code + ".json", name);
+                    Assert.False(string.IsNullOrWhiteSpace(pack.NativeName), name + " needs a nativeName");
+                    Assert.All(pack.Keyboards, k => Assert.NotEmpty(k.Rows));
+                }
+            }
+        }
+
+        [Fact]
+        public void APackNeverBreaksTheKeyboard()
+        {
+            var pack = UiLanguagePack.Parse("{\"code\":\"zz\",\"keyboards\":[{\"id\":\"a\",\"rows\":[\"abc\",\"\",\"  \",null]},{\"id\":\"b\",\"rows\":[]},{\"id\":\"c\"},null,{\"rows\":[\"x\"]}]}");
+            var keyboard = Assert.Single(pack.Keyboards);
+            Assert.Equal("a", keyboard.Id);
+            Assert.Equal(new[] { "abc" }, keyboard.Rows);
         }
 
         /// scripts/strings-extract.sh: writes the translator template to DIRECT_STRINGS_OUT.

@@ -13,3 +13,11 @@ each app that compiles the core, and Settings offers the language once a pack ex
 - `daysShort` (Sunday first), `monthsShort`, `dateFormat` (`{d}`, `{dd}`, `{M}`, `{MM}`, `{MMM}`, `{yyyy}`).
 - `keyboards`: extra on-screen letter grids `{ "id", "nativeName", "rtl", "rows": ["abcdefg", ...] }`, rows in reading
   order with one character per key. Search shows a key to switch scripts when more than one exists.
+
+Packs are parsed once on a worker when settings load, and a host's system locale tag (`UiServices.SystemLocale`) waits
+for that. On a cold start the launch intro waits up to `LaunchIntro.LanguageWaitMs` for the saved language, so a
+right-to-left choice never flips the layout in the middle of the intro.
+
+The tests describe the public build: `tests/Core.Tests.csproj` sets the runtime switch
+`Ru7100.Ui.IgnoreEmbeddedLanguagePacks`, so a pack dropped in here leaves their results unchanged. They still parse every
+embedded pack (`StringTableTests`), and the test-only pseudo pack covers the right-to-left layout.
