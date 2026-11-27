@@ -134,6 +134,10 @@ namespace Ru7100.Core.Ui
 
         public static string Url(string name) => GlyphScheme + name;
 
+        /// The glyph a mirrored (right-to-left) layout draws instead: the left and right chevrons swap. Media glyphs
+        /// (play, rewind, next...) keep tape direction and the logo keeps its shape. Returns `name` itself otherwise.
+        public static string MirrorName(string name) => name == Left ? Right : name == Right ? Left : name;
+
         public static bool IsGlyph(string url, out string name)
         {
             name = url != null && url.StartsWith(GlyphScheme, StringComparison.Ordinal) ? url.Substring(GlyphScheme.Length) : null;

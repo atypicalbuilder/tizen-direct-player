@@ -113,7 +113,7 @@ namespace Ru7100.Core.Ui
             if (token.IsCancellationRequested)
                 return null;
             if (error == null || IsTimeout(error))
-                return new TimeoutException("The server took too long to answer. Try again in a moment.", error);
+                return new TimeoutException(Tr.T("error.timeout", "The server took too long to answer. Try again in a moment."), error);
             return error;
         }
 
@@ -289,7 +289,7 @@ namespace Ru7100.Core.Ui
         }
 
         /// Back on Home (nothing left to go back to) shows this; a second Back within ExitConfirmMs leaves the app.
-        public const string ExitHint = "Press Back again to exit";
+        public static string ExitHint => Tr.T("shell.exit-hint", "Press Back again to exit");
         public const int ExitConfirmMs = 3000;
         private long exitArmedUntilMs = long.MinValue;
 
@@ -348,7 +348,8 @@ namespace Ru7100.Core.Ui
             lastKey = key;
             lastKeyMs = now;
             Services.LastInteractionMs = now;
-            var press = new KeyPress(key, repeatCount, now);
+            // Logical key: a right-to-left UI swaps Left and Right (layouts are mirrored); repeats count physical keys.
+            var press = new KeyPress(Tr.Rtl ? Logical(key) : key, repeatCount, now, key);
             if (key != RemoteKey.Back)
                 exitArmedUntilMs = long.MinValue;   // any other key: the next Back asks again
 
@@ -397,9 +398,19 @@ namespace Ru7100.Core.Ui
             return handled;
         }
 
+        /// Left and Right swapped (a right-to-left UI); other keys unchanged.
+        public static RemoteKey Logical(RemoteKey key) => key == RemoteKey.Left ? RemoteKey.Right : key == RemoteKey.Right ? RemoteKey.Left : key;
+
+        private int languageVersion = Tr.Version;
+
         public void Tick()
         {
             var now = NowMs;
+            if (languageVersion != Tr.Version)
+            {
+                languageVersion = Tr.Version;   // the language changed (possibly from a worker at start-up): repaint
+                MarkChanged();
+            }
             if (Toast != null && now >= toastUntilMs)
             {
                 Toast = null;

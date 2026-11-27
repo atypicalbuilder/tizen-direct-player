@@ -120,9 +120,23 @@ namespace Ru7100.Core.Ui
         public string Background { get; set; } = UiTheme.Background;
         /// The frame was laid out for a right-to-left UI language (screen slides come from the left).
         public bool Rtl { get; set; }
+        /// Tr.Version when the frame was built. When it differs from the previous frame's (the language changed),
+        /// animators jump: every node lands at once, with no glide or screen slide.
+        public int LanguageVersion { get; set; }
         /// Changes when the visible screen changes; the animator plays a screen transition.
         public string ScreenKey { get; set; }
         public List<UiNode> Nodes { get; } = new List<UiNode>();
+
+        /// Declared extents of rigid mirror groups (UiDirection): a group whose members come and go (a seek bubble, a
+        /// partial fill) still moves as the whole block. A field, not a property, so frame serializers skip it.
+        internal Dictionary<string, (int Min, int Max)> GroupBounds;
+
+        /// Declares the horizontal extent [x, x + w] of a rigid mirror group for this frame.
+        public void DeclareMirrorGroup(string group, int x, int w)
+        {
+            GroupBounds = GroupBounds ?? new Dictionary<string, (int Min, int Max)>();
+            GroupBounds[group] = (x, x + w);
+        }
 
         public UiNode Box(string key, int x, int y, int w, int h, string fill)
         {

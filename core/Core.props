@@ -8,6 +8,9 @@
     <Compile Include="$(MSBuildThisFileDirectory)**/*.cs" Exclude="$(MSBuildThisFileDirectory)obj/**;$(MSBuildThisFileDirectory)bin/**" LinkBase="core" />
     <!-- Tizen 5.0 (RU7100) ships Newtonsoft.Json 12.0.0.0 in its platform framework and always loads that copy,
          so building against 13.x crashes at startup with FileLoadException. Keep this on 12.0.x. -->
+    <!-- UI language packs (UiLanguages): every JSON file dropped into core/Ui/Strings ships in every app that
+         compiles the core, as the resource "ui-strings.<code>.json". English needs none (its text is inline). -->
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)Ui/Strings/*.json" LogicalName="ui-strings.%(Filename).json" WithCulture="false" LinkBase="core/Ui/Strings" />
     <PackageReference Include="Newtonsoft.Json" Version="$(Ru7100NewtonsoftVersion)" />
   </ItemGroup>
 </Project>

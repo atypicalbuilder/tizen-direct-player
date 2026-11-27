@@ -58,6 +58,9 @@ namespace Ru7100.Core.Ui
                 LineIn(frame, "toast:text", (UiFrame.Width - w) / 2 + 32, ty, th, w - 64, shell.Toast, UiScale.Body, align: UiAlign.Center);
                 Animate(frame, start, UiEnter.SlideUp, 200);
             }
+            // Text directions, and for a right-to-left UI the mirrored positions (layouts above are authored left to right).
+            frame.LanguageVersion = Tr.Version;
+            UiDirection.Apply(frame, Tr.Rtl);
             return frame;
         }
 
@@ -189,25 +192,25 @@ namespace Ru7100.Core.Ui
             var kbX = (UiFrame.Width - KeyboardWidth(cellW, gap)) / 2;
             Keyboard(f, "kb", vm.Keyboard, !vm.Busy, kbX, kbTop, cellW, cellH, gap);
             if (vm.Busy)
-                Line(f, "entry:busy", M, kbTop, kbX - M - 24, "Working…", UiScale.Body, UiTheme.TextDim);
+                Line(f, "entry:busy", M, kbTop, kbX - M - 24, Tr.T("entry.working", "Working…"), UiScale.Body, UiTheme.TextDim);
         }
 
         // ---- Sign-in, add-ons, queue ----
 
         private static void SignIn(UiFrame f, SignInViewModel vm)
         {
-            var y = Header(f, "Sign in to Stremio");
-            Line(f, "signin:step1", M, y, CW, "1. On your phone or computer, open:", UiScale.Body, UiTheme.TextDim);
+            var y = Header(f, Tr.T("signin.title", "Sign in to Stremio"));
+            Line(f, "signin:step1", M, y, CW, Tr.T("signin.step1", "1. On your phone or computer, open:"), UiScale.Body, UiTheme.TextDim);
             y += UiScale.LineH(UiScale.Body) + 8;
             Line(f, "signin:link", M, y, CW, vm.Link ?? "…", UiScale.Title, bold: true);
             y += UiScale.LineH(UiScale.Title) + 24;
-            Line(f, "signin:step2", M, y, CW, "2. Enter this code:", UiScale.Body, UiTheme.TextDim);
+            Line(f, "signin:step2", M, y, CW, Tr.T("signin.step2", "2. Enter this code:"), UiScale.Body, UiTheme.TextDim);
             y += UiScale.LineH(UiScale.Body) + 16;
             const int codeSize = 120, codeH = 210;
             f.Box("signin:codebg", M, y, 900, codeH, UiTheme.Panel).R(UiTheme.RadiusPanel);
             LineIn(f, "signin:code", M, y, codeH, 900, vm.Code ?? (vm.Error == null ? "…" : "—"), codeSize, bold: true, align: UiAlign.Center);
             y += codeH + 32;
-            Line(f, "signin:wait", M, y, CW, vm.SignedIn ? "Signed in" : "Waiting for approval. This screen updates on its own.", UiScale.Body, UiTheme.TextDim);
+            Line(f, "signin:wait", M, y, CW, vm.SignedIn ? Tr.T("signin.done", "Signed in") : Tr.T("signin.waiting", "Waiting for approval. This screen updates on its own."), UiScale.Body, UiTheme.TextDim);
             y += UiScale.LineH(UiScale.Body) + 32;
             var x = M;
             for (var i = 0; i < vm.Buttons.Count; i++)
@@ -220,7 +223,7 @@ namespace Ru7100.Core.Ui
 
         private static void Addons(UiFrame f, AddonsViewModel vm)
         {
-            var top = Header(f, "Add-ons", vm.Loading ? "Loading…" : vm.Addons.Count + " installed");
+            var top = Header(f, Tr.T("addons.title", "Add-ons"), vm.Loading ? Tr.T("common.loading", "Loading…") : Tr.P("addons.installed", vm.Addons.Count, one: "{0} installed", other: "{0} installed"));
             const int rowH = 124;
             var visible = (UiScale.Bottom - top + 12) / rowH;
             var count = vm.Addons.Count + 1;
@@ -234,7 +237,7 @@ namespace Ru7100.Core.Ui
                 var color = focused ? UiTheme.TextOnFocus : UiTheme.Text;
                 if (i == 0)
                 {
-                    LineIn(f, key + ":name", M + 32, y, rowH - 12, CW - 64, "+ Install add-on from URL", UiScale.Body, color, true);
+                    LineIn(f, key + ":name", M + 32, y, rowH - 12, CW - 64, Tr.T("addons.install-url", "+ Install add-on from URL"), UiScale.Body, color, true);
                     continue;
                 }
                 var a = vm.Addons[i - 1];
@@ -246,7 +249,8 @@ namespace Ru7100.Core.Ui
         private static void Queue(UiFrame f, QueueViewModel vm)
         {
             var q = vm.Queue;
-            var top = Header(f, "Queue", vm.Loading ? "Loading…" : q.Items.Count == 0 ? "The queue is empty. Add episodes from a show's page." : q.Items.Count + " items · " + q.Status) - 8;
+            var top = Header(f, Tr.T("queue.title", "Queue"), vm.Loading ? Tr.T("common.loading", "Loading…") : q.Items.Count == 0 ? Tr.T("queue.empty", "The queue is empty. Add episodes from a show's page.")
+                : Tr.P("queue.count", q.Items.Count, one: "{0} items · {1}", other: "{0} items · {1}", two: null, QueueViewModel.StatusText(q.Status))) - 8;
             var x = M;
             for (var i = 0; i < vm.Buttons.Count; i++)
             {
@@ -267,7 +271,8 @@ namespace Ru7100.Core.Ui
                 var key = "queue:item:" + i;
                 f.Box(key + ":bg", M, y, CW, rowH - 12, focused ? UiTheme.Focus : UiTheme.Panel).R(UiTheme.RadiusCard);
                 var current = i == q.CurrentIndex && (q.Status == "playing" || q.Status == "paused");
-                var text = (current ? "Now: " : (i + 1) + ". ") + item.Name + "  " + UiFormat.Episode(item.Season, item.Episode) + (string.IsNullOrEmpty(item.Title) ? "" : " · " + item.Title);
+                var episode = UiFormat.Episode(item.Season, item.Episode) + (string.IsNullOrEmpty(item.Title) ? "" : " · " + item.Title);
+                var text = current ? Tr.F("queue.now", "Now: {0}  {1}", item.Name, episode) : Tr.F("queue.item", "{0}. {1}  {2}", i + 1, item.Name, episode);
                 LineIn(f, key + ":text", M + 32, y, rowH - 12, CW - 64, text, UiScale.Body, focused ? UiTheme.TextOnFocus : i < q.CurrentIndex ? UiTheme.TextDim : UiTheme.Text, current);
             }
         }
