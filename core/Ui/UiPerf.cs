@@ -122,6 +122,10 @@ namespace Ru7100.Core.Ui
 
         private long renders;
 
+        /// The host's loop rested on purpose (the app was hidden): the next beat starts a new baseline instead of
+        /// counting the rest as a stall.
+        public void RestartHeartbeat() => lastBeatMs = -1;
+
         public void Reset()
         {
             System.Threading.Interlocked.Exchange(ref renders, 0);

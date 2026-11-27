@@ -310,6 +310,13 @@ namespace Ru7100.Tests.Ui
             Assert.Contains("hero:bg:tt1 1920x1080", text);
             perf.Reset();
             Assert.Equal(0, perf.Stalls);
+            // A loop that rested on purpose (the app hidden) starts a new baseline: the rest is not a stall.
+            perf.Heartbeat(now, 33.3);
+            perf.RestartHeartbeat();
+            now += 60_000;
+            perf.Heartbeat(now, 33.3);
+            perf.Heartbeat(now + 33.3, 33.3);
+            Assert.Equal(0, perf.Stalls);
         }
 
         [Fact]

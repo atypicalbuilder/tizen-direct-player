@@ -220,6 +220,7 @@ namespace Ru7100.Droid.Ui
             if (value || !started)
                 return;
             main.RemoveCallbacks(tick);
+            Perf.RestartHeartbeat();   // the rest is not a stall
             nextTickAt = NowMs + ShellTickEveryMs;
             main.PostAtTime(tick, nextTickAt);
         }
