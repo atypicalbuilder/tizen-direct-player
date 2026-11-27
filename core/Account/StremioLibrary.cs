@@ -45,7 +45,13 @@ namespace Ru7100.Core.Account
             this.catalog = catalog;
             this.now = now ?? (() => DateTimeOffset.UtcNow);
             outbox = new OutboxQueue(store, AccountKeys.StremioOutbox, ApplyRemoteAsync, LibraryOps.CanReplace);
-            if (auth is StremioAccount account) account.SignedOut += (sender, args) => ResetMemory();
+            if (auth is StremioAccount account)
+            {
+                account.SignedOut += (sender, args) => ResetMemory();
+                // Just linked: the next read waits for the account's library instead of serving the TV's own copy, so
+                // Home shows the account's rows as soon as the sign-in screen closes.
+                account.SignedIn += (sender, args) => { fetchedThisRun = false; fetchBeforeServing = true; };
+            }
         }
 
         /// Drops the cached library and every queued write (memory and store).
@@ -105,18 +111,20 @@ namespace Ru7100.Core.Account
         /// Raw libraryItem objects (removed ones included), with pending writes overlaid.
         private Task launchRefresh;
         private bool fetchedThisRun;
+        private bool fetchBeforeServing;
 
         public async Task<IReadOnlyList<JObject>> GetAllRawAsync(CancellationToken token)
         {
             await EnsureLoadedAsync(token).ConfigureAwait(false);
-            if (!fetchedThisRun)
+            if (!fetchedThisRun && !fetchBeforeServing)
             {
                 // Launch: serve the saved library at once (Continue watching shows without waiting for Stremio) and
-                // refresh it from Stremio behind it; later calls see the refreshed copy.
+                // refresh it from Stremio behind it; later calls see the refreshed copy. A refresh that failed (offline,
+                // or not signed in yet) is tried again behind the next read, so the library catches up without a restart.
                 var cached = Overlay(null);
                 if (cached.Count > 0)
                 {
-                    if (launchRefresh == null)
+                    if (launchRefresh == null || launchRefresh.IsCompleted)
                         launchRefresh = Task.Run(async () =>
                         {
                             try { await FetchAllSharedAsync(CancellationToken.None).ConfigureAwait(false); }
@@ -125,6 +133,7 @@ namespace Ru7100.Core.Account
                     return cached;
                 }
             }
+            fetchBeforeServing = false;   // one wait only: if this fetch fails, later reads serve the saved copy again
             await FetchAllSharedAsync(token).ConfigureAwait(false);
             return Overlay(null);
         }

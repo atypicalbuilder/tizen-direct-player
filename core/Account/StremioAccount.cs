@@ -107,8 +107,12 @@ namespace Ru7100.Core.Account
             authKey = key;
             loaded = true;
             InvalidateAddonCache();
+            SignedIn?.Invoke(this, EventArgs.Empty);
             return true;
         }
+
+        /// Raised after a link completes so a live StremioLibrary fetches the account's library on its next read.
+        public event EventHandler SignedIn;
 
         bool PendingOrExpired(string code, DateTimeOffset? createdAt)
         {

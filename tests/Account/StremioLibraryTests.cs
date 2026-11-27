@@ -390,6 +390,47 @@ namespace Ru7100.Core.Tests.Account
         }
 
         [Fact]
+        public async Task SigningInAfterSignedOutPlaysFetchesTheAccountLibrary()
+        {
+            // The TV played titles while signed out: they live only as queued writes on top of an empty saved copy.
+            auth.Key = null;
+            server.Items["tt0111161"] = Parse(@"{""_id"":""tt0111161"",""name"":""The Shawshank Redemption"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""state"":{""timesWatched"":0}}");
+            var library = Library();
+            await library.AddAsync(Metas.Movie("tt9", "Nine"), CancellationToken.None);
+            Assert.Equal("Nine", (await library.GetAllAsync(CancellationToken.None)).Single().Name);   // shown from the TV's own writes
+            await Task.Delay(50);   // the launch refresh behind that read fails: not signed in
+
+            // Linking the account must bring its library in without restarting the app.
+            auth.Key = "key-1";
+            var names = new List<string>();
+            for (var i = 0; i < 100 && names.Count < 2; i++)
+            {
+                names = (await library.GetAllAsync(CancellationToken.None)).Select(e => e.Name).OrderBy(n => n).ToList();
+                if (names.Count < 2) await Task.Delay(20);
+            }
+            Assert.Equal(new[] { "Nine", "The Shawshank Redemption" }, names);
+        }
+
+        [Fact]
+        public async Task TheFirstReadAfterLinkingShowsTheAccountLibrary()
+        {
+            // Signed out (the TV's data was wiped), with a title played on the TV since.
+            var account = new StremioAccount(server.Client(), store, () => clock);
+            var library = new StremioLibrary(server.Client(), account, store, catalog, () => clock);
+            server.Items["tt0111161"] = Parse(@"{""_id"":""tt0111161"",""name"":""The Shawshank Redemption"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""state"":{""timesWatched"":0}}");
+            await library.AddAsync(Metas.Movie("tt9", "Nine"), CancellationToken.None);
+            Assert.Equal("Nine", (await library.GetAllAsync(CancellationToken.None)).Single().Name);
+
+            server.Handler.On(System.Net.Http.HttpMethod.Get, FakeStremioServer.Link + "/read", r => FixtureHandler.Json(new { result = new { authKey = "key-1" } }));
+            Assert.True(await account.CompleteLinkAsync("NEW", CancellationToken.None));
+
+            // Home reloads as the sign-in screen closes: that one read already holds the account's library.
+            var names = (await library.GetAllAsync(CancellationToken.None)).Select(e => e.Name).OrderBy(n => n).ToList();
+            Assert.Equal(new[] { "Nine", "The Shawshank Redemption" }, names);
+            Assert.Equal(1, library.PendingWrites);   // the TV's own write is still queued for the account, not lost
+        }
+
+        [Fact]
         public async Task SimultaneousLibraryReadsShareOneFetch()
         {
             server.Items["tt0903747"] = Parse(ExistingItem);
