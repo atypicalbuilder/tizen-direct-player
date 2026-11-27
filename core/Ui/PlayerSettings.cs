@@ -182,7 +182,11 @@ namespace Ru7100.Core.Ui
         public async Task LoadAsync(CancellationToken token)
         {
             if (store == null)
+            {
+                UiLanguages.EnsureLoaded();
+                UiLanguages.MarkStartupSettled();   // nothing saved: the start-up language is final
                 return;
+            }
             // The six reads are independent: issue them together (each is a file read on a worker on the TV).
             var styleRead = store.ReadAsync(StyleKey, token);
             var tracksRead = store.ReadAsync(TracksKey, token);
@@ -193,7 +197,21 @@ namespace Ru7100.Core.Ui
             var uiLanguageRead = store.ReadAsync(UiLanguageKey, token);
             var audioLanguageRead = store.ReadAsync(AudioLanguageKey, token);
             var subtitleLanguageRead = store.ReadAsync(SubtitleLanguageKey, token);
-            UiLanguages.EnsureLoaded();   // parse the language packs here, off the UI thread
+            // The UI language first: the launch intro waits for it (UiLanguages.StartupSettled), not for the other reads.
+            try
+            {
+                UiLanguages.EnsureLoaded();   // parse the language packs here, off the UI thread
+                var uiLanguage = await uiLanguageRead.ConfigureAwait(false);
+                if (!string.IsNullOrEmpty(uiLanguage))
+                {
+                    UiLanguage = uiLanguage;
+                    UiLanguages.ApplySaved(uiLanguage);
+                }
+            }
+            finally
+            {
+                UiLanguages.MarkStartupSettled();
+            }
             var styleJson = await styleRead.ConfigureAwait(false);
             var tracksJson = await tracksRead.ConfigureAwait(false);
             ReducedMotion = await motionRead.ConfigureAwait(false) == "true";
@@ -207,12 +225,6 @@ namespace Ru7100.Core.Ui
             var subtitleLanguage = await subtitleLanguageRead.ConfigureAwait(false);
             if (!string.IsNullOrEmpty(subtitleLanguage))
                 Languages.Subtitles = subtitleLanguage;
-            var uiLanguage = await uiLanguageRead.ConfigureAwait(false);
-            if (!string.IsNullOrEmpty(uiLanguage))
-            {
-                UiLanguage = uiLanguage;
-                UiLanguages.ApplySaved(uiLanguage);
-            }
             lock (gate)
             {
                 try

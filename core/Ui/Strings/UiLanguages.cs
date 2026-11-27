@@ -45,9 +45,17 @@ namespace Ru7100.Core.Ui
                 throw new FormatException("A UI language pack needs a code.");
             pack.Code = pack.Code.Trim();
             pack.Strings = pack.Strings ?? new Dictionary<string, string>();
-            pack.Keyboards = pack.Keyboards ?? new List<KeyboardScript>();
-            foreach (var keyboard in pack.Keyboards)
-                keyboard.Rows = keyboard.Rows ?? Array.Empty<string>();
+            // A pack must never break a frame: rows without keys and keyboards without rows are dropped.
+            var keyboards = new List<KeyboardScript>();
+            foreach (var keyboard in pack.Keyboards ?? new List<KeyboardScript>())
+            {
+                if (keyboard == null)
+                    continue;
+                keyboard.Rows = (keyboard.Rows ?? Array.Empty<string>()).Where(r => !string.IsNullOrWhiteSpace(r)).ToArray();
+                if (keyboard.Rows.Length > 0 && !string.IsNullOrWhiteSpace(keyboard.Id))
+                    keyboards.Add(keyboard);
+            }
+            pack.Keyboards = keyboards;
             return pack;
         }
     }
@@ -80,6 +88,12 @@ namespace Ru7100.Core.Ui
         private static IReadOnlyList<UiLanguagePack> all;
         private static string systemLocale;
         private static bool choiceMade;
+        private static bool startupSettled;
+        private static bool? hasEmbeddedResources;
+
+        /// Runtime switch (runtimeconfig) that leaves embedded packs out: the tests describe the public build, so a pack
+        /// dropped into core/Ui/Strings for a private build does not change what they see.
+        public const string IgnoreEmbeddedSwitch = "Ru7100.Ui.IgnoreEmbeddedLanguagePacks";
 
         /// Problems met while loading embedded packs (a malformed file is skipped, never fatal).
         public static IReadOnlyList<string> LoadErrors { get; private set; } = Array.Empty<string>();
@@ -119,20 +133,21 @@ namespace Ru7100.Core.Ui
                 return;
             var loaded = new List<UiLanguagePack>();
             var errors = new List<string>();
-            var assembly = typeof(UiLanguages).GetTypeInfo().Assembly;
-            foreach (var name in assembly.GetManifestResourceNames())
+            if (!IgnoreEmbedded)
             {
-                if (!name.StartsWith(ResourcePrefix, StringComparison.Ordinal) || !name.EndsWith(".json", StringComparison.Ordinal))
-                    continue;
-                try
+                var assembly = typeof(UiLanguages).GetTypeInfo().Assembly;
+                foreach (var name in EmbeddedResourceNames())
                 {
-                    using (var stream = assembly.GetManifestResourceStream(name))
-                    using (var reader = new StreamReader(stream, Encoding.UTF8))
-                        loaded.Add(UiLanguagePack.Parse(reader.ReadToEnd()));
-                }
-                catch (Exception error)
-                {
-                    errors.Add(name + ": " + error.Message);
+                    try
+                    {
+                        using (var stream = assembly.GetManifestResourceStream(name))
+                        using (var reader = new StreamReader(stream, Encoding.UTF8))
+                            loaded.Add(UiLanguagePack.Parse(reader.ReadToEnd()));
+                    }
+                    catch (Exception error)
+                    {
+                        errors.Add(name + ": " + error.Message);
+                    }
                 }
             }
             lock (Gate)
@@ -143,6 +158,44 @@ namespace Ru7100.Core.Ui
                 LoadErrors = errors;
                 all = null;
             }
+            ApplySystemLocale();   // a locale the host reported before the packs were parsed
+        }
+
+        private static bool IgnoreEmbedded => AppContext.TryGetSwitch(IgnoreEmbeddedSwitch, out var ignore) && ignore;
+
+        /// Names of the embedded pack resources (no parsing).
+        public static IReadOnlyList<string> EmbeddedResourceNames() =>
+            typeof(UiLanguages).GetTypeInfo().Assembly.GetManifestResourceNames()
+                .Where(name => name.StartsWith(ResourcePrefix, StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal))
+                .ToList();
+
+        /// True when this build may offer a language other than English, answered without parsing any pack (safe on the
+        /// UI thread): it embeds pack files, or a test registered one.
+        public static bool MayOfferChoice
+        {
+            get
+            {
+                lock (Gate)
+                    if (Registered.Count > 0)
+                        return true;
+                if (hasEmbeddedResources == null)
+                    hasEmbeddedResources = !IgnoreEmbedded && EmbeddedResourceNames().Count > 0;
+                return hasEmbeddedResources.Value;
+            }
+        }
+
+        /// The start-up language is final: the saved choice (or its absence) has been read, or the viewer chose one.
+        /// The launch intro waits for it (briefly), so a saved right-to-left language never lands mid-animation.
+        public static bool StartupSettled
+        {
+            get { lock (Gate) return startupSettled || choiceMade; }
+        }
+
+        /// Settings have read the saved language (PlayerSettings.LoadAsync).
+        public static void MarkStartupSettled()
+        {
+            lock (Gate)
+                startupSettled = true;
         }
 
         /// The pack for a code or locale tag ("fr", "fr-CA", "fr_FR", an alias), or null.
@@ -178,13 +231,33 @@ namespace Ru7100.Core.Ui
             get => systemLocale;
             set
             {
-                var pack = Find(value) ?? English;   // outside the lock: Find reads All, which takes it
+                bool loaded;
                 lock (Gate)
                 {
                     systemLocale = value;
-                    if (!choiceMade)
-                        Tr.Use(pack);
+                    loaded = embedded != null;
                 }
+                // Hosts set this on their UI thread: the packs are never parsed here. Before they are (settings load
+                // parses them on a worker), the tag waits and EnsureLoaded applies it.
+                if (loaded)
+                    ApplySystemLocale();
+            }
+        }
+
+        private static void ApplySystemLocale()
+        {
+            string tag;
+            lock (Gate)
+            {
+                if (choiceMade || systemLocale == null)
+                    return;
+                tag = systemLocale;
+            }
+            var pack = Find(tag) ?? English;   // outside the lock: Find reads All, which takes it
+            lock (Gate)
+            {
+                if (!choiceMade && systemLocale == tag)
+                    Tr.Use(pack);
             }
         }
 
@@ -216,8 +289,10 @@ namespace Ru7100.Core.Ui
         {
             if (pack == null)
                 throw new ArgumentNullException(nameof(pack));
+            EnsureLoaded();   // tests run off the UI thread; a locale set next applies at once
             lock (Gate)
             {
+                startupSettled = false;   // a test's registry starts before its settings load
                 Registered.Add(pack);
                 all = null;
             }
@@ -239,6 +314,7 @@ namespace Ru7100.Core.Ui
                     Registered.Remove(pack);
                     all = null;
                     choiceMade = false;
+                    startupSettled = false;
                     systemLocale = null;
                     Tr.Use(null);
                 }

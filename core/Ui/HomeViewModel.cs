@@ -103,8 +103,17 @@ namespace Ru7100.Core.Ui
             Intro = new LaunchIntro();
             this.afterIntro = afterIntro;
             this.loadAfter = loadAfter;
+            startupReads = loadAfter;
             return this;
         }
+
+        /// The start-up reads, kept for the intro's language gate (loadAfter is cleared once Home's first load waits).
+        private System.Threading.Tasks.Task startupReads;
+
+        /// The UI language the intro is drawn in is final: always, unless this build offers another language and the
+        /// start-up reads (which apply the saved choice) are still running. Never parses a pack (UI thread).
+        private bool IntroLanguageSettled =>
+            startupReads == null || startupReads.IsCompleted || UiLanguages.StartupSettled || !UiLanguages.MayOfferChoice;
 
         /// The app's start-up reads (settings, sign-in, library): Home's first loads wait for them, while the intro
         /// plays straight away (lean start).
@@ -118,7 +127,7 @@ namespace Ru7100.Core.Ui
         {
             if (Intro == null || Intro.Started || Intro.Done)
                 return;
-            if (!Intro.TryStart(nowMs, Services.LaunchIntroReady?.Invoke() ?? true))
+            if (!Intro.TryStart(nowMs, Services.LaunchIntroReady?.Invoke() ?? true, IntroLanguageSettled))
                 return;
             Services.LaunchTrace?.Invoke("intro: start");
             if (Services.LaunchSoundEnabled)

@@ -190,7 +190,8 @@ namespace Ru7100.Core.Ui
                 if (letters)
                     UiDirection.Rigid(f, start, prefix + ":grid");
             }
-            f.DeclareMirrorGroup(prefix + ":grid", x0, gridW);
+            if (Tr.Rtl)
+                f.DeclareMirrorGroup(prefix + ":grid", x0, gridW);
         }
 
         /// The end of `text` that fits `lines` lines of a `width` px box, led by "…" when cut (the caret end stays visible).

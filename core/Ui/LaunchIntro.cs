@@ -22,6 +22,9 @@ namespace Ru7100.Core.Ui
         public const long GiveUpMs = 6000;
         /// Never hold longer than this after the intro started: hand over even if Home has nothing yet.
         public const long MaxHoldMs = 7000;
+        /// How long the intro waits for the saved UI language (a build with language packs): a right-to-left choice
+        /// applied mid-intro would mirror the logo in the middle of its beats. After this it starts regardless.
+        public const long LanguageWaitMs = 1500;
 
         /// The intro lockup is the menu wordmark at this scale (a 132 px mark).
         public const double Scale = 3.3;
@@ -35,15 +38,15 @@ namespace Ru7100.Core.Ui
         /// Draw Home under the cover yet? (Before the hand-off, only once the logo is fully in.)
         public bool ShowHome(long nowMs) => Done || handoffAtMs >= 0 || (startMs >= 0 && Elapsed(nowMs) >= HomeUnderCoverMs);
 
-        /// Called on every tick until the intro starts: starts it once the logo is drawable (true when it started
-        /// now), or gives up after GiveUpMs (Done).
-        public bool TryStart(long nowMs, bool logoReady)
+        /// Called on every tick until the intro starts: starts it once the logo is drawable and the UI language is
+        /// settled (or LanguageWaitMs has passed); true when it started now. Gives up after GiveUpMs (Done).
+        public bool TryStart(long nowMs, bool logoReady, bool languageSettled = true)
         {
             if (startMs >= 0 || Done)
                 return false;
             if (createdMs < 0)
                 createdMs = nowMs;
-            if (logoReady)
+            if (logoReady && (languageSettled || nowMs - createdMs >= LanguageWaitMs))
             {
                 startMs = nowMs;
                 return true;
@@ -114,6 +117,19 @@ namespace Ru7100.Core.Ui
             var solo = UiFrame.Width / 2 - UiWordmark.MarkSize * Scale / 2 - x0;
             var menu = UiWordmark.Parts(1, UiWordmark.MenuX, UiWordmark.MenuY);
             var big = UiWordmark.Parts(Scale, x0, y0);
+            // In a right-to-left UI the logo moves as one block (it keeps its spelling). Its letters' glyph boxes and the
+            // sliding back chevron would make a measured block lopsided and moving, so the bounds are declared: the
+            // centred lockup (symmetric, so it stays exactly centred), then the menu's.
+            if (Tr.Rtl)
+            {
+                if (handoff)
+                    UiWordmark.DeclareMenuBounds(f);
+                else
+                {
+                    var bx = (int)Math.Round(x0);
+                    f.DeclareMirrorGroup(UiWordmark.Group, bx, UiFrame.Width - 2 * bx);
+                }
+            }
             for (var i = 0; i < big.Count; i++)
             {
                 var p = big[i];
