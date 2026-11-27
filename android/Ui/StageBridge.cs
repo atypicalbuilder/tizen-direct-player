@@ -21,8 +21,17 @@ namespace Ru7100.Droid.Ui
         private const int FrameBackground = 1, FrameRtlFlag = 2, FrameReducedMotion = 4;
 
         private readonly MotionStage stage;
+        /// Ids handed out since the last sweep before the next one runs (Sweep).
+        public const int SweepAfterNewIds = 1024;
+
         private readonly Dictionary<string, int> ids = new Dictionary<string, int>(StringComparer.Ordinal);
-        private readonly List<string> names = new List<string>();
+        private readonly List<string> names = new List<string>();   // null: freed
+        private readonly Stack<int> freeIds = new Stack<int>();
+        private int newSinceSweep;
+        private int screenId = -1;
+        private int[] liveBuffer = new int[0];
+        private bool[] keep = new bool[0];
+        private int[] freedBuffer = new int[0];
         private readonly List<int> newIds = new List<int>();
         private readonly StringBuilder newNames = new StringBuilder();
         private readonly HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
@@ -53,16 +62,84 @@ namespace Ru7100.Droid.Ui
                 return -1;
             if (ids.TryGetValue(key, out var id))
                 return id;
-            id = names.Count;
+            if (freeIds.Count > 0)
+            {
+                id = freeIds.Pop();
+                names[id] = key;
+            }
+            else
+            {
+                id = names.Count;
+                names.Add(key);
+            }
             ids[key] = id;
-            names.Add(key);
+            newSinceSweep++;
             newIds.Add(id);
             if (newNames.Length > 0) newNames.Append('\0');
             newNames.Append(key);
             return id;
         }
 
+        /// The id of a known key, without handing out a new one (-1: unknown).
+        public int FindKeyId(string key) => key != null && ids.TryGetValue(key, out var id) ? id : -1;
+
         public string KeyName(int id) => id >= 0 && id < names.Count ? names[id] : null;
+
+        /// Ids in use: handed out and not freed.
+        public int LiveIds => names.Count - freeIds.Count;
+
+        public bool SweepDue => newSinceSweep >= SweepAfterNewIds;
+
+        /// Frees the ids of keys that left (cards scrolled past, search results replaced), so the id tables on both
+        /// sides of the bridge stay as large as what is on screen rather than everything ever shown. Keeps every id
+        /// of the last target, its screen key, the stage's live set (exiting tracks, the watched trailer and the
+        /// video's anchor) and `pinned`. Main thread, right after Apply. `freed` receives the ids freed.
+        public void Sweep(int pinned, List<int> freed)
+        {
+            freed.Clear();
+            newSinceSweep = 0;
+            var live = stage.LiveKeys(liveBuffer);
+            if (live < 0)
+            {
+                liveBuffer = new int[-live + 64];
+                live = stage.LiveKeys(liveBuffer);
+                if (live < 0)
+                    return;
+            }
+            if (keep.Length < names.Count)
+                keep = new bool[Math.Max(names.Count, keep.Length * 2)];
+            else
+                Array.Clear(keep, 0, names.Count);
+            for (var i = 0; i < live; i++)
+                Mark(liveBuffer[i]);
+            foreach (var id in byKey.Keys)
+                Mark(id);
+            Mark(screenId);
+            Mark(pinned);
+            for (var id = 0; id < names.Count; id++)
+            {
+                var name = names[id];
+                if (name == null || keep[id])
+                    continue;
+                ids.Remove(name);
+                names[id] = null;
+                freeIds.Push(id);
+                freed.Add(id);
+            }
+            if (freed.Count == 0)
+                return;
+            if (freedBuffer.Length < freed.Count)
+                freedBuffer = new int[Math.Max(freed.Count, freedBuffer.Length * 2)];
+            for (var i = 0; i < freed.Count; i++)
+                freedBuffer[i] = freed[i];
+            stage.ForgetKeys(freedBuffer, freed.Count);
+        }
+
+        private void Mark(int id)
+        {
+            if (id >= 0 && id < names.Count)
+                keep[id] = true;
+        }
 
         /// The target node for a key id in the last frame (null: not in it, e.g. exiting).
         public UiNode TargetOf(int keyId) => byKey.TryGetValue(keyId, out var node) ? node : null;
@@ -140,6 +217,7 @@ namespace Ru7100.Droid.Ui
             }
             FlushKeys();
             var screen = KeyId(frame.ScreenKey ?? "");
+            screenId = screen;
             FlushKeys();
             var background = Argb(frame.Background, out var hasBackground);
             var flags = (hasBackground ? FrameBackground : 0) | (frame.Rtl ? FrameRtlFlag : 0) | (reducedMotion ? FrameReducedMotion : 0);

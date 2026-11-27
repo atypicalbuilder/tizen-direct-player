@@ -55,6 +55,9 @@ namespace Ru7100.Droid.Ui
         private double lastHeavyMs = -1;
         private string beatNote;
         private string trailerKey;
+        private int trailerKeyId = -1;   // pinned against id reuse while the trailer plays (OnTrailerGone compares it)
+        private readonly List<int> freedIds = new List<int>();
+        private int keyIdsFreed;
         private int trailerX, trailerY, trailerW, trailerH;
         private readonly HashSet<string> prefetched = new HashSet<string>(StringComparer.Ordinal);
 
@@ -331,6 +334,7 @@ namespace Ru7100.Droid.Ui
             if (player && !playerShown && trailers != null)
             {
                 trailerKey = null;
+                trailerKeyId = -1;
                 trailers.StopForMainPlayback();
             }
             playerShown = player;
@@ -345,6 +349,13 @@ namespace Ru7100.Droid.Ui
             if (frame.Background == null)
                 images.ReleaseCache();   // the player: nothing to scroll back to for a while
             UpdateTrailer(trailerIndex >= 0 ? bridge.Nodes[trailerIndex] : null);
+            if (bridge.SweepDue)
+            {
+                bridge.Sweep(trailerKeyId, freedIds);
+                foreach (var id in freedIds)
+                    images.Forget(id);
+                keyIdsFreed += freedIds.Count;
+            }
         }
 
         /// The first Trailer node drives the trailer player: Show when its key appears or changes, SetMuted while it
@@ -357,6 +368,7 @@ namespace Ru7100.Droid.Ui
             if (node.Key != trailerKey)
             {
                 trailerKey = node.Key;
+                trailerKeyId = bridge.FindKeyId(node.Key);
                 trailerX = node.X; trailerY = node.Y; trailerW = node.W; trailerH = node.H;
                 trailers.Show(node.TitleId, node.VideoId, node.X, node.Y, node.W, node.H, node.Muted);
                 return;
@@ -371,11 +383,12 @@ namespace Ru7100.Droid.Ui
 
         private void OnTrailerGone(int keyId)
         {
-            if (trailers == null || trailerKey == null || bridge.KeyId(trailerKey) != keyId)
+            if (trailers == null || trailerKey == null || trailerKeyId != keyId)
                 return;
             if (bridge.TargetOf(keyId) != null)
                 return;   // back in the frame (a new track for the same key): keep playing
             trailerKey = null;
+            trailerKeyId = -1;
             trailers.Hide();
         }
 
@@ -435,7 +448,7 @@ namespace Ru7100.Droid.Ui
         /// Light snapshot for the diagnostics command; full adds the stacking dump.
         public object Diagnostics(bool full)
         {
-            var counts = OnMainOr(() => new[] { stage.NodeCount(), stage.ViewCount() }, new[] { -1, -1 });
+            var counts = OnMainOr(() => new[] { stage.NodeCount(), stage.ViewCount(), bridge.LiveIds, keyIdsFreed }, new[] { -1, -1, -1, -1 });
             var d = AndroidUiDiagnostics.Read();
             // The fields of TvUiDiagnostics.Snapshot at the same top level and with the same names (generated-asset
             // fields have no Android counterpart: glyphs are vector paths and shadows in-memory images, under stage);
@@ -455,7 +468,7 @@ namespace Ru7100.Droid.Ui
                 stacking = full ? StackingDump() : null,
                 bitmapCacheHits = d.CacheHits,
                 bitmapCache = new { pictures = images.CachedBitmaps, megabytes = Math.Round(images.CachedBytes / 1048576.0, 1), pending = images.PendingImages, queued = images.QueuedImages },
-                stage = new { nodes = counts[0], views = counts[1], glyphPaths = stage.GlyphCount(), shadowImages = stage.ShadowCount(), shadowsReady = stage.ShadowsReady(), scale = stage.StageScale },
+                stage = new { nodes = counts[0], views = counts[1], glyphPaths = stage.GlyphCount(), shadowImages = stage.ShadowCount(), shadowsReady = stage.ShadowsReady(), scale = stage.StageScale, keyIds = counts[2], keyIdsFreed = counts[3] },
             };
         }
 

@@ -139,6 +139,10 @@ namespace Ru7100.Droid.Ui
             }, TaskScheduler.Default);
         }
 
+        /// UI thread: the host freed this key id (it may be handed to another key); a picture still on its way for it
+        /// is dropped at hand-over (and counted off pending there).
+        public void Forget(int keyId) => wanted.Remove(keyId);
+
         /// The player took the screen: drop cached pictures (memory for the torrent cache), as the TV does.
         public void ReleaseCache()
         {

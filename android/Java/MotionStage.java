@@ -195,7 +195,10 @@ public final class MotionStage extends ViewGroup {
 
     // ---- keys and glyphs (registered once) ----
 
-    /** Names for key ids (diagnostics only): `packed` holds the names joined with '\0', in the order of `ids`. */
+    /**
+     * Names for key ids (diagnostics only): `packed` holds the names joined with '\0', in the order of `ids`. An id the
+     * host freed and handed out again is simply renamed.
+     */
     public void registerKeys(int[] ids, String packed) {
         int start = 0;
         for (int i = 0; i < ids.length; i++) {
@@ -204,6 +207,32 @@ public final class MotionStage extends ViewGroup {
             keyNames.put(ids[i], packed.substring(start, end));
             start = end + 1;
         }
+    }
+
+    /**
+     * Key ids the stage still uses: every track (exiting ones included), the watched trailer and the video's anchor.
+     * Writes them to `out` and returns their count, or -needed when `out` is too small. The host frees ids only
+     * outside this set (and its own pins), so a reused id never meets a stale track.
+     */
+    public int liveKeys(int[] out) {
+        ArrayList<MotionCore.Track> order = core.order();
+        int needed = order.size() + 2;
+        if (out == null || out.length < needed)
+            return -needed;
+        int n = 0;
+        for (int i = 0; i < order.size(); i++)
+            out[n++] = order.get(i).key;
+        if (watchedTrailer >= 0)
+            out[n++] = watchedTrailer;
+        if (videoAnchor >= 0)
+            out[n++] = videoAnchor;
+        return n;
+    }
+
+    /** The host freed these key ids (to be handed out again): drop their names. */
+    public void forgetKeys(int[] ids, int count) {
+        for (int i = 0; i < count && i < ids.length; i++)
+            keyNames.remove(ids[i]);
     }
 
     /** A UiGlyphs glyph as the SVG mask UiGlyphs.Svg(name) produces; drawn as a vector path. */
