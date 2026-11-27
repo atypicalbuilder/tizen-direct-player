@@ -52,6 +52,20 @@ namespace Ru7100.Tests.Ui
         }
 
         [Fact]
+        public void HeldUpWithAndroidRepeatTimingStopsAtTheTopRow()
+        {
+            var (h, _, vm) = Open();
+            h.Press(RemoteKey.Down, RemoteKey.Down);
+            Assert.InRange(vm.Index, BrowseViewModel.Columns, 2 * BrowseViewModel.Columns - 1);
+            h.Shell.HandleKey(RemoteKey.Up, false);   // row 0
+            h.Clock.Advance(500);                     // the first auto-repeat comes after the 400 ms window
+            h.Shell.HandleKey(RemoteKey.Up, true);
+            h.Clock.Advance(100);
+            h.Shell.HandleKey(RemoteKey.Up, true);
+            Assert.InRange(vm.Index, 0, BrowseViewModel.Columns - 1);
+        }
+
+        [Fact]
         public void LandingOnOrPressingUpOnAFilterChangesNothing()
         {
             var (h, source, vm) = Open();

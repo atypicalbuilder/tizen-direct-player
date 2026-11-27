@@ -372,12 +372,17 @@ namespace Ru7100.Core.Ui
         }
 
         /// Returns false when nothing handled the key (Back on the root screen): the host may exit the app.
-        public bool HandleKey(RemoteKey key)
+        public bool HandleKey(RemoteKey key) => HandleKey(key, false);
+
+        /// `platformRepeat`: the platform reports this press as an auto-repeat of the held key (Android's
+        /// KeyEvent.RepeatCount), so it counts as a repeat even after a first-repeat delay longer than RepeatWindowMs.
+        /// Otherwise repeats come from timing, as on the TV.
+        public bool HandleKey(RemoteKey key, bool platformRepeat)
         {
             if (key == RemoteKey.None)
                 return false;
             var now = NowMs;
-            repeatCount = key == lastKey && now - lastKeyMs <= RepeatWindowMs ? repeatCount + 1 : 0;
+            repeatCount = key == lastKey && (platformRepeat || now - lastKeyMs <= RepeatWindowMs) ? repeatCount + 1 : 0;
             lastKey = key;
             lastKeyMs = now;
             Services.LastInteractionMs = now;

@@ -284,6 +284,27 @@ namespace Ru7100.Tests.Ui.Direction
         }
 
         [Fact]
+        public void AHeldKeyOnTheLanguageRowChangesItOnceWithPlatformRepeats()
+        {
+            using (new PseudoRtlScope(use: false, keyboard: false))
+            {
+                var h = new UiHarness();
+                h.Shell.Start(new HomeViewModel());
+                h.Shell.Push(new SettingsViewModel());
+                Assert.Equal(SettingsRow.Language, ((SettingsViewModel)h.Shell.Current).Focused);
+                h.Shell.HandleKey(RemoteKey.Right, false);
+                Assert.Equal("xr", Tr.Code);
+                h.Clock.Advance(500);                     // Android's first auto-repeat, past the 400 ms window
+                h.Shell.HandleKey(RemoteKey.Right, true);
+                h.Clock.Advance(100);
+                h.Shell.HandleKey(RemoteKey.Right, true);
+                Assert.Equal("xr", Tr.Code);              // not switched back
+                UiLanguages.Choose(UiLanguages.English);
+            }
+            Assert.Null(Tr.Current);
+        }
+
+        [Fact]
         public void SystemLocalePicksTheLanguageUntilTheViewerChooses()
         {
             using (new PseudoRtlScope(use: false, keyboard: false))

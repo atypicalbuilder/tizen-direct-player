@@ -26,6 +26,9 @@ namespace Ru7100.Droid.Ui
         /// A change outside a key or tick (rows loading, search results, trailer reports) is drawn within this long,
         /// and changes closer together than this share one rebuild (the TV's loop runs at 30 Hz).
         private const int ChangeRepaintGapMs = 33;
+        /// Shortest gap between auto-repeats passed to the shell: about the Samsung remote's repeat interval (assumed
+        /// ~100 ms, not measured), against Android's ~50 ms.
+        private const int RepeatPaceMs = 100;
 
         private readonly Activity activity;
         private readonly Action exitApp;
@@ -47,6 +50,8 @@ namespace Ru7100.Droid.Ui
         private UiFrame target;
         private bool animating;
         private long lastKeyAt = long.MinValue / 2;
+        private RemoteKey pacedKey = RemoteKey.None;
+        private long pacedAt;
         private bool restedFetchDone;
         private long nextTickAt;
         private bool started, disposed, hidden;
@@ -251,19 +256,28 @@ namespace Ru7100.Droid.Ui
                 return false;
             if (e.Action != KeyEventActions.Down)
                 return true;   // UP (and MULTIPLE) consumed: no default Back handling, no view clicks
-            // Android's first auto-repeat comes after ~500 ms, past TvShell's 400 ms repeat window, so it would count
-            // as a fresh press: a held Back would confirm the exit. Repeated Back presses are dropped; others repeat.
-            if (key == RemoteKey.Back && e.RepeatCount > 0)
+            // Android's first auto-repeat comes after ~400-500 ms, at or past TvShell's 400 ms repeat window, so its
+            // timing alone could make it a fresh press. Auto-repeats are passed as repeats (KeyEvent.RepeatCount), and
+            // repeated Back presses are dropped: a held Back never confirms the exit.
+            var repeat = e.RepeatCount > 0;
+            if (repeat && key == RemoteKey.Back)
                 return true;
-            OnKey(key);
+            // Android then repeats every ~50 ms; the shell's escalations (seek steps, subtitle timing steps) and held
+            // navigation are tuned to the TV remote's slower cadence, so repeats are passed on at most every
+            // RepeatPaceMs.
+            if (repeat && key == pacedKey && e.EventTime - pacedAt < RepeatPaceMs)
+                return true;
+            pacedKey = key;
+            pacedAt = e.EventTime;
+            OnKey(key, repeat);
             return true;
         }
 
-        private void OnKey(RemoteKey key)
+        private void OnKey(RemoteKey key, bool repeat)
         {
             lastKeyAt = NowMs;
             ScheduleRestCheck();
-            var handled = Shell.HandleKey(key);
+            var handled = Shell.HandleKey(key, repeat);
             if (!handled && key == RemoteKey.Back)
                 exitApp?.Invoke();
             Repaint();
