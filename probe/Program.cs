@@ -314,6 +314,10 @@ namespace Ru7100Probe
                 FullDiagnostics = () => new { activeTorrents = opener?.ActiveTorrents ?? 0, torrentNetwork = opener?.NetworkSummary, torrentNet = opener?.NetworkHealth, torrentConnections = opener?.ConnectionSummary, dataDirectory = data, storage = StorageReport(data), lastCrash = ReadLastCrash(data), previousExit, expectedUnobserved = Interlocked.Read(ref expectedUnobserved), rssMb = ReadRssMb(), launchProfile = Ru7100.TvUi.LaunchProfile.Snapshot(), ui = ui == null ? null : TvUiDiagnostics.Snapshot(ui) },
             });
             Trace("create: apphost done");
+            // The TV's language, before settings load: core applies it once the language packs are parsed, unless the
+            // viewer has chosen a language in Settings (the Android host passes its device locale the same way).
+            try { app.Ui.SystemLocale = SystemLocaleTag(); }
+            catch (Exception error) { Trace("system locale: " + error.Message); }
             // Start-up reads begin now, while the UI is being built on the main loop.
             init = Task.Run(async () =>
             {
@@ -322,6 +326,18 @@ namespace Ru7100Probe
                 Trace("init: done");
             });
 #endif
+        }
+
+        /// The TV's locale as a language tag ("en_US" or "en_US.UTF-8" becomes "en-US"), or null. Its own method, so a
+        /// failure to load the system settings API surfaces inside the caller's try instead of when that method is
+        /// compiled.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static string SystemLocaleTag()
+        {
+            var locale = Tizen.System.SystemSettings.LocaleLanguage;
+            if (string.IsNullOrWhiteSpace(locale))
+                return null;
+            return locale.Split('.', '@')[0].Trim().Replace('_', '-');
         }
 
         private void CreateUi(string data)
