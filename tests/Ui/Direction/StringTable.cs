@@ -142,7 +142,7 @@ namespace Ru7100.Tests.Ui.Direction
 
         /// A test-only right-to-left pack: every string is its English text between RLM marks, so frames take the
         /// right-to-left paths while tests can still find the words. Code "xr" (a private-use tag).
-        public static UiLanguagePack PseudoRtl()
+        public static UiLanguagePack PseudoRtl(bool keyboard = true)
         {
             var strings = Table().ToDictionary(kv => kv.Key, kv => UiBidi.Rlm + kv.Value + UiBidi.Rlm);
             return new UiLanguagePack
@@ -151,7 +151,7 @@ namespace Ru7100.Tests.Ui.Direction
                 DaysShort = new[] { "D0", "D1", "D2", "D3", "D4", "D5", "D6" },
                 MonthsShort = Enumerable.Range(1, 12).Select(i => "M" + i).ToArray(),
                 DateFormat = "{yyyy}/{MM}/{dd}",
-                Keyboards = new List<KeyboardScript>
+                Keyboards = !keyboard ? new List<KeyboardScript>() : new List<KeyboardScript>
                 {
                     // A right-to-left letter grid: rows are in reading order, so "7" is drawn at the right.
                     new KeyboardScript { Id = "xr", NativeName = UiBidi.Rlm + "Xr" + UiBidi.Rlm, Rtl = true, Rows = new[] { "7654321", "*+=%$#@" } }

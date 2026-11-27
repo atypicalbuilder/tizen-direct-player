@@ -256,11 +256,17 @@ namespace Ru7100.Tests.Ui
             });
         }
 
+        /// Sends Left as Right and Right as Left: a walk written for a left-to-right UI then moves the same logical way
+        /// in a mirrored (right-to-left) one.
+        public bool MirrorArrows;
+
+        private RemoteKey Physical(RemoteKey key) => MirrorArrows ? TvShell.Logical(key) : key;
+
         public void Press(params RemoteKey[] keys)
         {
             foreach (var key in keys)
             {
-                Shell.HandleKey(key);
+                Shell.HandleKey(Physical(key));
                 Clock.Advance(500);   // separate taps, not a held key
                 Shell.Tick();
             }
@@ -270,7 +276,7 @@ namespace Ru7100.Tests.Ui
         {
             for (var i = 0; i < repeats; i++)
             {
-                Shell.HandleKey(key);
+                Shell.HandleKey(Physical(key));
                 Clock.Advance(intervalMs);
             }
         }

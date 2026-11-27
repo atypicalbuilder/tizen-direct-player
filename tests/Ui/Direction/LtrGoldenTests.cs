@@ -48,12 +48,15 @@ namespace Ru7100.Tests.Ui.Direction
         {
             public string Name;
             public string Dump;
+            public UiFrame Frame;
         }
 
-        /// Visits every screen in a fixed order and records each built frame plus the text snapshot.
-        internal static IEnumerable<Snapshot> Walk()
+        /// Visits every screen in a fixed order and records each built frame plus the text snapshot. `mirrorArrows`
+        /// walks the same logical path in a right-to-left UI (seeking stays physical, as in the app).
+        internal static IEnumerable<Snapshot> Walk(bool mirrorArrows = false)
         {
             var h = HomeRowsTests.Harness();
+            h.MirrorArrows = mirrorArrows;
             h.Queue.State = new QueueSnapshot
             {
                 Status = "playing", CurrentIndex = 1,
@@ -64,7 +67,11 @@ namespace Ru7100.Tests.Ui.Direction
                     new QueueItemView { MetaId = "tt0903747", Name = "Breaking Bad", VideoId = "tt0903747:1:3", Season = 1, Episode = 3 }
                 }
             };
-            Snapshot Take(string name) => new Snapshot { Name = name, Dump = Dump(UiLayout.Build(h.Shell)) + "\n--- text ---\n" + h.Text };
+            Snapshot Take(string name)
+            {
+                var frame = UiLayout.Build(h.Shell);
+                return new Snapshot { Name = name, Frame = frame, Dump = Dump(frame) + "\n--- text ---\n" + h.Text };
+            }
 
             h.Shell.Start(new HomeViewModel());
             h.Wait(300);
@@ -100,6 +107,8 @@ namespace Ru7100.Tests.Ui.Direction
             yield return Take("details-movie-right");
             h.Shell.Pop();
 
+            // The keyboard grid keeps its own direction in any UI: the same physical keys type the same letters.
+            h.MirrorArrows = false;
             h.Shell.Push(new SearchViewModel());
             h.Wait(100);
             yield return Take("search");
@@ -109,6 +118,7 @@ namespace Ru7100.Tests.Ui.Direction
             h.Press(RemoteKey.Right, RemoteKey.Right, RemoteKey.Right, RemoteKey.Right, RemoteKey.Right, RemoteKey.Right, RemoteKey.Right);
             yield return Take("search-results");
             h.Shell.Pop();
+            h.MirrorArrows = mirrorArrows;
 
             h.Shell.Push(new BrowseViewModel());
             h.Wait(300);
@@ -155,7 +165,9 @@ namespace Ru7100.Tests.Ui.Direction
             yield return Take("player");
             h.Press(RemoteKey.Select);
             yield return Take("player-overlay");
+            h.MirrorArrows = false;   // the timeline keeps tape direction: the same physical keys seek the same way
             h.Press(RemoteKey.Right, RemoteKey.Right);
+            h.MirrorArrows = mirrorArrows;
             yield return Take("player-seek");
             h.Wait(4000);
             h.FocusRow(vm, OverlayRow.AudioSubtitles);

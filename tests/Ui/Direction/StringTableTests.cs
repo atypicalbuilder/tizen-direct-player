@@ -63,9 +63,9 @@ namespace Ru7100.Tests.Ui.Direction
     {
         private readonly IDisposable registration;
 
-        public PseudoRtlScope(bool use = true)
+        public PseudoRtlScope(bool use = true, bool keyboard = true)
         {
-            Pack = StringTable.PseudoRtl();
+            Pack = StringTable.PseudoRtl(keyboard);
             registration = UiLanguages.Register(Pack);
             if (use)
                 UiLanguages.Choose(Pack);

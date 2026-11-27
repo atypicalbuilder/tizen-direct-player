@@ -223,7 +223,7 @@ namespace Ru7100.Core.Ui
         private const int GlassPadX = 28;
 
         private static int GlassButtonWidth(string label, bool glyph) =>
-            glyph ? GlassPadX + UiScale.GlyphSize + 14 + (int)Math.Ceiling(label.Length * UiScale.Button * 0.53) + GlassPadX : ButtonWidth(label);
+            glyph ? GlassPadX + UiScale.GlyphSize + 14 + (int)Math.Ceiling(UiBidi.VisibleLength(label) * UiScale.Button * 0.53) + GlassPadX : ButtonWidth(label);
 
         /// Dim layer, gradient lead-in and body of a right-edge sheet that starts at `x`. Returns the content x.
         private static int Sheet(UiFrame f, int x, string title, string count = null)
