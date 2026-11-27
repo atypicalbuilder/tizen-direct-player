@@ -123,6 +123,13 @@ namespace Ru7100.Droid.Ui
             videoId = youTubeId;
             this.muted = muted;
             SetArea(x, y, w, h);
+            if (frame != null)
+            {
+                // Visible but transparent: the TextureView only creates its surface once it is drawn, and the decoder
+                // renders no first frame without one. The picture fades in from alpha 0 once it does.
+                frame.Alpha = 0;
+                frame.Visibility = ViewStates.Visible;
+            }
             direct = null;
             resolveMs = prepareMs = firstFrameMs = failedAtMs = -1;
             lastError = null;
