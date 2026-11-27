@@ -646,6 +646,14 @@ namespace Ru7100.Droid.Ui
                 return report;
             });
 
+        /// Main thread. The system wants memory back while the app is hidden: drop the decoded pictures (up to 64 MB);
+        /// the stage asks for what it shows again when it is next drawn.
+        public void ReleaseImageCache()
+        {
+            if (disposed) return;
+            images.ReleaseCache();
+        }
+
         public void Dispose()
         {
             if (disposed)

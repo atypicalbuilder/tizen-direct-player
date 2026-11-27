@@ -645,7 +645,12 @@ namespace Ru7100.Droid.App
             {
                 var before = ProcessInfo.ReadRssMb();
                 try { trailers?.Hide(); } catch (Exception) { }
-                if (backgrounded || stopped) player?.ReleaseForBackground();
+                if (backgrounded || stopped)
+                {
+                    player?.ReleaseForBackground();
+                    // After Back the UI host stays alive in the background: give its picture cache back too.
+                    try { ui?.ReleaseImageCache(); } catch (Exception error) { Trace("trim images: " + error.Message); }
+                }
                 else player?.ReleaseIfIdle();
                 opener?.ReleasePrefetches();
                 var reclaimed = opener?.ReclaimIdleMemory(why) ?? 0;
