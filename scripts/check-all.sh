@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# The merge gate: nothing lands on main unless every step passes.
+#
+#   scripts/check-all.sh            tests, Samsung (Tizen) build, Android build
+#   scripts/check-all.sh --fast     tests and the Tizen build only
+#
+# The Tizen build proves shared code still compiles under the Samsung's limits (C# 8.0, Newtonsoft 12.0.x, the
+# tizen50 framework). The Android build runs only when the .NET android workload is installed and android/ exists.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+fast=0
+[ "${1:-}" = "--fast" ] && fast=1
+
+step() { printf '\n== %s\n' "$1"; }
+fail() { printf '\ncheck-all: FAILED at %s\n' "$1" >&2; exit 1; }
+
+step "tests"
+dotnet test tests --nologo -v quiet || fail "tests"
+
+step "Samsung TV build (tizen50)"
+dotnet build probe/Ru7100Probe.csproj -c Release --nologo -v quiet || fail "Tizen build"
+
+if [ "$fast" = 0 ] && [ -f android/Direct.Android.csproj ]; then
+  if dotnet workload list 2>/dev/null | grep -q '^android'; then
+    step "Android TV build"
+    dotnet build android/Direct.Android.csproj -c Release --nologo -v quiet || fail "Android build"
+  else
+    echo "check-all: the .NET android workload is not installed; run 'dotnet workload install android'" >&2
+    fail "Android build"
+  fi
+fi
+
+printf '\ncheck-all: all steps passed\n'
