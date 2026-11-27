@@ -28,6 +28,10 @@ namespace Ru7100.Core.Ui
         {
             get
             {
+                // Read several times per key and layout: rebuilt only when what it depends on changes.
+                var key = (UiLanguages.HasChoice ? 1 : 0) | (Settings != null ? 2 : 0) | (Services.Addons != null ? 4 : 0) | (Services.Account != null ? 8 : 0);
+                if (rowsCache != null && rowsKey == key)
+                    return rowsCache;
                 var rows = new List<SettingsRow>();
                 if (UiLanguages.HasChoice)
                     rows.Add(SettingsRow.Language);
@@ -41,9 +45,12 @@ namespace Ru7100.Core.Ui
                     rows.Add(SettingsRow.Addons);
                 if (Services.Account != null)
                     rows.Add(SettingsRow.Account);
-                return rows;
+                rowsKey = key;
+                return rowsCache = rows;
             }
         }
+        private List<SettingsRow> rowsCache;
+        private int rowsKey;
 
         public int Index { get; private set; }
 
@@ -156,6 +163,10 @@ namespace Ru7100.Core.Ui
                 return false;
             Index = Math.Max(0, Math.Min(Index, rows.Count - 1));
             var row = rows[Index];
+            // A language change rebuilds every screen, and the rebuilt Settings would take the next auto-repeat at once:
+            // a held key on the Language row changes it once.
+            if (key.IsRepeat && row == SettingsRow.Language && (key.Key == RemoteKey.Left || key.Key == RemoteKey.Right || key.Key == RemoteKey.Select))
+                return true;
             switch (key.Key)
             {
                 case RemoteKey.Up:

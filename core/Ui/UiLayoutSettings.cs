@@ -32,15 +32,19 @@ namespace Ru7100.Core.Ui
                 var value = vm.Value(row);
                 var choice = SettingsViewModel.IsChoice(row);
                 var amber = choice || SettingsViewModel.IsSwitch(row) && vm.IsOn(row);
+                var rowStart = f.Nodes.Count;
                 SettingRow(f, key, M, y, SettingsRowW, SettingsRowH, vm.Label(row), value, focused, choice, amber ? UiTheme.Accent : null);
                 if (row == SettingsRow.Addons || row == SettingsRow.Account)
                 {
                     const int chevron = 28;
                     f.GlyphIn(key + ":open", UiGlyphs.Right, M + SettingsRowW - SheetPad - chevron, y, chevron, SettingsRowH, chevron, focused ? UiTheme.Text : UiTheme.TextFaint);
                     if (!string.IsNullOrEmpty(value))
-                        foreach (var n in f.Nodes)
-                            if (n.Key == key + ":value")
-                                n.X -= chevron + 16;
+                    {
+                        var valueKey = key + ":value";
+                        for (var n = rowStart; n < f.Nodes.Count; n++)
+                            if (f.Nodes[n].Key == valueKey)
+                                f.Nodes[n].X -= chevron + 16;
+                    }
                 }
                 y += SettingsRowH + SettingsRowGap;
             }
