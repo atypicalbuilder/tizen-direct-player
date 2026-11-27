@@ -138,8 +138,12 @@ namespace Ru7100.Droid.Ui
             Stop(null);   // a preview still fading out goes at once
             if (suspended)
             {
+                // Reported as ended (like a failure), so the page leaves the trailer view instead of waiting over still
+                // art for a preview that will not start; it is not asked for again until focus moves.
                 videoId = youTubeId;
                 state = "suspended: app paused";
+                var skipped = generation;
+                main.Post(() => { if (skipped == generation && !disposed) Ended?.Invoke(youTubeId); });
                 return;
             }
             var gen = generation;
