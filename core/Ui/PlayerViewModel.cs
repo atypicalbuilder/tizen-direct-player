@@ -46,7 +46,7 @@ namespace Ru7100.Core.Ui
         public const int ResumeFlashMs = 900;
         /// Previous restarts the episode when it is further in than this; earlier it goes to the previous episode.
         public const int RestartThresholdMs = 10000;
-        public const string PreviewText = "Subtitle preview · Vista previa de subtítulos";
+        public static string PreviewText => Tr.T("player.subtitle-preview", "Subtitle preview · Vista previa de subtítulos");
 
         private readonly PlayRequest request;
         private long lastInteractionMs;
@@ -83,7 +83,7 @@ namespace Ru7100.Core.Ui
         public PlayerViewModel(PlayRequest request) => this.request = request;
 
         public override ScreenKind Kind => ScreenKind.Player;
-        public override string Title => Snapshot.Title ?? CurrentMeta?.Summary?.Name ?? "Player";
+        public override string Title => Snapshot.Title ?? CurrentMeta?.Summary?.Name ?? Tr.T("player.title", "Player");
         public PlayRequest Request => request;
         /// The player's state, read once per change instead of once per accessor: a layout pass read it a dozen times or
         /// more, and each read asks the engine for its full status (native state, position, tracks, subtitle menu). A new
@@ -205,14 +205,14 @@ namespace Ru7100.Core.Ui
             var s = Snapshot;
             switch (row)
             {
-                case OverlayRow.Transport: return s.State == PlayerState.Paused ? "Paused" : "Playing";
+                case OverlayRow.Transport: return s.State == PlayerState.Paused ? Tr.T("player.paused", "Paused") : Tr.T("player.playing", "Playing");
                 case OverlayRow.Sources: return string.IsNullOrEmpty(s.SourceLabel) ? "" : s.SourceLabel;
                 case OverlayRow.NextEpisode: return NextVideo == null ? "" : UiFormat.EpisodeColon(NextVideo) + " · " + NextVideo.Title;
-                case OverlayRow.Episodes: return CurrentVideo == null ? "" : "Now: " + UiFormat.EpisodeColon(CurrentVideo);
+                case OverlayRow.Episodes: return CurrentVideo == null ? "" : Tr.F("player.now-episode", "Now: {0}", UiFormat.EpisodeColon(CurrentVideo));
                 case OverlayRow.AudioSubtitles:
                     var audio = s.AudioTracks.Count == 0 ? null : UiFormat.TrackLabel(s.AudioTracks.FirstOrDefault(t => t.Index == s.SelectedAudio));
                     var subs = UiFormat.SubtitleLabel(s.Subtitles.FirstOrDefault(o => o.Id == s.SelectedSubtitleId));
-                    return audio == null ? "Subtitles: " + subs : audio + " / " + subs;
+                    return audio == null ? Tr.F("player.subtitles-value", "Subtitles: {0}", subs) : Tr.F("player.audio-subtitles-value", "{0} / {1}", audio, subs);
                 default: return "";
             }
         }
@@ -221,10 +221,12 @@ namespace Ru7100.Core.Ui
         {
             switch (row)
             {
-                case OverlayRow.Transport: return "Play / Pause";
-                case OverlayRow.NextEpisode: return "Next episode";
-                case OverlayRow.AudioSubtitles: return "Audio & subtitles";
-                case OverlayRow.Sources: return "Source";
+                case OverlayRow.Transport: return Tr.T("player.row.play-pause", "Play / Pause");
+                case OverlayRow.NextEpisode: return Tr.T("player.row.next-episode", "Next episode");
+                case OverlayRow.AudioSubtitles: return Tr.T("player.row.audio-subtitles", "Audio & subtitles");
+                case OverlayRow.Sources: return Tr.T("player.row.source", "Source");
+                case OverlayRow.Episodes: return Tr.T("player.row.episodes", "Episodes");
+                case OverlayRow.More: return Tr.T("player.row.more", "More");
                 default: return row.ToString();
             }
         }
@@ -233,9 +235,9 @@ namespace Ru7100.Core.Ui
         {
             switch (row)
             {
-                case MoreRow.Restart: return "Start from beginning";
-                case MoreRow.StopAfter: return "Stop after this episode";
-                default: return "Binge";
+                case MoreRow.Restart: return Tr.T("player.more.restart", "Start from beginning");
+                case MoreRow.StopAfter: return Tr.T("player.more.stop-after", "Stop after this episode");
+                default: return Tr.T("player.more.binge", "Binge");
             }
         }
 
@@ -243,8 +245,8 @@ namespace Ru7100.Core.Ui
         {
             switch (row)
             {
-                case MoreRow.Binge: return Snapshot.Binge ? "On" : "Off";
-                case MoreRow.StopAfter: return Snapshot.StopAfterCurrent ? "On" : "Off";
+                case MoreRow.Binge: return OnOff(Snapshot.Binge);
+                case MoreRow.StopAfter: return OnOff(Snapshot.StopAfterCurrent);
                 default: return "";
             }
         }
@@ -253,16 +255,16 @@ namespace Ru7100.Core.Ui
         {
             switch (row)
             {
-                case StyleRow.Size: return "Size";
-                case StyleRow.Timing: return "Timing";
-                case StyleRow.Color: return "Text colour";
-                case StyleRow.Outline: return "Outline & shadow";
-                case StyleRow.Background: return "Background box";
-                case StyleRow.Opacity: return "Box opacity";
-                case StyleRow.Position: return "Position";
-                case StyleRow.RaiseWithOverlay: return "Raise above overlay";
-                case StyleRow.Bold: return "Font weight";
-                case StyleRow.Reset: return "Reset to default";
+                case StyleRow.Size: return Tr.T("player.style.size", "Size");
+                case StyleRow.Timing: return Tr.T("player.style.timing", "Timing");
+                case StyleRow.Color: return Tr.T("player.style.color", "Text colour");
+                case StyleRow.Outline: return Tr.T("player.style.outline", "Outline & shadow");
+                case StyleRow.Background: return Tr.T("player.style.background", "Background box");
+                case StyleRow.Opacity: return Tr.T("player.style.opacity", "Box opacity");
+                case StyleRow.Position: return Tr.T("player.style.position", "Position");
+                case StyleRow.RaiseWithOverlay: return Tr.T("player.style.raise", "Raise above overlay");
+                case StyleRow.Bold: return Tr.T("player.style.weight", "Font weight");
+                case StyleRow.Reset: return Tr.T("player.style.reset", "Reset to default");
                 default: return row.ToString();
             }
         }
@@ -292,9 +294,60 @@ namespace Ru7100.Core.Ui
         public static string TimingLabel(int offsetMs)
         {
             if (offsetMs == 0)
-                return "In sync";
+                return Tr.T("player.timing.in-sync", "In sync");
             var seconds = (Math.Abs(offsetMs) / 1000.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
-            return "Subtitles " + seconds + " s " + (offsetMs > 0 ? "later" : "earlier");
+            return offsetMs > 0 ? Tr.F("player.timing.later", "Subtitles {0} s later", seconds) : Tr.F("player.timing.earlier", "Subtitles {0} s earlier", seconds);
+        }
+
+        /// The offset alone: "0.5 s later" (the Audio & subtitles entry for subtitle settings).
+        public static string TimingShort(int offsetMs)
+        {
+            var seconds = (Math.Abs(offsetMs) / 1000.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            return offsetMs > 0 ? Tr.F("player.timing.later-short", "{0} s later", seconds) : Tr.F("player.timing.earlier-short", "{0} s earlier", seconds);
+        }
+
+        internal static string OnOff(bool on) => on ? Tr.T("common.on", "On") : Tr.T("common.off", "Off");
+
+        /// A size or position preset's name (the presets keep English keys for the agent API).
+        public static string PresetLabel(string key)
+        {
+            switch (key)
+            {
+                case "Small": return Tr.T("player.preset.small", "Small");
+                case "Medium": return Tr.T("player.preset.medium", "Medium");
+                case "Large": return Tr.T("player.preset.large", "Large");
+                case "Extra large": return Tr.T("player.preset.extra-large", "Extra large");
+                case "Low": return Tr.T("player.preset.low", "Low");
+                case "Standard": return Tr.T("player.preset.standard", "Standard");
+                case "High": return Tr.T("player.preset.high", "High");
+                default: return key;
+            }
+        }
+
+        /// A subtitle colour's name (SubtitleStyle.ColorName stays English for the agent API).
+        public static string ColorLabel(string name)
+        {
+            switch (name)
+            {
+                case "White": return Tr.T("player.color.white", "White");
+                case "Yellow": return Tr.T("player.color.yellow", "Yellow");
+                case "Cyan": return Tr.T("player.color.cyan", "Cyan");
+                case "Green": return Tr.T("player.color.green", "Green");
+                case "Pink": return Tr.T("player.color.pink", "Pink");
+                case "Grey": return Tr.T("player.color.grey", "Grey");
+                default: return name;
+            }
+        }
+
+        public static string BackgroundLabel(SubtitleBackground background)
+        {
+            switch (background)
+            {
+                case SubtitleBackground.None: return Tr.T("player.background.none", "None");
+                case SubtitleBackground.Translucent: return Tr.T("player.background.translucent", "Translucent");
+                case SubtitleBackground.Solid: return Tr.T("player.background.solid", "Solid");
+                default: return background.ToString();
+            }
         }
 
         public string StyleValue(StyleRow row)
@@ -302,16 +355,16 @@ namespace Ru7100.Core.Ui
             var st = Settings.SubtitleStyle;
             switch (row)
             {
-                case StyleRow.Size: return SizePresets[NearestPreset(SizePresets, st.Size)].Key;
+                case StyleRow.Size: return PresetLabel(SizePresets[NearestPreset(SizePresets, st.Size)].Key);
                 case StyleRow.Timing:
                     return Snapshot.SubtitleOffsetMs == 0 && Snapshot.SubtitleSync != null ? Snapshot.SubtitleSync : TimingLabel(Snapshot.SubtitleOffsetMs);
-                case StyleRow.Color: return st.ColorName;
-                case StyleRow.Outline: return st.Outline ? "On" : "Off";
-                case StyleRow.Background: return st.Background.ToString();
+                case StyleRow.Color: return ColorLabel(st.ColorName);
+                case StyleRow.Outline: return OnOff(st.Outline);
+                case StyleRow.Background: return BackgroundLabel(st.Background);
                 case StyleRow.Opacity: return st.Background == SubtitleBackground.Translucent ? st.BackgroundOpacity + "%" : "—";
-                case StyleRow.Position: return PositionPresets[NearestPreset(PositionPresets, st.BottomOffset)].Key;
-                case StyleRow.RaiseWithOverlay: return st.RaiseWithOverlay ? "On" : "Off";
-                case StyleRow.Bold: return st.Bold ? "Bold" : "Regular";
+                case StyleRow.Position: return PresetLabel(PositionPresets[NearestPreset(PositionPresets, st.BottomOffset)].Key);
+                case StyleRow.RaiseWithOverlay: return OnOff(st.RaiseWithOverlay);
+                case StyleRow.Bold: return st.Bold ? Tr.T("player.weight.bold", "Bold") : Tr.T("player.weight.regular", "Regular");
                 default: return "";
             }
         }
@@ -321,9 +374,9 @@ namespace Ru7100.Core.Ui
         {
             switch (row)
             {
-                case StyleRow.Timing: return "Left: earlier  ·  Right: later  ·  OK: reset (also any automatic sync)";
-                case StyleRow.Reset: return "OK: reset every subtitle setting";
-                default: return "Left/Right: change  ·  Back: done";
+                case StyleRow.Timing: return Tr.T("player.style.hint.timing", "Left: earlier  ·  Right: later  ·  OK: reset (also any automatic sync)");
+                case StyleRow.Reset: return Tr.T("player.style.hint.reset", "OK: reset every subtitle setting");
+                default: return Tr.T("player.style.hint", "Left/Right: change  ·  Back: done");
             }
         }
 
@@ -352,10 +405,10 @@ namespace Ru7100.Core.Ui
             Card = PlayerCard.Failed;
             CardMessage = FriendlyError(raw, out var detail);
             CardDetail = detail;
-            var buttons = new List<CardButton> { new CardButton { Action = CardAction.Retry, Label = "Try again" } };
+            var buttons = new List<CardButton> { new CardButton { Action = CardAction.Retry, Label = Tr.T("player.card.retry", "Try again") } };
             if (CanChooseSource)
-                buttons.Add(new CardButton { Action = CardAction.ChooseSource, Label = "Choose another source" });
-            buttons.Add(new CardButton { Action = CardAction.Back, Label = "Back" });
+                buttons.Add(new CardButton { Action = CardAction.ChooseSource, Label = Tr.T("player.card.choose-source", "Choose another source") });
+            buttons.Add(new CardButton { Action = CardAction.Back, Label = Tr.T("common.back", "Back") });
             CardButtons = buttons;
             CardIndex = 0;
             Changed();
@@ -370,9 +423,9 @@ namespace Ru7100.Core.Ui
             var buttons = new List<CardButton>();
             var next = NextVideo;
             if (next != null)
-                buttons.Add(new CardButton { Action = CardAction.NextEpisode, Label = "Next episode · " + UiFormat.EpisodeColon(next) });
-            buttons.Add(new CardButton { Action = CardAction.Episodes, Label = "Episodes" });
-            buttons.Add(new CardButton { Action = CardAction.Back, Label = "Back" });
+                buttons.Add(new CardButton { Action = CardAction.NextEpisode, Label = Tr.F("player.card.next-episode", "Next episode · {0}", UiFormat.EpisodeColon(next)) });
+            buttons.Add(new CardButton { Action = CardAction.Episodes, Label = Tr.T("player.row.episodes", "Episodes") });
+            buttons.Add(new CardButton { Action = CardAction.Back, Label = Tr.T("common.back", "Back") });
             CardButtons = buttons;
             CardIndex = 0;
             Changed();
@@ -384,25 +437,25 @@ namespace Ru7100.Core.Ui
             raw = (raw ?? "").Trim();
             detail = null;
             if (raw.Length == 0)
-                return "Playback could not start.";
+                return Tr.T("player.error.could-not-start", "Playback could not start.");
             if (raw.StartsWith("All", StringComparison.Ordinal) && raw.IndexOf("candidate streams failed", StringComparison.Ordinal) > 0)
             {
                 var at = raw.IndexOf(':');
                 detail = at > 0 ? raw.Substring(at + 1).Split(';')[0].Trim() : null;
-                return "None of the sources that were tried could be played.";
+                return Tr.T("player.error.all-failed", "None of the sources that were tried could be played.");
             }
             if (raw.StartsWith("No viable", StringComparison.Ordinal))
-                return "No playable source was found for this title.";
+                return Tr.T("player.error.no-source", "No playable source was found for this title.");
             if (raw.StartsWith("Stream startup deadline exceeded", StringComparison.Ordinal))
             {
                 var at = raw.IndexOf(':');
                 detail = at > 0 ? raw.Substring(at + 1).Split(';')[0].Trim() : null;
-                return "The sources took too long to answer.";
+                return Tr.T("player.error.too-slow", "The sources took too long to answer.");
             }
             if (raw.StartsWith("You are caught up", StringComparison.Ordinal) || raw.EndsWith(".", StringComparison.Ordinal) && raw.Length < 90)
                 return raw;
             detail = raw;
-            return "Playback could not start.";
+            return Tr.T("player.error.could-not-start", "Playback could not start.");
         }
 
         private PlayRequest RetryRequest()
@@ -564,8 +617,10 @@ namespace Ru7100.Core.Ui
                     case RemoteKey.Info:
                         OpenOverlay();
                         return true;
-                    case RemoteKey.Left: Seek(-1, key); return true;
-                    case RemoteKey.Right: Seek(1, key); return true;
+                    case RemoteKey.Left:
+                    case RemoteKey.Right:
+                        Seek(SeekDirection(key), key);   // the timeline keeps tape direction in any UI
+                        return true;
                     case RemoteKey.Back:
                         // First Back shows where you are and how to leave; the second one leaves. Progress is saved.
                         OpenOverlay();
@@ -593,10 +648,10 @@ namespace Ru7100.Core.Ui
             if (NextVideo == null)
             {
                 if (IsSeries)
-                    Shell.ShowToast("This is the latest episode.");
+                    Shell.ShowToast(Tr.T("player.latest-episode", "This is the latest episode."));
                 return;
             }
-            Run(token => Services.Player.PlayNextAsync(token), null, error => Shell.ShowToast("Couldn't start the next episode."));
+            Run(token => Services.Player.PlayNextAsync(token), null, error => Shell.ShowToast(Tr.T("player.next-failed", "Couldn't start the next episode.")));
         }
 
         /// Previous: back to the start of this episode, or (within its first seconds) the episode before it.
@@ -666,9 +721,11 @@ namespace Ru7100.Core.Ui
                     return true;
                 case RemoteKey.Left:
                 case RemoteKey.Right:
+                    // Seeking follows the physical arrow (the timeline is never mirrored); the button row is walked
+                    // logically, like every other mirrored row.
                     var direction = key.Key == RemoteKey.Left ? -1 : 1;
                     if (FocusedRow == OverlayRow.Transport || index < 0)
-                        Seek(direction, key);
+                        Seek(SeekDirection(key), key);
                     else
                     {
                         FocusedRow = actions[Math.Max(0, Math.Min(actions.Count - 1, index + direction))];
@@ -837,6 +894,9 @@ namespace Ru7100.Core.Ui
         /// Step grows while the key is held: 10 s, then 30 s, 60 s, 120 s.
         public static long SeekStepMs(int repeatCount) =>
             repeatCount < 3 ? 10_000 : repeatCount < 8 ? 30_000 : repeatCount < 15 ? 60_000 : 120_000;
+
+        /// -1 for the physical left arrow, 1 for the right one.
+        private static int SeekDirection(KeyPress key) => (key.Physical == RemoteKey.None ? key.Key : key.Physical) == RemoteKey.Left ? -1 : 1;
 
         private void Seek(int direction, KeyPress key)
         {

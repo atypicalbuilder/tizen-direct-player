@@ -133,7 +133,9 @@ namespace Ru7100.Core.Ui
         public int MoreCount => ShowAll ? 0 : Matching().Count - Entries.Count;
         public bool HasShowAllRow => MoreCount > 0;
         public bool ShowAllFocused => HasShowAllRow && Index == Entries.Count;
-        public string ShowAllLabel => "Show all " + Matching().Count + (Quality == AllQualities ? "" : " " + Quality) + " sources";
+        public string ShowAllLabel => Quality == AllQualities
+            ? Tr.F("sources.show-all", "Show all {0} sources", Matching().Count)
+            : Tr.F("sources.show-all-quality", "Show all {0} {1} sources", Matching().Count, Quality);
 
         /// Kept for older callers/tests: ranked candidates in display order.
         public IReadOnlyList<StreamCandidate> Candidates => Entries.Select(e => e.Candidate).ToList();
@@ -161,14 +163,14 @@ namespace Ru7100.Core.Ui
             }
             else if (c.LanguageTier >= 4)
             {
-                parts.Add("English audio confirmed");
-                if (c.LanguageTier == 7) parts.Add(Languages.Name(Languages.Subtitles) + " subtitles");
-                else if (c.LanguageTier >= 5) parts.Add("subtitles included");
+                parts.Add(Tr.T("sources.why.english-audio", "English audio confirmed"));
+                if (c.LanguageTier == 7) parts.Add(Tr.F("sources.why.language-subtitles", "{0} subtitles", UiFormat.LanguageName(Languages.Subtitles)));
+                else if (c.LanguageTier >= 5) parts.Add(Tr.T("sources.why.subtitles", "subtitles included"));
             }
-            else if (c.LanguageTier == 3) parts.Add(Languages.Name(Languages.Subtitles) + " subtitles");
-            if (c.InfoHash == null && c.Url != null) parts.Add("direct link");
-            else if (c.HealthBand >= 2) parts.Add("healthy swarm");
-            parts.Add(parts.Count == 0 ? "top ranked for quality and size" : "best quality among them");
+            else if (c.LanguageTier == 3) parts.Add(Tr.F("sources.why.language-subtitles", "{0} subtitles", UiFormat.LanguageName(Languages.Subtitles)));
+            if (c.InfoHash == null && c.Url != null) parts.Add(Tr.T("sources.why.direct", "direct link"));
+            else if (c.HealthBand >= 2) parts.Add(Tr.T("sources.why.healthy", "healthy swarm"));
+            parts.Add(parts.Count == 0 ? Tr.T("sources.why.top", "top ranked for quality and size") : Tr.T("sources.why.best", "best quality among them"));
             return string.Join(" · ", parts);
         }
 
@@ -201,7 +203,7 @@ namespace Ru7100.Core.Ui
             {
                 Loading = false;
                 Index = -1;
-                Error = "No sources: " + error.Message;
+                Error = Tr.F("sources.error", "No sources: {0}", error.Message);
             });
         }
 
@@ -254,7 +256,7 @@ namespace Ru7100.Core.Ui
                     var entry = entries[Index];
                     if (!entry.Playable)
                     {
-                        Shell.ShowToast("Can't play on this TV: " + entry.RejectReason);
+                        Shell.ShowToast(Tr.F("sources.reject", "Can't play on this TV: {0}", entry.RejectReason));
                         return true;
                     }
                     var candidate = entry.Candidate;

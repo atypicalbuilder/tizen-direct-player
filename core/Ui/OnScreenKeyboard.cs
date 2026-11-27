@@ -38,7 +38,35 @@ namespace Ru7100.Core.Ui
             UrlMode = urlMode;
             SubmitLabel = submitLabel;
             Text = "";
+            if (!urlMode)
+            {
+                // Search starts on the UI language's own letters when its pack brings a keyboard, else on English.
+                var own = Tr.Current?.Keyboards?.FirstOrDefault(k => k?.Rows != null && k.Rows.Length > 0);
+                if (own != null)
+                    Script = own;
+            }
         }
+
+        /// The built-in English letter grid as a script (the toggle key shows its name when another script is active).
+        public static readonly KeyboardScript EnglishScript = new KeyboardScript { Id = "en", NativeName = "English", Rows = English };
+
+        /// Search mode's letter grids: English plus every language pack's keyboards, whatever the UI language.
+        public static IReadOnlyList<KeyboardScript> Scripts
+        {
+            get
+            {
+                var list = new List<KeyboardScript> { EnglishScript };
+                foreach (var pack in UiLanguages.All)
+                    if (pack.Keyboards != null)
+                        foreach (var k in pack.Keyboards)
+                            if (k?.Rows != null && k.Rows.Length > 0 && list.All(x => x.Id != k.Id))
+                                list.Add(k);
+                return list;
+            }
+        }
+
+        /// The search letter grid in use (English unless a pack's script was chosen).
+        public KeyboardScript Script { get; private set; } = EnglishScript;
 
         public bool UrlMode { get; }
         public string SubmitLabel { get; }
@@ -57,12 +85,9 @@ namespace Ru7100.Core.Ui
                 if (UrlMode)
                     source = Layout == KeyboardLayout.Symbols ? UrlSymbols : UrlLetters;
                 else
-                    source = English;
-                var rows = source.Select(r => (IReadOnlyList<KeyCap>)r.Select(c =>
-                {
-                    var s = c.ToString();
-                    return new KeyCap(Shift && char.IsLetter(c) ? s.ToUpperInvariant() : s);
-                }).ToList()).ToList();
+                    source = Script.Rows;
+                var rows = source.Select(r => (IReadOnlyList<KeyCap>)Keys(r).Select(s =>
+                    new KeyCap(Shift && s.Length == 1 && char.IsLetter(s[0]) ? s.ToUpperInvariant() : s)).ToList()).ToList();
                 rows.Add(ActionRow());
                 return rows;
             }
@@ -86,23 +111,58 @@ namespace Ru7100.Core.Ui
                 {
                     new KeyCap(Shift ? "ABC" : "abc", KeyAction.Shift),
                     new KeyCap(Layout == KeyboardLayout.Symbols ? "abc" : "?#&", KeyAction.NextLayout),
-                    new KeyCap("Del", KeyAction.Backspace),
-                    new KeyCap("Clear", KeyAction.Clear),
+                    new KeyCap(Tr.T("keyboard.delete", "Del"), KeyAction.Backspace),
+                    new KeyCap(Tr.T("keyboard.clear", "Clear"), KeyAction.Clear),
                     new KeyCap("https://", KeyAction.Insert, "https://"),
                     new KeyCap("/manifest.json", KeyAction.Insert, "/manifest.json"),
                     new KeyCap(SubmitLabel, KeyAction.Submit)
                 };
             }
-            return new[]
+            var keys = new List<KeyCap>
             {
-                new KeyCap("Space", KeyAction.Space),
-                new KeyCap("Del", KeyAction.Backspace),
-                new KeyCap("Clear", KeyAction.Clear),
-                new KeyCap(SubmitLabel, KeyAction.Submit)
+                new KeyCap(Tr.T("keyboard.space", "Space"), KeyAction.Space),
+                new KeyCap(Tr.T("keyboard.delete", "Del"), KeyAction.Backspace),
+                new KeyCap(Tr.T("keyboard.clear", "Clear"), KeyAction.Clear)
             };
+            // The script key shows only when there is another script to switch to; it names the next one.
+            var scripts = Scripts;
+            if (scripts.Count > 1)
+                keys.Add(new KeyCap(NextScript(scripts).NativeName ?? NextScript(scripts).Id, KeyAction.NextLayout));
+            keys.Add(new KeyCap(SubmitLabel, KeyAction.Submit));
+            return keys;
         }
 
-        /// Moves focus; returns false when the move would leave the grid (the caller may move focus elsewhere).
+        private KeyboardScript NextScript(IReadOnlyList<KeyboardScript> scripts)
+        {
+            var at = -1;
+            for (var i = 0; i < scripts.Count; i++)
+                if (scripts[i].Id == Script.Id)
+                    at = i;
+            return scripts[(at + 1) % scripts.Count];
+        }
+
+        /// One key per text element of a row (a base letter with its combining marks stays one key).
+        private static IEnumerable<string> Keys(string row)
+        {
+            var e = System.Globalization.StringInfo.GetTextElementEnumerator(row ?? "");
+            while (e.MoveNext())
+                yield return (string)e.Current;
+        }
+
+        /// Reading direction of a row as drawn: a right-to-left script's letter rows run right to left in any UI; the
+        /// action row follows the UI direction (it is mirrored with the layout).
+        public bool RowRtl(int row) => row == Rows.Count - 1 ? Tr.Rtl : !UrlMode && Script.Rtl;
+
+        /// Where a column sits across its row as drawn, 0 = left edge, 1 = right edge.
+        private double VisualFraction(int row, int column, int count)
+        {
+            var f = count <= 1 ? 0 : column / (double)(count - 1);
+            return RowRtl(row) ? 1 - f : f;
+        }
+
+        /// Moves focus by logical keys (the shell already swapped Left/Right for a right-to-left UI); returns false when
+        /// the move would leave the grid at that side (the caller may move focus elsewhere). Rows are walked as drawn:
+        /// a right-to-left script's letters run from the right, the action row follows the UI direction.
         public bool Move(int dx, int dy)
         {
             var rows = Rows;
@@ -113,14 +173,22 @@ namespace Ru7100.Core.Ui
                 var row = Row + dy;
                 if (row < 0 || row >= rows.Count)
                     return false;
-                // Keep the horizontal position proportional when rows differ in width (the action row).
+                // Keep the horizontal position (proportional when rows differ in width, e.g. the action row).
                 var fromCount = rows[Row].Count;
                 var toCount = rows[row].Count;
-                Column = fromCount == toCount ? Column : Math.Min(toCount - 1, (int)Math.Round(Column * (toCount - 1) / (double)Math.Max(1, fromCount - 1)));
+                if (RowRtl(Row) == RowRtl(row))
+                    Column = fromCount == toCount ? Column : Math.Min(toCount - 1, (int)Math.Round(Column * (toCount - 1) / (double)Math.Max(1, fromCount - 1)));
+                else
+                {
+                    var f = VisualFraction(Row, Column, fromCount);
+                    var to = (int)Math.Round((RowRtl(row) ? 1 - f : f) * Math.Max(0, toCount - 1));
+                    Column = Math.Max(0, Math.Min(toCount - 1, to));
+                }
                 Row = row;
                 return true;
             }
-            var column = Column + dx;
+            var visual = Tr.Rtl ? -dx : dx;   // logical back to the drawn direction
+            var column = Column + (RowRtl(Row) ? -visual : visual);
             if (column < 0 || column >= rows[Row].Count)
                 return false;
             Column = column;
@@ -148,7 +216,14 @@ namespace Ru7100.Core.Ui
                     return KeyboardResult.TextChanged;
                 case KeyAction.NextLayout:
                     if (!UrlMode)
+                    {
+                        var scripts = Scripts;
+                        if (scripts.Count < 2)
+                            return KeyboardResult.None;
+                        Script = NextScript(scripts);
+                        Reanchor(KeyAction.NextLayout);
                         return KeyboardResult.None;
+                    }
                     Layout = Layout == KeyboardLayout.Symbols ? KeyboardLayout.English : KeyboardLayout.Symbols;
                     Reanchor(KeyAction.NextLayout);
                     return KeyboardResult.None;

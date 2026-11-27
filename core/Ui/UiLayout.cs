@@ -121,12 +121,16 @@ namespace Ru7100.Core.Ui
             return Math.Max(0, Math.Min(focus - lead, count - visible));
         }
 
+        /// Watch progress fills left to right in any UI (tape direction): in a right-to-left UI the bar moves with its
+        /// card as one block.
         private static void ProgressBar(UiFrame f, string key, int x, int y, int w, int h, double ratio, string fill = UiTheme.Accent, string track = "#FFFFFF33")
         {
+            var start = f.Nodes.Count;
             f.Box(key + ":track", x, y, w, h, track).R(UiTheme.RadiusPill);
             var filled = (int)Math.Round(w * Math.Max(0, Math.Min(1, ratio)));
             if (filled > 0)
                 f.Box(key + ":fill", x, y, filled, h, fill).R(UiTheme.RadiusPill);
+            UiDirection.Rigid(f, start, key);
         }
 
         // ---- Search and keyboards ----
@@ -141,7 +145,7 @@ namespace Ru7100.Core.Ui
             var gridWidth = KeyboardWidth(cellW, gap);
             var available = gridWidth - (row.Count - 1) * gap;
             var widths = new int[row.Count];
-            if (row.All(k => k.Label.Length <= 1))
+            if (row.All(k => IsCharKey(k.Label)))
             {
                 for (var i = 0; i < widths.Length; i++)
                     widths[i] = row.Count == 7 ? cellW : available / row.Count;
@@ -155,31 +159,43 @@ namespace Ru7100.Core.Ui
             return widths;
         }
 
+        /// A key that types one character (a letter with its combining marks counts as one).
+        private static bool IsCharKey(string label) => new System.Globalization.StringInfo(label ?? "").LengthInTextElements <= 1;
+
+        /// Letter rows follow their script, not the UI: they form one rigid block (a right-to-left script's rows are
+        /// laid out from the right here), so mirroring the UI only moves the block. The action row mirrors with the UI.
         private static void Keyboard(UiFrame f, string prefix, OnScreenKeyboard kb, bool focused, int x0, int y0, int cellW, int cellH, int gap)
         {
             var rows = kb.Rows;
+            var gridW = KeyboardWidth(cellW, gap);
             for (var r = 0; r < rows.Count; r++)
             {
                 var row = rows[r];
                 var widths = KeyWidths(row, cellW, gap);
+                var letters = r < rows.Count - 1;
+                var fromRight = letters && kb.RowRtl(r);
+                var start = f.Nodes.Count;
                 var x = x0;
                 for (var c = 0; c < row.Count; c++)
                 {
                     var w = widths[c];
                     var isFocused = focused && r == kb.Row && c == Math.Min(kb.Column, row.Count - 1);
                     var label = row[c].Label;
-                    var size = label.Length > 1 ? (UiScale.TextW(label, UiScale.Small) > w - 24 ? UiScale.Hint : UiScale.Small) : UiScale.KeyCap;
-                    Button(f, prefix + ":" + r + ":" + c, x, y0 + r * (cellH + gap), w, cellH, label, isFocused, size, 14);
+                    var size = !IsCharKey(label) ? (UiScale.TextW(label, UiScale.Small) > w - 24 ? UiScale.Hint : UiScale.Small) : UiScale.KeyCap;
+                    Button(f, prefix + ":" + r + ":" + c, fromRight ? x0 + gridW - (x - x0) - w : x, y0 + r * (cellH + gap), w, cellH, label, isFocused, size, 14);
                     x += w + gap;
                 }
+                if (letters)
+                    UiDirection.Rigid(f, start, prefix + ":grid");
             }
+            f.DeclareMirrorGroup(prefix + ":grid", x0, gridW);
         }
 
         /// The end of `text` that fits `lines` lines of a `width` px box, led by "…" when cut (the caret end stays visible).
         private static string Tail(string text, int width, int size, int lines)
         {
             var capacity = lines * Math.Max(8, (int)(width / (size * UiFormat.GlyphWidth))) - 2;
-            return text.Length <= capacity ? text : "…" + text.Substring(text.Length - capacity + 1);
+            return UiBidi.VisibleLength(text) <= capacity ? text : "…" + UiBidi.TailVisible(text, capacity - 1);
         }
 
         private static void TextEntry(UiFrame f, TextEntryViewModel vm)

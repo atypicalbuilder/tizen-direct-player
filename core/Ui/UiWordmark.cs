@@ -72,6 +72,9 @@ namespace Ru7100.Core.Ui
             var size = (int)System.Math.Round(p.Size);
             var node = f.Glyph(p.Key, p.Glyph, (int)System.Math.Round(p.X), (int)System.Math.Round(p.Y), size, p.Color);
             node.Opacity = p.Opacity;
+            // The logo keeps its spelling in a right-to-left UI: the lockup moves to the mirrored place as one block.
+            node.Mirror = UiMirror.Rigid;
+            node.MirrorGroup = "wordmark";
             return node;
         }
 

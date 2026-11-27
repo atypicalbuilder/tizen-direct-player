@@ -106,8 +106,8 @@ namespace Ru7100.Core.Ui
         {
             if (entry == null) return null;
             var f = entry.Facts ?? SourceFacts.Parse(entry.Candidate, false);
-            var audio = f.AudioLanguages.Count == 0 ? null : string.Join("/", f.AudioLanguages.Take(2)) + " audio";
-            var subs = f.SubtitleLanguages.Count == 0 ? null : string.Join("/", f.SubtitleLanguages.Take(2)) + " subs";
+            var audio = f.AudioLanguages.Count == 0 ? null : Tr.F("sources.chip.audio", "{0} audio", string.Join("/", f.AudioLanguages.Take(2)));
+            var subs = f.SubtitleLanguages.Count == 0 ? null : Tr.F("sources.chip.subs", "{0} subs", string.Join("/", f.SubtitleLanguages.Take(2)));
             return UiFormat.Facts(f.Quality + (f.Hdr != null ? " " + f.Hdr : ""), UiFormat.Size(entry.Candidate.SizeBytes), f.Channels, audio, subs).Replace("  ·  ", " · ");
         }
     }
@@ -124,8 +124,8 @@ namespace Ru7100.Core.Ui
             var f = entry.Facts ?? SourceFacts.Parse(entry.Candidate, false);
             list.Add(f.Quality == "4K" ? "4K" : f.Quality == "1080p" || f.Quality == "720p" ? "HD" : "SD");
             if (f.Hdr != null) list.Add("HDR");
-            if (Languages.HasPreferredSubtitles && f.SubtitleLanguages.Contains(Languages.Short(Languages.Subtitles))) list.Add(Languages.Name(Languages.Subtitles) + " subs");
-            list.Add("Ready to play");
+            if (Languages.HasPreferredSubtitles && f.SubtitleLanguages.Contains(Languages.Short(Languages.Subtitles))) list.Add(Tr.F("sources.badge.language-subs", "{0} subs", UiFormat.LanguageName(Languages.Subtitles)));
+            list.Add(Tr.T("sources.badge.ready", "Ready to play"));
             return list;
         }
 
@@ -138,9 +138,9 @@ namespace Ru7100.Core.Ui
         /// Menu key on a focused card: title page plus the rate actions.
         public static void ShowCardActions(TvShell shell, IFeedbackSink feedback, MetaSummary title, Action openDetails)
         {
-            var buttons = new List<DialogButton> { new DialogButton("Title page", openDetails) };
+            var buttons = new List<DialogButton> { new DialogButton(Tr.T("rate.title-page", "Title page"), openDetails) };
             buttons.AddRange(RateButtons(shell, feedback, title, null));
-            buttons.Add(new DialogButton("Cancel", null));
+            buttons.Add(new DialogButton(Tr.T("common.cancel", "Cancel"), null));
             shell.ShowDialog(new ConfirmDialog(title.Name, null, buttons.ToArray()));
         }
 
@@ -149,8 +149,8 @@ namespace Ru7100.Core.Ui
             if (feedback == null || title?.Id == null)
                 return;
             var buttons = RateButtons(shell, feedback, title, rated).ToList();
-            buttons.Add(new DialogButton("Cancel", null));
-            shell.ShowDialog(new ConfirmDialog("Rate " + title.Name, "Ratings tune your For You row.", buttons.ToArray()));
+            buttons.Add(new DialogButton(Tr.T("common.cancel", "Cancel"), null));
+            shell.ShowDialog(new ConfirmDialog(Tr.F("rate.title", "Rate {0}", title.Name), Tr.T("rate.message", "Ratings tune your For You row."), buttons.ToArray()));
         }
 
         private static IEnumerable<DialogButton> RateButtons(TvShell shell, IFeedbackSink feedback, MetaSummary title, Action<string> rated)
@@ -167,9 +167,9 @@ namespace Ru7100.Core.Ui
                         shell.ShowToast(toast);
                     });
                 });
-            yield return new DialogButton("I like this", () => Send(t => feedback.ThumbsUpAsync(title.Id, t), "Rated: like", "Thanks. More like " + title.Name + " coming up."));
-            yield return new DialogButton("Not for me", () => Send(t => feedback.ThumbsDownAsync(title.Id, t), "Rated: not for me", "Got it. We'll show fewer like this."));
-            yield return new DialogButton("Not interested", () => Send(t => feedback.NotInterestedAsync(title.Id, t), "Not interested", "Hidden from your recommendations."));
+            yield return new DialogButton(Tr.T("rate.like", "I like this"), () => Send(t => feedback.ThumbsUpAsync(title.Id, t), Tr.T("rate.rated-like", "Rated: like"), Tr.F("rate.like-toast", "Thanks. More like {0} coming up.", title.Name)));
+            yield return new DialogButton(Tr.T("rate.dislike", "Not for me"), () => Send(t => feedback.ThumbsDownAsync(title.Id, t), Tr.T("rate.rated-dislike", "Rated: not for me"), Tr.T("rate.dislike-toast", "Got it. We'll show fewer like this.")));
+            yield return new DialogButton(Tr.T("rate.not-interested", "Not interested"), () => Send(t => feedback.NotInterestedAsync(title.Id, t), Tr.T("rate.not-interested", "Not interested"), Tr.T("rate.not-interested-toast", "Hidden from your recommendations.")));
         }
     }
 }
