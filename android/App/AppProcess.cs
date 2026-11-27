@@ -302,14 +302,16 @@ namespace Ru7100.Droid.App
             });
             Trace("create: apphost done");
             // Start-up reads begin now, while the UI is being built on the main thread.
+            // The device's language, before settings load: core applies it after the language packs are parsed, unless the
+            // viewer has chosen a language in Settings.
+            try { app.Ui.SystemLocale = Java.Util.Locale.Default.ToLanguageTag(); }
+            catch (Exception error) { Trace("system locale: " + error.Message); }
             init = Task.Run(async () =>
             {
                 try { await app.InitializeAsync(lifetime.Token).ConfigureAwait(false); }
                 catch (Exception error) { Trace("init: " + error); }
                 Trace("init: done");
             });
-            // NOTE (UI language): the system locale is not handed to core yet; core has no hook for it at this commit.
-            // Once the language track adds one, pass Java.Util.Locale.Default.ToLanguageTag() to it here.
         }
 
         private static AppHost NewAppHost(AppPlatform platform)
@@ -355,14 +357,12 @@ namespace Ru7100.Droid.App
                 Trace("trailers unavailable: " + error.GetType().Name + " " + error.Message);
                 trailers = null;
             }
-            // The trailer must give up its decoder and sound before the main player is built. NOTE (merge with the UI
-            // track): its AndroidTrailerPlayer stops at once with no fade through AndroidTrailerGate (Tizen's
-            // TrailerGate); once that type exists here this becomes
-            //     player.BeforeMainPlayback = () => AndroidTrailerGate.BeforeMainPlayback?.Invoke();
-            // The contract stub has only Hide, which fades out over 300 ms.
+            // The trailer must give up its decoder and sound before the main player is built: an immediate stop with no
+            // fade through AndroidTrailerGate (Tizen's TrailerGate), set by the live AndroidTrailerPlayer.
             player.BeforeMainPlayback = () =>
             {
-                try { trailers?.Hide(); } catch (Exception error) { Trace("trailer hide: " + error.Message); }
+                try { AndroidTrailerGate.BeforeMainPlayback?.Invoke(); }
+                catch (Exception error) { Trace("trailer stop: " + error.Message); }
             };
             // Packaged images (the APK's assets, from probe/shared/res): no network, nothing to fail.
             app.Ui.ResourceUrl = relative => "asset:///" + relative.TrimStart('/');
