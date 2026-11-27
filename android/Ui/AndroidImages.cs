@@ -220,6 +220,21 @@ namespace Ru7100.Droid.Ui
                         decoded.OpaqueW = Math.Max(1, (o.W + sample - 1) / sample);
                         decoded.OpaqueH = Math.Max(1, (o.H + sample - 1) / sample);
                     }
+                    else if (!IsPng(path, asset) && bitmap.HasAlpha)
+                    {
+                        // ImageTrim reads PNG only; a logo in another format with transparency (WebP, which this
+                        // device decodes and PosterCache keeps) is scanned from a plain decode at the same sample,
+                        // with ImageTrim's rules. The bounds are already in decoded pixels.
+                        var scanned = OpaqueBoundsOf(bitmap.GetConfig() == Bitmap.Config.Hardware ? DecodeAt(path, asset, sample, false) : bitmap, bitmap);
+                        if (scanned.HasValue)
+                        {
+                            var o = scanned.Value;
+                            decoded.OpaqueX = o.X;
+                            decoded.OpaqueY = o.Y;
+                            decoded.OpaqueW = o.W;
+                            decoded.OpaqueH = o.H;
+                        }
+                    }
                 }
                 AndroidUiDiagnostics.ImageLoaded(key, path ?? asset, bitmap.Width, bitmap.Height, bytes, sample);
                 return decoded;
@@ -263,6 +278,69 @@ namespace Ru7100.Droid.Ui
             catch (Java.Lang.Throwable)
             {
                 return null;
+            }
+        }
+
+        private bool IsPng(string path, string asset)
+        {
+            try
+            {
+                var head = new byte[8];
+                int read;
+                if (path != null)
+                    using (var f = File.OpenRead(path))
+                        read = f.Read(head, 0, 8);
+                else
+                    using (var a = context.Assets.Open(asset))
+                        read = a.Read(head, 0, 8);
+                return read == 8 && head[0] == 0x89 && head[1] == (byte)'P' && head[2] == (byte)'N' && head[3] == (byte)'G';
+            }
+            catch (Exception)
+            {
+                return true;   // unreadable: leave it to ImageTrim's answer (untrimmed)
+            }
+        }
+
+        /// ImageTrim.OpaqueBounds on decoded pixels: alpha at or below ImageTrim.AlphaThreshold is transparent; null
+        /// when nothing trims or nothing is opaque. `pixels` is a software bitmap of the same size as `shown`; a copy
+        /// made for the scan is recycled.
+        internal static PixelRect? OpaqueBoundsOf(Bitmap pixels, Bitmap shown)
+        {
+            if (pixels == null)
+                return null;
+            try
+            {
+                int width = pixels.Width, height = pixels.Height;
+                if (width != shown.Width || height != shown.Height)
+                    return null;
+                var row = new int[width];
+                int minX = width, minY = -1, maxX = -1, maxY = -1;
+                for (var y = 0; y < height; y++)
+                {
+                    pixels.GetPixels(row, 0, width, 0, y, width, 1);
+                    for (var x = 0; x < width; x++)
+                    {
+                        if (((row[x] >> 24) & 0xFF) <= ImageTrim.AlphaThreshold)
+                            continue;
+                        if (x < minX) minX = x;
+                        if (x > maxX) maxX = x;
+                        if (minY < 0) minY = y;
+                        maxY = y;
+                    }
+                }
+                if (maxX < 0)
+                    return null;   // fully transparent: nothing sensible to fit
+                var bounds = new PixelRect(minX, minY, maxX - minX + 1, maxY - minY + 1);
+                return bounds.W == width && bounds.H == height ? (PixelRect?)null : bounds;
+            }
+            catch (Java.Lang.Throwable)
+            {
+                return null;
+            }
+            finally
+            {
+                if (pixels != shown)
+                    pixels.Recycle();
             }
         }
 
