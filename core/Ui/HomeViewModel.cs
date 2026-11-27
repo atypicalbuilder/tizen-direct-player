@@ -428,7 +428,9 @@ namespace Ru7100.Core.Ui
                 return;
             LoadServicesRow();
             var now = Services.Clock.UtcNow;
-            if (Services.Library != null && (Services.Account == null || Services.Account.IsSignedIn))
+            // Signed out keeps the library rows: the library then holds only what was played on this TV (signing out
+            // clears the account's copy), and it syncs to the account once one is linked.
+            if (Services.Library != null)
             {
                 Load(token => Services.Library.GetAllAsync(token), entries =>
                 {
