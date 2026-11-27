@@ -58,6 +58,21 @@ namespace Ru7100.Tests.Ui
         }
 
         [Fact]
+        public void SignedOutHomeStillShowsWhatWasPlayedOnTheTv()
+        {
+            // The RU7100 after its data was wiped: no Stremio link, but titles played since are in its own library.
+            var h = Harness();
+            h.Account.IsSignedIn = false;
+            var home = new HomeViewModel();
+            h.Shell.Start(home);
+            var keys = home.Rows.Where(r => !r.IsMenu).Select(r => r.Key).ToList();
+            Assert.Equal("continue", keys.First());
+            Assert.Equal("Breaking Bad", home.Rows.Single(r => r.Key == "continue").Items.Single().Title);
+            Assert.Contains("library", keys);
+            Assert.Contains("Sign in to Stremio", h.Text);   // the way back to the account's library stays in the menu
+        }
+
+        [Fact]
         public void StartSomethingNewOpensTheTitlePageAndThePlayKeyPlaysThePilot()
         {
             var h = Harness();

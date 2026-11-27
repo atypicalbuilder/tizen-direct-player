@@ -17,6 +17,7 @@ from mac.netflix_history import clean
 from . import config as feed_config
 from . import fallback, feedback, paths
 from .builder import BuildOptions, FeedBuilder, resolve_path
+from .profile import ProfileBuilder
 from .candidates import parse_datetime
 from .http import FixtureHttp, Http
 from .storage import write_json
@@ -103,6 +104,46 @@ def command_profile(args):
     print(json.dumps(profile.summary(), ensure_ascii=False, indent=2))
 
 
+def command_netflix_seed(args):
+    """Export the Netflix history as per-title taste signals for the TV's own profile (a one-time bootstrap)."""
+    config, now, cache_dir, http = prepare(args)
+    options = BuildOptions(profile=clean(args.profile), config=config, http=http, now=now,
+                           database=args.database, imdb_dir=args.imdb, feedback_paths=[],
+                           cache_dir=cache_dir, log=log_to_stderr)
+    builder = FeedBuilder(options)
+    _, _, history, _ = builder.load_inputs()
+    if history is None:
+        print("No Netflix history matched to IMDb ids; nothing to export", file=sys.stderr)
+        return 1
+    seed = netflix_seed(history, config, now)
+    text = json.dumps({"version": 1, "generatedAt": now.isoformat(), "titles": seed}, ensure_ascii=False, indent=1)
+    if args.output:
+        args.output.write_text(text + "\n", encoding="utf-8")
+        print(f"{len(seed)} titles written to {args.output}", file=sys.stderr)
+    else:
+        print(text)
+    return 0
+
+
+def netflix_seed(history, config, now):
+    """Netflix signals per title, weighted by the same rules as the feed (decay and fading happen on the TV)."""
+    profile_builder = ProfileBuilder(config, now)
+    profile_builder.add_netflix(history)
+    titles = []
+    for state in sorted(profile_builder.titles.values(), key=lambda s: s.id):
+        signals = [{"kind": s.kind, "weight": round(s.weight, 4), "at": s.at.isoformat() if s.at else None, "family": s.family}
+                   for s in state.signals if s.family.startswith("netflix")]
+        if not signals and not state.watched:
+            continue
+        titles.append({
+            "id": state.id, "type": state.type, "name": state.name,
+            "lastAt": state.last_at.isoformat() if state.last_at else None,
+            "watched": state.watched, "abandoned": state.abandoned, "disliked": state.disliked,
+            "lastSeason": state.last_season, "signals": signals,
+        })
+    return titles
+
+
 def command_ingest(args):
     events, rejected = [], 0
     for name in args.files:
@@ -134,6 +175,11 @@ def main(argv=None):
     profile = commands.add_parser("profile", help="Print the taste profile summary")
     add_common(profile)
     profile.set_defaults(handler=command_profile)
+
+    seed = commands.add_parser("netflix-seed", help="Export the Netflix history as taste signals for the TV")
+    add_common(seed)
+    seed.add_argument("--output", type=Path, help="seed path (default: stdout)")
+    seed.set_defaults(handler=command_netflix_seed)
 
     ingest = commands.add_parser("ingest-feedback", help="Merge TV feedback events into the local log")
     ingest.add_argument("files", nargs="+", help="JSON array / JSON lines files, or - for stdin")

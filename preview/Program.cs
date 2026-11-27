@@ -71,8 +71,14 @@ namespace Ru7100.Preview
                 if (args[i] == "--live") liveArg = true;
                 else if (args[i] == "--fake") liveArg = false;
                 else if (args[i] == "--port" && i + 1 < args.Length) port = int.Parse(args[++i]);
+                else if (args[i] == "--account") Composition.Options.RealAccount = true;
+                else if (args[i] == "--netflix-seed" && i + 1 < args.Length) Composition.Options.NetflixSeedPath = args[++i];
+                else if (args[i] == "--feedback" && i + 1 < args.Length) Composition.Options.FeedbackPath = args[++i];
+                else if (args[i] == "--no-discovery") Composition.Options.DisableDiscovery = true;
+                else if (args[i] == "--data" && i + 1 < args.Length) dataDirectory = Path.GetFullPath(args[++i]);
             }
-            dataDirectory = Path.Combine(Path.GetTempPath(), "ru7100-ui-preview");
+            if (dataDirectory == null)
+                dataDirectory = Path.Combine(Path.GetTempPath(), "ru7100-ui-preview");
             // Each preview serves torrent streams on its own loopback port: several previews on one Mac (yours, a
             // reviewer's) used to fight over the TV's fixed port, and every source of the loser failed to start.
             if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RU7100_MEDIA_PORT")))
@@ -280,6 +286,17 @@ namespace Ru7100.Preview
                     if (!handled && key == RemoteKey.Back)
                         Console.WriteLine("Back on the root screen: the TV app would exit here.");
                     Write(response, "text/plain; charset=utf-8", Text());
+                }
+                else if (request.HttpMethod == "POST" && path == "/discovery/refresh")
+                {
+                    // Rebuilds the discovery rows now (Home reloads them when done) and returns the report.
+                    if (app?.Discovery == null) { response.StatusCode = 409; Write(response, "text/plain", "Discovery is off (fake data or --no-discovery)."); }
+                    else Write(response, "application/json", Newtonsoft.Json.JsonConvert.SerializeObject(await app.Discovery.RefreshNowAsync(CancellationToken.None).ConfigureAwait(false), Newtonsoft.Json.Formatting.Indented));
+                }
+                else if (request.HttpMethod == "GET" && path == "/discovery/report")
+                {
+                    var report = app == null ? null : await app.Store.ReadAsync(Ru7100.Core.Discovery.DiscoveryKeys.Report, CancellationToken.None).ConfigureAwait(false);
+                    Write(response, "application/json", report ?? "{}");
                 }
                 else if (request.HttpMethod == "POST" && path == "/reset")
                 {

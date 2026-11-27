@@ -16,7 +16,7 @@ namespace Ru7100.Core.App
     /// TV, so it works with the Mac asleep). Rows are flattened in order, duplicates dropped, titles the user hid
     /// (thumbs down / not interested) left out. The row's "Because you watched X" title becomes the reason when an
     /// item has none.
-    public sealed class RecommendationsFeed : IRecommendationsFeed
+    public sealed class RecommendationsFeed : IRecommendationRowsFeed
     {
         public const int MaxItems = 40;
         private readonly IRecommendationsStore store;
@@ -27,6 +27,35 @@ namespace Ru7100.Core.App
             this.store = store ?? throw new ArgumentNullException(nameof(store));
             this.feedback = feedback;
         }
+
+        /// Each snapshot row on its own (hidden titles and repeats across rows left out), for Home's discovery rows.
+        public async Task<IReadOnlyList<RecommendationRowView>> GetRowsAsync(CancellationToken token)
+        {
+            var snapshot = await store.GetAsync(token).ConfigureAwait(false);
+            var hidden = feedback == null ? (IReadOnlyCollection<string>)Array.Empty<string>() : await feedback.GetHiddenAsync(token).ConfigureAwait(false);
+            var hiddenSet = new HashSet<string>(hidden, StringComparer.Ordinal);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var rows = new List<RecommendationRowView>();
+            foreach (var row in snapshot?.Rows ?? Array.Empty<RecommendationRow>())
+            {
+                var items = (row.Items ?? Array.Empty<ApiRecommendationItem>())
+                    .Where(item => item?.Id != null && !hiddenSet.Contains(item.Id) && seen.Add(item.Id))
+                    .Select(item => ToUi(row, item)).ToList();
+                if (items.Count > 0) rows.Add(new RecommendationRowView { Id = row.Id, Title = row.Title, Items = items });
+            }
+            return rows;
+        }
+
+        private static UiRecommendationItem ToUi(RecommendationRow row, ApiRecommendationItem item) => new UiRecommendationItem
+        {
+            Meta = new MetaSummary
+            {
+                Id = item.Id, Name = item.Name, Poster = item.Poster,
+                Type = item.Type == "movie" ? MediaType.Movie : MediaType.Series,
+            },
+            Reason = string.IsNullOrEmpty(item.Reason) && row.Id != "for-you" ? row.Title : item.Reason,
+            Score = item.Score ?? 0,
+        };
 
         public async Task<IReadOnlyList<UiRecommendationItem>> GetAsync(CancellationToken token)
         {

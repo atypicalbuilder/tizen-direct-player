@@ -107,8 +107,12 @@ namespace Ru7100.Core.Account
             authKey = key;
             loaded = true;
             InvalidateAddonCache();
+            SignedIn?.Invoke(this, EventArgs.Empty);
             return true;
         }
+
+        /// Raised after a link completes so a live StremioLibrary fetches the account's library on its next read.
+        public event EventHandler SignedIn;
 
         bool PendingOrExpired(string code, DateTimeOffset? createdAt)
         {
@@ -116,16 +120,15 @@ namespace Ru7100.Core.Account
             return false;
         }
 
-        /// Raised after sign-out so a live StremioLibrary drops its in-memory cache and outbox.
+        /// Raised after sign-out.
         public event EventHandler SignedOut;
 
-        /// Clears the local auth key, the library cache and any writes not yet synced, so nothing
-        /// from this account leaks into the next one. The key is not revoked server-side.
+        /// Clears the local auth key only. The TV's library is the source of truth (Stremio is optional sync), so its
+        /// titles, progress and writes not yet synced stay; they sync to whichever account is linked next. The key is
+        /// not revoked server-side.
         public async Task SignOutAsync(CancellationToken token)
         {
             await StoreJson.WriteAsync(store, AccountKeys.StremioAuth, null, token).ConfigureAwait(false);
-            await StoreJson.WriteAsync(store, AccountKeys.StremioOutbox, null, token).ConfigureAwait(false);
-            await StoreJson.WriteAsync(store, AccountKeys.StremioLibraryCache, null, token).ConfigureAwait(false);
             authKey = null;
             loaded = true;
             InvalidateAddonCache();
