@@ -123,6 +123,12 @@ namespace Ru7100.Droid.Player
         /// the composition turns it on with a flag file. Applies to the next OpenAsync.
         public bool TunnelingEnabled { get; set; }
 
+        /// How commands from other threads reach the main thread: the composition sets the UI dispatcher's Post here,
+        /// so they wait out the launch intro's held beats as TizenPlayerBackend's do (dispatcher.Post). Only the first
+        /// hop of a command goes through it; an open or seek already under way continues on the main looper directly.
+        /// Null: post to the main looper.
+        public Action<Action> Post { get; set; }
+
         public CorePlayerState State => state;
 
         public long PositionMs
@@ -194,12 +200,15 @@ namespace Ru7100.Droid.Player
 
         private async Task OpenCoreAsync(string url, long startMs, CancellationToken token)
         {
-            await MainLooper.Switch;
+            await EnterMain();
             if (disposed) throw new ObjectDisposedException(nameof(Media3PlayerBackend));
             // A request superseded while it waited for the main thread touches nothing.
             token.ThrowIfCancellationRequested();
             try { BeforeMainPlayback?.Invoke(); }
             catch (Exception error) { Log("trailer release: " + error.Message); }
+            // An older open still waiting for READY gives up now (its generation is stale, so it touches no state).
+            pendingReady?.TrySetCanceled();
+            pendingReady = null;
             ReleasePlayer();
             token.ThrowIfCancellationRequested();
             var gen = ++generation;
@@ -223,11 +232,13 @@ namespace Ru7100.Droid.Player
             selectedSubtitle = null;
             videoAspect = 0;
             Publish();
-            var created = Build();
-            player = created;
-            StartPolling();
+            IExoPlayer created = null;
             try
             {
+                // Inside the try: a player that cannot be built ends in Error, never stuck in Preparing.
+                created = Build();
+                player = created;
+                StartPolling();
                 var startAt = Math.Max(0, startMs);
                 for (var attempt = 0; ; attempt++)
                 {
@@ -252,9 +263,11 @@ namespace Ru7100.Droid.Player
                 if (token.IsCancellationRequested || gen != generation)
                     throw new OperationCanceledException("A newer source replaced this one.", token);
                 ReadDuration(created);
-                // Tizen's rule: a resume within the last second (or past the end) starts from the beginning.
+                // Tizen's rule: a resume within the last second (or past the end) starts from the beginning. A start
+                // past the end leaves Media3 ENDED (it never reaches READY), even when no duration is known.
                 var duration = DurationMs;
-                if (startAt > 0 && duration > 0 && startAt >= duration - 1000)
+                var endedAtOpen = created.PlaybackState == Exo.StateEnded;
+                if (startAt > 0 && (endedAtOpen || (duration > 0 && startAt >= duration - 1000)))
                 {
                     Log("start position " + startAt + " ms is at the end of " + duration + " ms; starting at 0");
                     var again = pendingReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -331,7 +344,7 @@ namespace Ru7100.Droid.Player
 
         private async Task SeekCoreAsync(long position, CancellationToken token)
         {
-            await MainLooper.Switch;
+            await EnterMain();
             if (disposed) throw new ObjectDisposedException(nameof(Media3PlayerBackend));
             var current = player ?? throw new InvalidOperationException("No media is open.");
             var s = state;
@@ -861,6 +874,12 @@ namespace Ru7100.Droid.Player
                 pendingReady?.TrySetResult(true);
                 if (player != null) { ReadDuration(player); ReadVideoFormat(player); }
             }
+            else if (playbackState == Exo.StateEnded)
+            {
+                // An open whose start position is at or past the end goes BUFFERING -> ENDED without READY: the open
+                // continues and restarts from 0 (OpenCoreAsync).
+                pendingReady?.TrySetResult(true);
+            }
             // A cue delayed past the end of the file is never cleared by Media3: clear it with the end.
             if (playbackState == Exo.StateEnded && selectedSubtitle.HasValue)
                 RaiseCue(Ru7100.Core.Playback.SubtitleCue.Clear);
@@ -908,12 +927,11 @@ namespace Ru7100.Droid.Player
 
         private void OnPlayWhenReadyChanged(bool playWhenReady, int reason)
         {
+            // Logged only, not recorded as an interruption: after a lost audio focus or unplugged headphones the player is
+            // still prepared and Play resumes it, while core reads any recorded interruption as lost media and reopens
+            // the source on the next return from the background (PlaybackSession.ReconcileAfterForegroundAsync).
             if (!playWhenReady && (reason == Exo.PlayWhenReadyChangeReasonAudioFocusLoss || reason == Exo.PlayWhenReadyChangeReasonAudioBecomingNoisy))
-            {
-                var why = reason == Exo.PlayWhenReadyChangeReasonAudioFocusLoss ? "AudioFocusLoss" : "AudioBecomingNoisy";
-                Log("playback interrupted: " + why);
-                lock (gate) interruption = why;
-            }
+                Log("playback paused by the system: " + (reason == Exo.PlayWhenReadyChangeReasonAudioFocusLoss ? "audio focus lost" : "audio output unplugged"));
             Publish();
         }
 
@@ -1070,12 +1088,32 @@ namespace Ru7100.Droid.Player
 
         private void OnMain(Action action)
         {
-            MainLooper.Run(() =>
+            void Run()
             {
                 if (disposed) return;
                 try { action(); }
                 catch (Exception error) { Log("player: " + error.GetType().Name + " " + error.Message); }
-            });
+            }
+            var post = Post;
+            if (MainLooper.IsCurrent || post == null) MainLooper.Run(Run);
+            else post(Run);
+        }
+
+        /// The first hop of OpenAsync / SeekAsync onto the main thread, through Post like OnMain.
+        private MainEntry EnterMain() => new MainEntry(Post);
+
+        private readonly struct MainEntry : System.Runtime.CompilerServices.INotifyCompletion
+        {
+            private readonly Action<Action> post;
+            public MainEntry(Action<Action> post) => this.post = post;
+            public MainEntry GetAwaiter() => this;
+            public bool IsCompleted => MainLooper.IsCurrent;
+            public void OnCompleted(Action continuation)
+            {
+                if (post != null) post(continuation);
+                else MainLooper.Handler.Post(continuation);
+            }
+            public void GetResult() { }
         }
 
         /// The caller's continuations run on the thread pool, never inline on the main thread.
