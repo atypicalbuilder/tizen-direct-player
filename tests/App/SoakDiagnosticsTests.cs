@@ -78,9 +78,10 @@ namespace Ru7100.Tests.App
                 player.DurationMs = 2_400_000;
                 await app.Session.TickAsync();
                 await app.Session.SeekAsync(300_000, None);
-                var samples = await Api(app, "dev.timeline", new { kind = "sample", max = 5 });
+                // The timeline is process-wide and other tests sample into it in parallel: read the whole ring, not the last 5.
+                var samples = await Api(app, "dev.timeline", new { kind = "sample", max = 600 });
                 Assert.Contains(samples["entries"], e => ((string)e).Contains("sample pos=120000 state=Playing"));
-                var seeks = await Api(app, "dev.timeline", new { kind = "seek" });
+                var seeks = await Api(app, "dev.timeline", new { kind = "seek", max = 600 });
                 Assert.Contains(seeks["entries"], e => ((string)e).Contains("target=300000"));
                 Assert.Contains(seeks["entries"], e => ((string)e).Contains("landed=300000"));
                 Assert.True((long)(await Api(app, "dev.timeline"))["total"] > 0);
