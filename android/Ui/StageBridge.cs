@@ -213,7 +213,7 @@ namespace Ru7100.Droid.Ui
                 }
                 shownText.Add(shown);
                 clamps.Add(clamp);
-                hashes[i] = Signature(n, kind, shown, clamp, frame.Rtl);
+                hashes[i] = Signature(n, kind, shown, clamp);
             }
             FlushKeys();
             var screen = KeyId(frame.ScreenKey ?? "");
@@ -255,7 +255,7 @@ namespace Ru7100.Droid.Ui
                 var flags = (hasFill ? FlagFill : 0) | (hasStroke ? FlagStroke : 0) | (n.Bold ? FlagBold : 0) | (n.Wrap ? FlagWrap : 0)
                     | (n.Outline ? FlagOutline : 0) | (n.Contain ? FlagContain : 0) | (n.AnchorBottom ? FlagAnchorBottom : 0)
                     | (n.AnchorRight ? FlagAnchorRight : 0) | (n.Vertical ? FlagVertical : 0) | (n.Rtl ? FlagRtl : 0)
-                    | (clamps[i] ? FlagClamp : 0) | (FrameRtl ? FlagFrameRtl : 0);
+                    | (clamps[i] ? FlagClamp : 0);
                 contentInts[at] = keys[i];
                 contentInts[at + 1] = kind;
                 contentInts[at + 2] = fill;
@@ -324,7 +324,7 @@ namespace Ru7100.Droid.Ui
 
         // ---- content signature (64-bit FNV-1a over every field a view draws from; never 0) ----
 
-        private static long Signature(UiNode n, int kind, string shown, bool clamp, bool frameRtl)
+        private static long Signature(UiNode n, int kind, string shown, bool clamp)
         {
             var h = 14695981039346656037UL;
             Mix(ref h, kind);
@@ -336,8 +336,7 @@ namespace Ru7100.Droid.Ui
                     Mix(ref h, n.Color);
                     Mix(ref h, n.Fill);
                     Mix(ref h, n.Stroke);
-                    Mix(ref h, (n.Bold ? 1 : 0) | (n.Wrap ? 2 : 0) | (n.Outline ? 4 : 0) | (n.Rtl ? 8 : 0) | (clamp ? 16 : 0)
-                        | (n.TextDir == UiTextDir.PerLine && frameRtl ? 32 : 0));
+                    Mix(ref h, (n.Bold ? 1 : 0) | (n.Wrap ? 2 : 0) | (n.Outline ? 4 : 0) | (n.Rtl ? 8 : 0) | (clamp ? 16 : 0));
                     Mix(ref h, (int)n.Align);
                     Mix(ref h, (int)n.TextDir);
                     break;

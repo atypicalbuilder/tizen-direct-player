@@ -43,7 +43,7 @@ final class TextNodeView extends NodeView {
     int align;
     boolean wrap;
     private int fontSize = 32, color = 0xFFFFFFFF, strokeColor, fillColor, textDir;
-    private boolean bold, outline, stroke, fill, rtl, clamp, frameRtl;
+    private boolean bold, outline, stroke, fill, rtl, clamp;
 
     private StaticLayout layout;
     private int layoutW = -1, layoutH = -1;
@@ -66,7 +66,6 @@ final class TextNodeView extends NodeView {
         outline = (flags & MotionStage.FLAG_OUTLINE) != 0;
         rtl = (flags & MotionStage.FLAG_RTL) != 0;
         clamp = (flags & MotionStage.FLAG_CLAMP) != 0;
-        this.frameRtl = (flags & MotionStage.FLAG_FRAME_RTL) != 0;
         fontSize = ints[at + 6];
         align = ints[at + 7];
         textDir = ints[at + 9];
@@ -88,11 +87,14 @@ final class TextNodeView extends NodeView {
 
     private boolean perLine() { return textDir == 4; }
 
-    private boolean baseRtl() { return perLine() ? frameRtl : rtl; }
+    /** The node's resolved direction (UiBidi.Resolve; for a per-line node, the cue's first strong character). */
+    private boolean baseRtl() { return rtl; }
 
+    /** Per-line nodes take each line's first strong character; a line with none falls back to the node's resolved
+     *  direction, as the TV painter (ElmFramePainter.BidiLine) and the preview do. */
     private TextDirectionHeuristic direction() {
         if (perLine())
-            return frameRtl ? TextDirectionHeuristics.FIRSTSTRONG_RTL : TextDirectionHeuristics.FIRSTSTRONG_LTR;
+            return rtl ? TextDirectionHeuristics.FIRSTSTRONG_RTL : TextDirectionHeuristics.FIRSTSTRONG_LTR;
         return rtl ? TextDirectionHeuristics.RTL : TextDirectionHeuristics.LTR;
     }
 
