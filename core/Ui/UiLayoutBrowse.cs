@@ -354,9 +354,10 @@ namespace Ru7100.Core.Ui
                     // Netflix trailer view: Play and More info under the facts; the focused one is filled white.
                     var bx = M;
                     var by = buttonsY;
-                    for (var i = 0; i < HomeViewModel.HeroButtons.Length; i++)
+                    var heroButtons = HomeViewModel.HeroButtons;
+                    for (var i = 0; i < heroButtons.Length; i++)
                     {
-                        var label = HomeViewModel.HeroButtons[i];
+                        var label = heroButtons[i];
                         var bw = ButtonWidth(label) + (i == 0 ? 24 : 0);
                         Button(f, "hero:tv:button:" + i, bx, by, bw, UiScale.ButtonH, label, vm.HeroButton == i, fill: "#FFFFFF33");
                         bx += bw + 20;

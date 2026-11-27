@@ -141,7 +141,18 @@ namespace Ru7100.Core.Ui
         public static string SubtitleOption => Tr.F("browse.watchable.subtitles", "{0} subtitles", UiFormat.LanguageName(Languages.Subtitles));
 
         /// The same option's id (English, follows the preferred subtitle language): what Value returns and presets pass.
-        public static string SubtitleOptionId => Languages.Name(Languages.Subtitles) + " subtitles";
+        public static string SubtitleOptionId
+        {
+            get
+            {
+                var language = Languages.Subtitles;
+                var cached = subtitleOptionId;
+                if (cached == null || !string.Equals(cached.Item1, language, StringComparison.Ordinal))
+                    subtitleOptionId = cached = Tuple.Create(language, Languages.Name(language) + " subtitles");
+                return cached.Item2;
+            }
+        }
+        private static Tuple<string, string> subtitleOptionId;
 
         /// Each filter's options as ids: English values (genres also go to the catalog as `genre=`), never shown as
         /// they are. OptionLabel gives the text in the UI language.

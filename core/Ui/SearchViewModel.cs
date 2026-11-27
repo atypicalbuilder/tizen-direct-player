@@ -73,7 +73,7 @@ namespace Ru7100.Core.Ui
                 if (Items.Count == 0)
                     return chips;
                 var type = Items[0].Meta.Type;
-                                var genres = Items.Take(ExtrasPrefetch).Select(i => ExtrasFor(i.Meta.Id)).Where(e => e != null)
+                var genres = Items.Take(ExtrasPrefetch).Select(i => ExtrasFor(i.Meta.Id)).Where(e => e != null)
                     .SelectMany(e => e.Genres).GroupBy(g => g).OrderByDescending(g => g.Count()).Select(g => g.Key)
                     .Where(g => Array.IndexOf(BrowseViewModel.Options[BrowseFilter.Genre], g) > 0).Take(2);
                 foreach (var g in genres)
