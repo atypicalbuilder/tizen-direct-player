@@ -108,6 +108,9 @@ namespace Ru7100.Core.Api
         public const int MaxName = 200;
         public const int MaxReason = 140;
         public const int MaxUrl = 500;
+        public const int MaxKey = 80;                // titleKey / reasonKey (the TV's translation ids)
+        public const int MaxArgs = 8;                // titleArgs / reasonArgs
+        public const int MaxArg = 200;
         public const int MaxFeedbackKept = 2000;     // unacknowledged events kept on the TV; oldest dropped first
     }
 
@@ -156,8 +159,8 @@ namespace Ru7100.Core.Api
                         Poster = item.OptionalString("poster"),
                         Reason = item.OptionalString("reason") ?? "",
                         Score = item.OptionalNumber("score"),
-                        ReasonKey = item.OptionalString("reasonKey"),
-                        ReasonArgs = Strings(item.OptionalArray("reasonArgs")),
+                        ReasonKey = Key("reasonKey", item.OptionalString("reasonKey")),
+                        ReasonArgs = Strings("reasonArgs", item.OptionalArray("reasonArgs")),
                     });
                     if (value.Name.Length > RecommendationLimits.MaxName) throw ApiException.Invalid(at + ".name may be at most " + RecommendationLimits.MaxName + " characters");
                     if (value.Reason.Length > RecommendationLimits.MaxReason) throw ApiException.Invalid(at + ".reason may be at most " + RecommendationLimits.MaxReason + " characters");
@@ -168,12 +171,39 @@ namespace Ru7100.Core.Api
                     parsed.Add(value);
                 }
                 // A snapshot read back from the TV may carry the TV's own translation keys; they come back as they were.
-                result.Add(new RecommendationRow { Id = id, Title = title, Items = parsed, TitleKey = row.OptionalString("titleKey"), TitleArgs = Strings(row.OptionalArray("titleArgs")) });
+                var titleKey = Prefixed(where, () => Key("titleKey", row.OptionalString("titleKey")));
+                var titleArgs = Prefixed(where, () => Strings("titleArgs", row.OptionalArray("titleArgs")));
+                result.Add(new RecommendationRow { Id = id, Title = title, Items = parsed, TitleKey = titleKey, TitleArgs = titleArgs });
             }
             return result;
         }
 
-        private static string[] Strings(JArray array) => array == null ? null : array.Select(t => (string)t).ToArray();
+        private static string Key(string at, string key)
+        {
+            if (key != null && key.Length > RecommendationLimits.MaxKey)
+                throw ApiException.Invalid(at + " may be at most " + RecommendationLimits.MaxKey + " characters");
+            return key;
+        }
+
+        /// Translation arguments: strings only, a few, each short.
+        private static string[] Strings(string at, JArray array)
+        {
+            if (array == null)
+                return null;
+            if (array.Count > RecommendationLimits.MaxArgs)
+                throw ApiException.Invalid(at + " may have at most " + RecommendationLimits.MaxArgs + " entries");
+            var result = new string[array.Count];
+            for (var i = 0; i < array.Count; i++)
+            {
+                if (array[i].Type != JTokenType.String)
+                    throw ApiException.Invalid(at + "[" + i + "] must be a string");
+                var value = (string)array[i];
+                if (value.Length > RecommendationLimits.MaxArg)
+                    throw ApiException.Invalid(at + "[" + i + "] may be at most " + RecommendationLimits.MaxArg + " characters");
+                result[i] = value;
+            }
+            return result;
+        }
 
         private static string CheckId(ApiArgs item)
         {
