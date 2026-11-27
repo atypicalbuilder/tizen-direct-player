@@ -10,8 +10,18 @@ namespace Ru7100.Core.Ui
 
     public enum UiAlign { Start, Center, End }
 
-    /// How a node appears when it is new in a frame (UiAnimator).
-    public enum UiEnter { Fade, None, SlideUp, SlideLeft, Grow }
+    /// How a node appears when it is new in a frame (UiAnimator). SlideRight is SlideLeft mirrored for
+    /// right-to-left layouts (appended so the existing values keep their numbers).
+    public enum UiEnter { Fade, None, SlideUp, SlideLeft, Grow, SlideRight }
+
+    /// Paragraph direction of a text node. Auto: from its first strong character, else the UI direction.
+    /// Ui: the UI direction. PerLine: each paragraph from its own first strong character (subtitles).
+    public enum UiTextDir { Auto, Ui, Ltr, Rtl, PerLine }
+
+    /// How a node moves when the frame is mirrored for a right-to-left UI. Flip: mirrored around the stage
+    /// centre. Rigid: nodes sharing a MirrorGroup move as one block without being flipped inside it (media
+    /// timelines, progress bars, the wordmark). None: stays where it is.
+    public enum UiMirror { Flip, Rigid, None }
 
     /// One absolutely positioned element on the 1920x1080 stage. Painters (ElmSharp on the TV, HTML in the
     /// browser preview) draw nodes in list order; later nodes are on top. Key is stable across frames, so the
@@ -71,6 +81,16 @@ namespace Ru7100.Core.Ui
         /// Fade-out time once the node leaves the frame; 0 = remove at once.
         public int ExitMs { get; set; }
 
+        // Direction (right-to-left UI languages). Layouts author left-to-right; the mirror pass at the end of a
+        // build maps nodes to physical positions, so painters read Align as physical left/centre/right.
+        public UiTextDir TextDir { get; set; }
+        /// Resolved paragraph direction of a text node (set by the mirror pass; painters read only this).
+        public bool Rtl { get; set; }
+        public UiMirror Mirror { get; set; }
+        public string MirrorGroup { get; set; }
+        /// Contain images: the fitted picture hugs the right edge of the box instead of the left.
+        public bool AnchorRight { get; set; }
+
         public UiNode Clone() => (UiNode)MemberwiseClone();
 
         /// Sets the corner radius (UiTheme.Radius* tokens; RadiusPill = half the height). Returns the node.
@@ -98,6 +118,8 @@ namespace Ru7100.Core.Ui
 
         /// Null means transparent, so the hardware video plane shows through (player screen).
         public string Background { get; set; } = UiTheme.Background;
+        /// The frame was laid out for a right-to-left UI language (screen slides come from the left).
+        public bool Rtl { get; set; }
         /// Changes when the visible screen changes; the animator plays a screen transition.
         public string ScreenKey { get; set; }
         public List<UiNode> Nodes { get; } = new List<UiNode>();
