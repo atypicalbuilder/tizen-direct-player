@@ -140,24 +140,49 @@ namespace Ru7100.Tests.Ui.Direction
         public void TheStartCardKnowsAStageLineByItsStageNotItsText()
         {
             var status = new PlaybackStatus { Phase = "starting", Step = "sources" };
+            Ru7100.Core.App.SessionPlayerControls.StatusText(status, true, out var stage);
+            Assert.Equal(StartStage.FindingSources, stage);
+            Ru7100.Core.App.SessionPlayerControls.StatusText(new PlaybackStatus { Phase = "starting", Step = "connecting", StepSources = 7 }, true, out stage);
+            Assert.Equal(StartStage.None, stage);
+
+            // A line in any wording (here neither English nor the pack's) is hidden when the producer says it only names
+            // the stage, and shown when it does not.
             using (new PseudoRtlScope(keyboard: false))
             {
-                var text = Ru7100.Core.App.SessionPlayerControls.StatusText(status, true, out var stage);
-                Assert.Equal(StartStage.FindingSources, stage);
-                var h = new UiHarness();
-                h.Player.Snapshot.SessionActive = true;
-                h.Player.Snapshot.State = PlayerState.Preparing;
-                h.Player.Snapshot.StartStep = 1;
-                h.Player.Snapshot.StatusText = text;
-                h.Player.Snapshot.StatusStage = stage;
-                h.StartEpisode();
-                h.Player.Snapshot.StartStep = 1;
-                h.Player.Snapshot.StatusText = text;
-                h.Player.Snapshot.StatusStage = stage;
-                var f = UiLayout.Build(h.Shell);
-                Assert.Contains(f.Nodes, n => n.Key == "player:loading:step:0");
-                Assert.DoesNotContain(f.Nodes, n => n.Key == "player:status" && n.Text.Contains("Finding sources"));
+                Assert.False(StatusShown(StartStage.FindingSources));
+                Assert.True(StatusShown(StartStage.None));
             }
+        }
+
+        private static bool StatusShown(StartStage stage)
+        {
+            var h = new UiHarness();
+            h.StartEpisode();
+            var s = h.Player.Snapshot;
+            s.State = PlayerState.Preparing;
+            s.PositionMs = 0;
+            s.StartStep = 1;
+            s.StatusText = "zzz stage line";
+            s.StatusStage = stage;
+            h.Wait(100);
+            var f = UiLayout.Build(h.Shell);
+            Assert.Contains(f.Nodes, n => n.Key == "player:loading:step:0");
+            return f.Nodes.Any(n => n.Key == "player:status" && n.Text != null && n.Text.Contains("zzz stage line"));
+        }
+
+        [Fact]
+        public void TheIntroHandsTheLogoToTheMirroredMenuSpot()
+        {
+            var h = LayoutGridTests.FullHome();
+            h.Shell.Start(new HomeViewModel());
+            h.Wait(300);
+            UiFrame menu;
+            using (new PseudoRtlScope(keyboard: false))
+                menu = UiLayout.Build(h.Shell);
+            var handoff = IntroFrameAt(2800, rtl: true);   // handing over: the parts' targets are the menu logo's
+            Assert.True(handoff.Nodes.Any(n => n.Key == "intro:cover"));
+            foreach (var key in new[] { UiWordmark.BackKey, UiWordmark.FrontKey }.Concat(Enumerable.Range(0, UiWordmark.LetterCount).Select(UiWordmark.LetterKey)))
+                Assert.Equal(Node(menu, key).X, Node(handoff, key).X);
         }
     }
 
