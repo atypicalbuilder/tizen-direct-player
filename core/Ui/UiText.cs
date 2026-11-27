@@ -180,7 +180,7 @@ namespace Ru7100.Core.Ui
             b.Append('\n');
             if (p.Loading)
             {
-                b.Append("[start] ").Append(s.StatusText ?? UiLayout.StartSteps[Math.Max(1, Math.Min(3, s.StartStep)) - 1]).Append('\n');
+                b.Append("[start] ").Append(s.StatusText ?? UiLayout.StartStepText(s.StartStep)).Append('\n');
                 if (p.StartHintVisible)
                     b.Append(p.CanChooseSource ? "Back: cancel · OK: choose a source\n" : "Back: cancel\n");
                 return;

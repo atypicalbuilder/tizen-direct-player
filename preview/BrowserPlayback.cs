@@ -261,7 +261,10 @@ namespace Ru7100.Preview
                 if (s.StartStep == 0 && s.State == PlayerState.Playing)
                     browser.ClearLastFailure();
                 else if (browser.LastFailure != null && (s.StartStep > 0 || s.State == PlayerState.Error) && s.Error == null)
-                    s.StatusText = "Chrome can\u2019t decode that source, trying another\u2026" + (string.IsNullOrEmpty(s.StatusText) || s.StatusText == "Finding sources" ? "" : " \u00b7 " + s.StatusText);
+                {
+                    s.StatusText = "Chrome can\u2019t decode that source, trying another\u2026" + (string.IsNullOrEmpty(s.StatusText) || s.StatusStage != StartStage.None ? "" : " \u00b7 " + s.StatusText);
+                    s.StatusStage = StartStage.None;
+                }
                 if (!s.SessionActive)
                     browser.ClearLastFailure();
                 return s;

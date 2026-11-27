@@ -68,23 +68,27 @@ namespace Ru7100.Core.Ui
         internal static bool LoadingScreen(PlayerSnapshot s) =>
             s.StartStep > 0 || !s.SessionActive || s.State == PlayerState.Idle || (s.State == PlayerState.Preparing && s.PositionMs <= 0);
 
-        /// The start card's three stages. A status line that only repeats its stage name is not shown twice, so producers
-        /// use the same ids for those lines (SessionPlayerControls); English producers match by the English text.
+        /// The start card's three stages (StartStage 1-3).
         internal static readonly TrRef[] StartStages =
         {
             Tr.Ref("player.stage.finding", "Finding sources"), Tr.Ref("player.stage.connecting", "Connecting"), Tr.Ref("player.stage.starting", "Starting")
         };
 
-        /// The stage names in the UI language.
-        internal static string[] StartSteps => StartStages.Select(st => st.Text).ToArray();
+        /// The name of start stage `step` (1-3, clamped) in the UI language.
+        internal static string StartStepText(int step) => StartStages[Math.Max(1, Math.Min(StartStages.Length, step)) - 1].Text;
 
-        /// True when `status` is only the stage's name (optionally with "…"), in English or in the UI language.
-        internal static bool RepeatsStage(string status, TrRef stage)
+        /// True when the status line only names the current stage, which the card already shows. Producers say so with
+        /// PlayerSnapshot.StatusStage. A producer that leaves it unset (older or test code writing English) is matched by
+        /// the stage's English name, optionally with "…"; translated text is never compared.
+        internal static bool RepeatsStage(PlayerSnapshot s, int step)
         {
-            if (status == null)
+            if (s.StatusText == null)
                 return false;
+            if (s.StatusStage != StartStage.None)
+                return (int)s.StatusStage == step;
+            var status = s.StatusText;
             var bare = status.EndsWith("…", StringComparison.Ordinal) ? status.Substring(0, status.Length - 1) : status;
-            return bare == stage.English || bare == stage.Text;
+            return bare == StartStages[step - 1].English;
         }
 
         /// Backdrop (dimmed), logo or title and the episode line shared by the start, failure and end cards.
@@ -129,7 +133,7 @@ namespace Ru7100.Core.Ui
             var stageW = UiScale.TextW(stage, UiScale.Meta) + 8;
             Line(f, "player:loading:step:" + (step - 1), M, y, stageW, stage, UiScale.Meta, bold: true);
             var seconds = vm.StartElapsedMs / 1000;
-            var detail = RepeatsStage(s.StatusText, StartStages[step - 1]) ? null : s.StatusText;
+            var detail = RepeatsStage(s, step) ? null : s.StatusText;
             var status = UiFormat.Facts(detail, seconds >= 3 ? Tr.F("player.elapsed-seconds", "{0} s", seconds) : null).Replace("  ·  ", " · ");
             if (!string.IsNullOrEmpty(status))
             {
