@@ -52,20 +52,28 @@ namespace Ru7100.Droid.Ui
                 Trace?.Invoke("ui: poster download failed (" + n + "): " + message);
         }
 
-        public static object Snapshot()
+        internal struct Counters
+        {
+            public int Loaded, LoadFailures, DownloadFailures, CacheHits;
+            public string LastLoadError, LastDownloadError;
+            public object[] Recent;
+        }
+
+        /// The counters, read once (the host lays them out with the fields of TvUiDiagnostics.Snapshot).
+        public static Counters Read()
         {
             object[] recent;
             lock (Gate)
                 recent = Recent.ToArray();
-            return new
+            return new Counters
             {
-                imagesLoaded = Volatile.Read(ref loaded),
-                imageLoadFailures = Volatile.Read(ref loadFailed),
-                lastImageLoadError = lastLoadError,
-                downloadFailures = Volatile.Read(ref downloadFailed),
-                lastDownloadError,
-                bitmapCacheHits = Volatile.Read(ref cacheHits),
-                recentImages = recent,
+                Loaded = Volatile.Read(ref loaded),
+                LoadFailures = Volatile.Read(ref loadFailed),
+                LastLoadError = lastLoadError,
+                DownloadFailures = Volatile.Read(ref downloadFailed),
+                LastDownloadError = lastDownloadError,
+                CacheHits = Volatile.Read(ref cacheHits),
+                Recent = recent,
             };
         }
     }

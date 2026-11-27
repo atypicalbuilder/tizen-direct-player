@@ -15,13 +15,17 @@ namespace Ru7100.Droid.Ui
     /// Java motion stage, which animates on the UI thread's Choreographer with no managed code per frame.
     ///
     /// Loop: Shell.Tick every 100 ms on the main looper (the intro timeline, card pops and trailer dwell depend on that
-    /// cadence); a rebuild only when Shell.Version changed (every key, every tick that changed something); one packed
-    /// ApplyTarget call, then BindContent for the nodes whose content changed. Navigating = the stage is animating or a
+    /// cadence); a rebuild only when Shell.Version changed (every key, every tick that changed something, and any other
+    /// change, such as data arriving, within 33 ms as on the TV's 30 Hz loop); one packed ApplyTarget call, then
+    /// BindContent for the nodes whose content changed. Navigating = the stage is animating or a
     /// key came within 250 ms; that picks the picture hand-over budget and defers the big prefetches.
     public sealed class AndroidUiHost : IDisposable, Ru7100.Core.App.IUiDevTools
     {
         private const int ShellTickEveryMs = 100;
         private const int RestBeforeBigFetchMs = 250;
+        /// A change outside a key or tick (rows loading, search results, trailer reports) is drawn within this long,
+        /// and changes closer together than this share one rebuild (the TV's loop runs at 30 Hz).
+        private const int ChangeRepaintGapMs = 33;
 
         private readonly Activity activity;
         private readonly Action exitApp;
@@ -34,7 +38,11 @@ namespace Ru7100.Droid.Ui
         private readonly System.Diagnostics.Stopwatch work = System.Diagnostics.Stopwatch.StartNew();
         private readonly List<int> bound = new List<int>();
         private readonly double[] frameSamples = new double[1024];
-        private readonly Action tick, restCheck;
+        private readonly Action tick, restCheck, changedRepaint;
+        private readonly EventHandler shellChanged;
+        private int changedRepaintPosted;
+        private long lastRebuildAt;
+        private bool playerShown;
         private int builtVersion = -1;
         private UiFrame target;
         private bool animating;
@@ -58,7 +66,10 @@ namespace Ru7100.Droid.Ui
             this.trailers = trailers;
             tick = Tick;
             restCheck = RestCheck;
+            changedRepaint = ChangedRepaint;
+            shellChanged = OnShellChanged;
             Shell = new TvShell(services);
+            Shell.Changed += shellChanged;
             // Without a real trailer player the trailer view would only slide the rows away over still art.
             TrailersSupported = trailers != null;
             services.TrailerPlayback = TrailersSupported;
@@ -87,8 +98,9 @@ namespace Ru7100.Droid.Ui
             services.LaunchTrace = line => Trace?.Invoke(line);
             services.FetchOffUiThread = true;
             // The intro starts (with its sound) once the first UI frame has actually been drawn; the logo parts are
-            // vector paths registered above, so nothing has to be generated first.
-            services.LaunchIntroReady = () => introFrameRendered;
+            // vector paths registered above, so nothing has to be generated first. Its glow shadow is built off the UI
+            // thread at start-up; waiting for it keeps the glow from popping in after the intro has begun.
+            services.LaunchIntroReady = () => introFrameRendered && stage.ShadowsReady();
             // The logo flies into Home once Home's pictures are in, Home has been built under the cover (more than the
             // intro's ~10 nodes) and the main thread has been quiet for 300 ms; one collection runs just before.
             services.LaunchHandoffReady = () =>
@@ -229,6 +241,26 @@ namespace Ru7100.Droid.Ui
             Repaint();
         }
 
+        /// Shell.Changed (any thread): one repaint posted to the main thread, at most every 33 ms. Keys and ticks
+        /// repaint themselves; the posted one then finds the version built and does nothing.
+        private void OnShellChanged(object sender, EventArgs e)
+        {
+            if (disposed || Interlocked.Exchange(ref changedRepaintPosted, 1) != 0)
+                return;
+            var wait = Interlocked.Read(ref lastRebuildAt) + ChangeRepaintGapMs - NowMs;
+            if (wait > 0)
+                main.PostDelayed(changedRepaint, wait);
+            else
+                main.Post(changedRepaint);
+        }
+
+        private void ChangedRepaint()
+        {
+            Volatile.Write(ref changedRepaintPosted, 0);
+            if (!disposed)
+                Repaint();
+        }
+
         private void ScheduleRestCheck()
         {
             main.RemoveCallbacks(restCheck);
@@ -256,6 +288,7 @@ namespace Ru7100.Droid.Ui
             {
                 var startedMs = work.Elapsed.TotalMilliseconds;
                 var sample = new UiFrameSample { AtMs = NowMs };
+                Interlocked.Exchange(ref lastRebuildAt, sample.AtMs);
                 builtVersion = Shell.Version;
                 var reduced = Shell.Services.Player?.Settings?.ReducedMotion ?? false;
                 target = UiLayout.Build(Shell);
@@ -291,6 +324,16 @@ namespace Ru7100.Droid.Ui
 
         private void Apply(UiFrame frame, bool reduced)
         {
+            // Main playback takes the screen: the trailer lets go of its decoder and sound at once, with no fade, as
+            // TizenPlayerBackend does through TrailerGate (the host's player also calls AndroidTrailerGate). Without
+            // this the trailer would play on through the node's exit and the trailer's own fade.
+            var player = Shell.Current is PlayerViewModel;
+            if (player && !playerShown && trailers != null)
+            {
+                trailerKey = null;
+                trailers.StopForMainPlayback();
+            }
+            playerShown = player;
             var need = bridge.Apply(frame, reduced, out var trailerIndex);
             bridge.Bind(need, bound);
             var scale = stage.StageScale;
@@ -393,15 +436,26 @@ namespace Ru7100.Droid.Ui
         public object Diagnostics(bool full)
         {
             var counts = OnMainOr(() => new[] { stage.NodeCount(), stage.ViewCount() }, new[] { -1, -1 });
+            var d = AndroidUiDiagnostics.Read();
+            // The fields of TvUiDiagnostics.Snapshot at the same top level and with the same names (generated-asset
+            // fields have no Android counterpart: glyphs are vector paths and shadows in-memory images, under stage);
+            // the Android-only fields sit beside them.
             return new
             {
-                images = AndroidUiDiagnostics.Snapshot(),
+                imagesLoaded = d.Loaded,
+                imageLoadFailures = d.LoadFailures,
+                lastImageLoadError = d.LastLoadError,
+                downloadFailures = d.DownloadFailures,
+                lastDownloadError = d.LastDownloadError,
+                recentImages = d.Recent,
                 posterCache = posters.Stats,
-                bitmapCache = new { pictures = images.CachedBitmaps, megabytes = Math.Round(images.CachedBytes / 1048576.0, 1), pending = images.PendingImages, queued = images.QueuedImages },
-                stage = new { nodes = counts[0], views = counts[1], glyphPaths = stage.GlyphCount(), shadowImages = stage.ShadowCount(), scale = stage.StageScale },
                 trailerView = TrailersSupported,
                 trailer = trailers?.Diagnostics,
+                devFlags = (object)null,
                 stacking = full ? StackingDump() : null,
+                bitmapCacheHits = d.CacheHits,
+                bitmapCache = new { pictures = images.CachedBitmaps, megabytes = Math.Round(images.CachedBytes / 1048576.0, 1), pending = images.PendingImages, queued = images.QueuedImages },
+                stage = new { nodes = counts[0], views = counts[1], glyphPaths = stage.GlyphCount(), shadowImages = stage.ShadowCount(), shadowsReady = stage.ShadowsReady(), scale = stage.StageScale },
             };
         }
 
@@ -544,8 +598,10 @@ namespace Ru7100.Droid.Ui
             if (disposed)
                 return;
             disposed = true;
+            Shell.Changed -= shellChanged;
             main.RemoveCallbacks(tick);
             main.RemoveCallbacks(restCheck);
+            main.RemoveCallbacks(changedRepaint);
             trailers?.Hide();
             stage.SetListener(null);
             images.Dispose();
