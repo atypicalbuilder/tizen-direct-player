@@ -371,10 +371,10 @@ namespace Ru7100.Tests.Ui.Direction
         {
             Assert.Equal(0, UiBidi.FirstStrong("12:30 – 4"));
             Assert.Equal(1, UiBidi.FirstStrong("  (Dark)"));
-            Assert.Equal(-1, UiBidi.FirstStrong("אbc"));              // a right-to-left letter first
-            Assert.Equal(-1, UiBidi.FirstStrong("ا"));
+            Assert.Equal(-1, UiBidi.FirstStrong("\u05D0bc"));              // a right-to-left letter first
+            Assert.Equal(-1, UiBidi.FirstStrong("\u0627"));
             Assert.Equal(-1, UiBidi.FirstStrong(UiBidi.Lre + "Dark" + UiBidi.Pdf + UiBidi.Rlm + " x"));   // a wrapped value is skipped
-            Assert.Equal(-1, UiBidi.FirstStrong("֑א"));          // a combining mark is not strong
+            Assert.Equal(-1, UiBidi.FirstStrong("\u0591\u05D0"));          // a combining mark is not strong
         }
 
         [Fact]
@@ -382,7 +382,7 @@ namespace Ru7100.Tests.Ui.Direction
         {
             Assert.False(UiBidi.Resolve("abc", UiTextDir.Auto, true));
             Assert.True(UiBidi.Resolve("123", UiTextDir.Auto, true));      // no strong character: the UI direction
-            Assert.False(UiBidi.Resolve("א", UiTextDir.Ltr, true));
+            Assert.False(UiBidi.Resolve("\u05D0", UiTextDir.Ltr, true));
             Assert.True(UiBidi.Resolve("abc", UiTextDir.Ui, true));
             Assert.True(UiBidi.Resolve("abc", UiTextDir.Rtl, false));
         }
@@ -393,7 +393,7 @@ namespace Ru7100.Tests.Ui.Direction
             const string latin = "Breaking Bad";
             Assert.Same(latin, UiBidi.Wrap(latin, false));
             Assert.Equal(UiBidi.Lre + latin + UiBidi.Pdf + UiBidi.Rlm, UiBidi.Wrap(latin, true));
-            Assert.Equal(UiBidi.Rle + "א" + UiBidi.Pdf + UiBidi.Lrm, UiBidi.Wrap("א", false));
+            Assert.Equal(UiBidi.Rle + "\u05D0" + UiBidi.Pdf + UiBidi.Lrm, UiBidi.Wrap("\u05D0", false));
             Assert.Equal("7", UiBidi.Wrap("7", true));                     // a lone number needs nothing
             Assert.Equal(UiBidi.Lre + "−10" + UiBidi.Pdf + UiBidi.Rlm, UiBidi.Wrap("−10", true));
         }

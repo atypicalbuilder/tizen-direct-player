@@ -9,9 +9,9 @@ namespace Ru7100.Core.Ui
     /// embeddings plus a mark (not isolates: older fribidi builds on TVs do not know them).
     public static class UiBidi
     {
-        public const char Lrm = '‎', Rlm = '‏', Alm = '؜';
-        public const char Lre = '‪', Rle = '‫', Pdf = '‬', Lro = '‭', Rlo = '‮';
-        public const char Lri = '⁦', Rli = '⁧', Fsi = '⁨', Pdi = '⁩';
+        public const char Lrm = '\u200E', Rlm = '\u200F', Alm = '\u061C';
+        public const char Lre = '\u202A', Rle = '\u202B', Pdf = '\u202C', Lro = '\u202D', Rlo = '\u202E';
+        public const char Lri = '\u2066', Rli = '\u2067', Fsi = '\u2068', Pdi = '\u2069';
 
         /// Invisible direction controls: marks, embeddings, overrides and isolates. They take no width.
         public static bool IsControl(char c) =>
@@ -69,9 +69,9 @@ namespace Ru7100.Core.Ui
                 }
                 if (IsStrongRtl(codePoint))
                 {
-                    if (char.IsLetter(c) || IsRtlPunctuationStrong(c))
+                    if (IsStrongInRtlBlock(c))
                         return -1;
-                    continue;   // combining marks, digits and neutral signs of those blocks
+                    continue;   // combining marks, digits and number signs of those blocks
                 }
                 if (char.IsLetter(c))
                     return 1;
@@ -79,9 +79,24 @@ namespace Ru7100.Core.Ui
             return 0;
         }
 
-        // Right-to-left blocks also hold neutral marks and digits (e.g. U+0660-U+0669 are Arabic-Indic digits, which are
-        // weak); letters and the few strong punctuation marks decide.
-        private static bool IsRtlPunctuationStrong(char c) => c == '־' || c == '׀' || c == '׃' || c == '׆' || c == '؛' || c == '؟';
+        // The right-to-left blocks also hold combining marks, digits and number signs, which are not strong; their
+        // letters and punctuation are.
+        private static bool IsStrongInRtlBlock(char c)
+        {
+            switch (char.GetUnicodeCategory(c))
+            {
+                case UnicodeCategory.NonSpacingMark:
+                case UnicodeCategory.SpacingCombiningMark:
+                case UnicodeCategory.EnclosingMark:
+                case UnicodeCategory.DecimalDigitNumber:
+                case UnicodeCategory.OtherNumber:
+                case UnicodeCategory.Format:
+                case UnicodeCategory.Control:
+                    return false;
+                default:
+                    return true;
+            }
+        }
 
         private static bool IsLetter(UnicodeCategory category) =>
             category == UnicodeCategory.UppercaseLetter || category == UnicodeCategory.LowercaseLetter || category == UnicodeCategory.TitlecaseLetter
