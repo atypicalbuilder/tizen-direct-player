@@ -60,7 +60,7 @@ namespace Ru7100.Core.App
                 perLanguage.TryGetValue(language, out var count);
                 perLanguage[language] = ++count;
                 var tag = SubtitleMatching.MenuTag(file);
-                var label = UiFormat.LanguageName(file.Language) + (tag != null ? " · " + tag : count > 1 ? " " + count : "");
+                var label = UiFormat.LanguageNameEnglish(file.Language) + (tag != null ? " · " + tag : count > 1 ? " " + count : "");
                 labels.TryGetValue(label, out var same);
                 labels[label] = ++same;
                 menu.Add(new SubtitleMenuEntry
@@ -76,23 +76,27 @@ namespace Ru7100.Core.App
         }
 
         /// What the subtitle sync did, in the viewer's words; null when the subtitle is used as it came.
-        public static string SyncLabel(SubtitleTiming timing)
+        /// English for the agent API; `localized` for the player screen.
+        public static string SyncLabel(SubtitleTiming timing, bool localized = false)
         {
             if (timing.IsIdentity || timing.Source == null)
                 return null;
             var speed = timing.SpeedName;
+            TrRef text;
             switch (timing.Source)
             {
-                case "reference": return "Synced to your file" + (speed != null ? " · " + speed : "");
-                case "offset": return "Speed fixed" + (speed != null ? " · " + speed : "");
-                case "remembered": return "Speed fixed like last episode" + (speed != null ? " · " + speed : "");
+                case "reference": text = Tr.Ref("player.sync.reference", "Synced to your file"); break;
+                case "offset": text = Tr.Ref("player.sync.speed", "Speed fixed"); break;
+                case "remembered": text = Tr.Ref("player.sync.remembered", "Speed fixed like last episode"); break;
                 default: return null;
             }
+            var label = localized ? text.Text : text.English;
+            return label + (speed != null ? " · " + speed : "");
         }
 
         private static string EmbeddedLabel(TrackInfo track)
         {
-            var name = UiFormat.LanguageName(track.Language);
+            var name = UiFormat.LanguageNameEnglish(track.Language);
             var label = track.Label;
             return string.IsNullOrEmpty(label) || label == track.Language || string.Equals(label, name, StringComparison.OrdinalIgnoreCase)
                 ? name : name + " · " + label;

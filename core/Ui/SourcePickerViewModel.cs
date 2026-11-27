@@ -256,7 +256,7 @@ namespace Ru7100.Core.Ui
                     var entry = entries[Index];
                     if (!entry.Playable)
                     {
-                        Shell.ShowToast(Tr.F("sources.reject", "Can't play on this TV: {0}", entry.RejectReason));
+                        Shell.ShowToast(Tr.F("sources.reject", "Can't play on this TV: {0}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason)));
                         return true;
                     }
                     var candidate = entry.Candidate;

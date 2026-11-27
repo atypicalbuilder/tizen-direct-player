@@ -446,7 +446,7 @@ namespace Ru7100.Core.Ui
                 {
                     var tile = row.Items[i];
                     var artX = row.Style == TileStyle.Ranked ? xs[i] + (tile.Rank >= 10 ? RankSlotWide : RankSlot) - RankOverlap : xs[i];
-                    pop = new PopAnchor { Key = key, Style = row.Style, Tile = tile, X = artX, Y = y, W = TileH(row.Style) == LandH ? LandW : PosterW, H = TileH(row.Style), SlotX = xs[i], RowTitle = row.Title };
+                    pop = new PopAnchor { Key = key, Style = row.Style, Tile = tile, X = artX, Y = y, W = TileH(row.Style) == LandH ? LandW : PosterW, H = TileH(row.Style), SlotX = xs[i], RowTitle = row.Title, RankScope = RankScope(row) };
                     if (row.Style == TileStyle.Ranked)
                         RankNumeral(f, key, tile, xs[i], y);
                     continue;
@@ -1305,7 +1305,7 @@ namespace Ru7100.Core.Ui
                 var lineY = y + lineH - 14;
                 var hintH = UiScale.LineH(UiScale.Hint);
                 if (!entry.Playable)
-                    Line(f, key + ":reject", M + 24, focused ? lineY : y + lineH - hintH - 2, CW - 48, focused ? Tr.F("sources.reject-file", "Can't play on this TV: {0}   ·   {1}", entry.RejectReason, file) : Tr.F("sources.reject", "Can't play on this TV: {0}", entry.RejectReason), UiScale.Hint, UiTheme.Bad);
+                    Line(f, key + ":reject", M + 24, focused ? lineY : y + lineH - hintH - 2, CW - 48, focused ? Tr.F("sources.reject-file", "Can't play on this TV: {0}   ·   {1}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason), file) : Tr.F("sources.reject", "Can't play on this TV: {0}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason)), UiScale.Hint, UiTheme.Bad);
                 else
                     Line(f, key + ":file", M + 24, lineY, CW - 48, UiFormat.Facts(isBest ? "Why: " + SourcePickerViewModel.WhyBest(entry, vm.IsAnime) : null, facts.ReleaseType, file).Replace("  ·  ", " · "), UiScale.Hint, dim);
             }

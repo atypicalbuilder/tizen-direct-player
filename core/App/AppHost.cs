@@ -283,16 +283,15 @@ namespace Ru7100.Core.App
             var restorable = Session.Restorable;
             var target = shell;
             if (restorable == null || target == null) return false;
-            var what = restorable.Name ?? "your last title";
+            var name = restorable.Name ?? Tr.T("restore.last-title", "your last title");
             if (restorable.Season.HasValue && restorable.Episode.HasValue)
-                what += " " + UiFormat.Episode(restorable.Season.Value, restorable.Episode.Value);
-            if (restorable.PositionMs > 0)
-                what += " at " + UiFormat.Clock(restorable.PositionMs);
+                name += " " + UiFormat.Episode(restorable.Season.Value, restorable.Episode.Value);
+            var what = restorable.PositionMs > 0 ? Tr.F("restore.at", "{0} at {1}", name, UiFormat.Clock(restorable.PositionMs)) : name;
             Session.PreloadRestorable();   // Resume is the likely answer
             Action discard = () => target.RunDetached(t => Session.DiscardRestorableAsync(t));
-            target.ShowDialog(new ConfirmDialog("Continue watching?", what,
-                new DialogButton("Resume", () => Restore(target)),
-                new DialogButton("Not now", discard)) { OnCancel = discard });
+            target.ShowDialog(new ConfirmDialog(Tr.T("restore.title", "Continue watching?"), what,
+                new DialogButton(Tr.T("restore.resume", "Resume"), () => Restore(target)),
+                new DialogButton(Tr.T("restore.not-now", "Not now"), discard)) { OnCancel = discard });
             return true;
         }
 
@@ -305,7 +304,7 @@ namespace Ru7100.Core.App
                 if (result.Status == PlayStatus.Playing || result.Status == PlayStatus.Superseded) return;
                 Ui.Dispatcher.Post(() =>
                 {
-                    target.ShowToast("Could not resume: " + (result.Error ?? result.Status));
+                    target.ShowToast(Tr.F("restore.failed", "Could not resume: {0}", result.Error ?? result.Status));
                     if (target.Stack.Contains(player)) target.Pop(player);
                 });
             });
