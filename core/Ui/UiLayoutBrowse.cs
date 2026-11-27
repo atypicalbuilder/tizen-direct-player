@@ -338,7 +338,7 @@ namespace Ru7100.Core.Ui
                 }
                 else
                     LineIn(f, k + ":title", M, textTop, logoH, 1100, hero.Title, logoH >= UiScale.LineH(UiScale.Display) ? UiScale.Display : UiScale.Title, bold: true).MoveMs = heroMove;
-                var facts = hero.Facts ?? UiFormat.Facts(TypeName(hero.Type), Rating(e), e?.Runtime,
+                var facts = hero.Facts ?? UiFormat.Facts(TypeName(hero.Type), Rating(e), UiFormat.RuntimeText(e?.Runtime),
                     e == null ? null : string.Join(", ", e.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), hero.Badge);
                 // Renderers trim a logo's transparent margins and sit its visible bottom on the box's bottom edge, so
                 // the facts line follows closely (the line box adds its own top padding above the glyphs).
@@ -729,7 +729,7 @@ namespace Ru7100.Core.Ui
             var y = py + 16;
             Line(f, k + ":name", px + pad, y, iw, meta.Name, UiScale.Body, bold: true);
             y += UiScale.LineH(UiScale.Body);
-            var length = meta.Type == MediaType.Series ? (e != null && e.Seasons > 0 ? Tr.P("facts.seasons-lower", e.Seasons, one: "{0} season", other: "{0} seasons") : null) : e?.Runtime;
+            var length = meta.Type == MediaType.Series ? (e != null && e.Seasons > 0 ? Tr.P("facts.seasons-lower", e.Seasons, one: "{0} season", other: "{0} seasons") : null) : UiFormat.RuntimeText(e?.Runtime);
             Line(f, k + ":facts", px + pad, y, iw, UiFormat.Facts(meta.ReleaseInfo, Rating(e), length).Replace("  ·  ", " · "), UiScale.Small, UiTheme.TextDim);
             y += sm;
             Line(f, k + ":genres", px + pad, y, iw, e == null ? "" : string.Join(" · ", e.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), UiScale.Small, UiTheme.TextDim);
@@ -798,7 +798,7 @@ namespace Ru7100.Core.Ui
                 else LineIn(f, "details:title", M, ly, lh, 1200, vm.Title, compact ? UiScale.Title : UiScale.Display, bold: true).MoveMs = CompactMoveMs;
                 if (!compact)
                 {
-                    var factsNode = Line(f, "details:facts", M, bigLogo != null ? 876 : 886, 1400, UiFormat.Facts(summary?.ReleaseInfo, Rating(e), e?.Runtime), UiScale.Facts, UiTheme.TextDim);
+                    var factsNode = Line(f, "details:facts", M, bigLogo != null ? 876 : 886, 1400, UiFormat.Facts(summary?.ReleaseInfo, Rating(e), UiFormat.RuntimeText(e?.Runtime)), UiScale.Facts, UiTheme.TextDim);
                     factsNode.MoveMs = 450;
                     factsNode.ExitMs = 400;
                 }
@@ -823,7 +823,7 @@ namespace Ru7100.Core.Ui
             var series = vm.Type == MediaType.Series;
             var seasons = series ? meta.Videos.Where(v => v.Season > 0).Select(v => v.Season).Distinct().Count() : 0;
             var facts = UiFormat.Facts(TypeName(series ? MediaType.Series : MediaType.Movie), string.Join(", ", meta.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), summary.ReleaseInfo,
-                series ? Tr.P("facts.seasons-lower", seasons, one: "{0} season", other: "{0} seasons") : e?.Runtime, Rating(e), vm.InLibrary ? Tr.T("details.in-library", "In your library") : null);
+                series ? Tr.P("facts.seasons-lower", seasons, one: "{0} season", other: "{0} seasons") : UiFormat.RuntimeText(e?.Runtime), Rating(e), vm.InLibrary ? Tr.T("details.in-library", "In your library") : null);
             Line(f, "details:facts", M, y, 1400, facts, UiScale.Facts, UiTheme.TextDim);
             y += UiScale.LineH(UiScale.Facts) + 6;
             SignatureLine(f, "details:signature", M, y, vm.Signature, vm.SignatureEntry);
@@ -1018,7 +1018,7 @@ namespace Ru7100.Core.Ui
             if (e.Watched || e.Progress > 0)
                 x += iconW + 14;
 
-            var runtime = vm.Extras?.Runtime;
+            var runtime = UiFormat.RuntimeText(vm.Extras?.Runtime);
             var runtimeW = expanded || string.IsNullOrEmpty(runtime) ? 0 : UiScale.TextW(runtime, UiScale.Small) + 24;
             var textW = M + EpisodeW - 24 - actionsW - runtimeW - x;
             var color = e.Released ? UiTheme.Text : UiTheme.TextDim;
@@ -1142,7 +1142,7 @@ namespace Ru7100.Core.Ui
         internal static string BrowseFacts(BrowseItem item)
         {
             var e = item.Extras;
-            return UiFormat.Facts(item.Meta.ReleaseInfo, Rating(e), item.Meta.Type == MediaType.Series ? null : e?.Runtime).Replace("  ·  ", " · ");
+            return UiFormat.Facts(item.Meta.ReleaseInfo, Rating(e), item.Meta.Type == MediaType.Series ? null : UiFormat.RuntimeText(e?.Runtime)).Replace("  ·  ", " · ");
         }
 
         /// The grid pages in more titles as focus nears its end, so the count is open-ended until the catalog runs out.

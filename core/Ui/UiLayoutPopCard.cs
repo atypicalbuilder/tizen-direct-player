@@ -248,7 +248,7 @@ namespace Ru7100.Core.Ui
                 return UiFormat.Facts(progress, Rating(extras));
             string length = progress;
             if (length == null && extras != null)
-                length = series ? extras.Seasons > 0 ? Tr.P("facts.seasons", extras.Seasons, one: "{0} Season", other: "{0} Seasons") : null : extras.Runtime;
+                length = series ? extras.Seasons > 0 ? Tr.P("facts.seasons", extras.Seasons, one: "{0} Season", other: "{0} Seasons") : null : UiFormat.RuntimeText(extras.Runtime);
             return UiFormat.Facts(TypeName(tile.Type == MediaType.Series ? MediaType.Series : MediaType.Movie), length, Rating(extras));
         }
 
