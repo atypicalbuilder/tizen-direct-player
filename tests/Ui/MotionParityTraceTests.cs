@@ -224,12 +224,14 @@ namespace Ru7100.Tests.Ui
                 }
                 scripts.Add(new { name = script.Name, steps });
             }
+            // The trace file is written only for scripts/motion-parity.sh (RU7100_MOTION_TRACE); a plain test run
+            // checks the trace is substantial without touching the disk.
+            var json = JsonConvert.SerializeObject(new { version = 1, scripts }, Formatting.None);
             var path = Environment.GetEnvironmentVariable("RU7100_MOTION_TRACE");
-            if (string.IsNullOrEmpty(path))
-                path = Path.Combine(Path.GetTempPath(), "ru7100-motion-trace.json");
-            File.WriteAllText(path, JsonConvert.SerializeObject(new { version = 1, scripts }, Formatting.None));
+            if (!string.IsNullOrEmpty(path))
+                File.WriteAllText(path, json);
             Assert.True(frames > 500);
-            Assert.True(new FileInfo(path).Length > 10_000);
+            Assert.True(json.Length > 10_000);
         }
     }
 }

@@ -66,6 +66,7 @@ public final class MotionStage extends ViewGroup {
 
     private int[] drawOrder = new int[0];
     private boolean[] placed = new boolean[0];
+    private int[] activeScratch = new int[64];
     private boolean drawOrderDirty = true;
 
     // Trailer video: a host-supplied view placed at the watched Trailer node's z-position and rect.
@@ -535,7 +536,9 @@ public final class MotionStage extends ViewGroup {
             java.util.Arrays.fill(placed, false);
         ArrayList<MotionCore.Track> order = core.order();
         int count = 0;
-        int[] active = new int[order.size() + 1];
+        if (activeScratch.length < order.size() + 1)
+            activeScratch = new int[Math.max(order.size() + 1, activeScratch.length * 2)];
+        int[] active = activeScratch;
         boolean videoPlaced = videoChild < 0;
         MotionCore.Track trailer = watchedTrailer >= 0 ? core.track(watchedTrailer) : null;
         int below = -1;
@@ -547,7 +550,7 @@ public final class MotionStage extends ViewGroup {
             active[count++] = v.childIndex;
             placed[v.childIndex] = true;
             if (!videoPlaced && (trailer != null ? track == trailer : track.key == videoAnchor)) {
-                if (count >= active.length) active = java.util.Arrays.copyOf(active, count + 8);
+                if (count >= active.length) active = activeScratch = java.util.Arrays.copyOf(active, count + 8);
                 active[count++] = videoChild;
                 placed[videoChild] = true;
                 videoPlaced = true;
@@ -635,6 +638,9 @@ public final class MotionStage extends ViewGroup {
     public int glyphCount() { return Glyphs.count(); }
 
     public int shadowCount() { return Shadows.count(); }
+
+    /** The start-up shadow set (the launch intro's glow among them) has been built off the UI thread. */
+    public boolean shadowsReady() { return Shadows.ready(); }
 
     private String name(int key) {
         String n = keyNames.get(key);

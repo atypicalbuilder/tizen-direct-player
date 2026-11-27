@@ -31,8 +31,25 @@ final class ShadowView extends NodeView {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Rect src = new Rect();
     private final RectF dst = new RectF();
+    // 9-slice edges, reused by every draw (the view redraws each frame while its box grows).
+    private final int[] sx = new int[4];
+    private final float[] dx = new float[4], dy = new float[4];
     private int radius, spread;
+    private boolean parsed;
     private Bitmap alpha;
+    /** Re-asks for the image once a worker has built it, if this view still shows the same shadow. */
+    private final Runnable onShadowReady = new Runnable() {
+        @Override
+        public void run() {
+            if (alpha != null || !parsed)
+                return;
+            Bitmap built = Shadows.request(radius, spread, null);
+            if (built != null) {
+                alpha = built;
+                invalidate();
+            }
+        }
+    };
 
     ShadowView(Context context) { super(context, MotionStage.KIND_SHADOW); }
 
@@ -43,8 +60,10 @@ final class ShadowView extends NodeView {
         try {
             radius = Integer.parseInt(text.substring(a + 1, b));
             spread = Integer.parseInt(text.substring(b + 1));
-            alpha = Shadows.get(radius, spread);
+            parsed = true;
+            alpha = Shadows.request(radius, spread, onShadowReady);
         } catch (RuntimeException e) {
+            parsed = false;
             alpha = null;
         }
         paint.setColor((ints[at + 5] & MotionStage.FLAG_FILL) != 0 ? ints[at + 2] : 0x8C000000);
@@ -59,10 +78,10 @@ final class ShadowView extends NodeView {
             return;
         int border = radius + spread, size = bmp.getWidth();
         float cw = Math.min(border, w / 2f), ch = Math.min(border, h / 2f);
-        int[] sx = { 0, border, size - border, size };
+        sx[0] = 0; sx[1] = border; sx[2] = size - border; sx[3] = size;
         int[] sy = sx;
-        float[] dx = { 0, cw, w - cw, w };
-        float[] dy = { 0, ch, h - ch, h };
+        dx[0] = 0; dx[1] = cw; dx[2] = w - cw; dx[3] = w;
+        dy[0] = 0; dy[1] = ch; dy[2] = h - ch; dy[3] = h;
         for (int row = 0; row < 3; row++)
             for (int col = 0; col < 3; col++) {
                 if (dx[col + 1] - dx[col] <= 0 || dy[row + 1] - dy[row] <= 0 || sx[col + 1] - sx[col] <= 0 || sy[row + 1] - sy[row] <= 0)

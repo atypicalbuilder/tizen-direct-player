@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
@@ -27,6 +28,8 @@ import android.view.ViewOutlineProvider;
 final class GradientView extends NodeView {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
+    private final Matrix scale = new Matrix();
+    private LinearGradient shader;
     private int from, to, radius;
     private boolean vertical = true;
     private int shaderW = -1, shaderH = -1;
@@ -39,6 +42,10 @@ final class GradientView extends NodeView {
         to = ints[at + 3];
         vertical = (ints[at + 5] & MotionStage.FLAG_VERTICAL) != 0;
         radius = ints[at + 8];
+        // One unit-length shader per content change, stretched to the live size with its local matrix, so a gradient
+        // whose box glides allocates nothing per frame.
+        shader = vertical ? new LinearGradient(0, 0, 0, 1, from, to, Shader.TileMode.CLAMP)
+                : new LinearGradient(0, 0, 1, 0, from, to, Shader.TileMode.CLAMP);
         shaderW = -1;
         invalidate();
     }
@@ -48,9 +55,13 @@ final class GradientView extends NodeView {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0)
             return;
+        if (shader == null)
+            return;
         if (w != shaderW || h != shaderH) {
-            paint.setShader(vertical ? new LinearGradient(0, 0, 0, h, from, to, Shader.TileMode.CLAMP)
-                    : new LinearGradient(0, 0, w, 0, from, to, Shader.TileMode.CLAMP));
+            if (vertical) scale.setScale(1, h);
+            else scale.setScale(w, 1);
+            shader.setLocalMatrix(scale);
+            paint.setShader(shader);   // set again: the paint picks up the new local matrix
             shaderW = w;
             shaderH = h;
         }

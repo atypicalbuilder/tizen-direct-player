@@ -1,8 +1,7 @@
 package org.dudi.direct.ui;
 
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
+import java.util.Arrays;
 
 /**
  * The motion math of the Android stage: a line-for-line port of core/Ui/UiAnimator.cs (Retarget, Begin, Sample and
@@ -50,7 +49,10 @@ final class MotionCore {
         Track(int key) { this.key = key; }
     }
 
-    private final HashMap<Integer, Track> tracks = new HashMap<>();
+    // Tracks by key id. The host hands out small, dense ids (and reuses freed ones), so a plain array lookup serves
+    // the per-frame paths with no boxing.
+    private Track[] tracks = new Track[256];
+    private int trackCount;
     private ArrayList<Track> order = new ArrayList<>();
     private boolean hasTarget;
     private int lastScreen;
@@ -61,16 +63,57 @@ final class MotionCore {
     /** Tracks removed by the last retarget or sample whose views the stage must release. */
     final ArrayList<Track> removed = new ArrayList<>();
 
-    // Reused per retarget (no allocation per key press beyond new tracks).
-    private final HashSet<Integer> seen = new HashSet<>();
-    private final HashMap<Integer, Integer> newIndex = new HashMap<>();
+    // Keys seen in the current retarget: seenMark[key] == seenGeneration (no allocation per key press).
+    private int[] seenMark = new int[256];
+    private int seenGeneration;
 
     boolean isAnimating() { return animating; }
     void setReducedMotion(boolean value) { reducedMotion = value; }
     boolean reducedMotion() { return reducedMotion; }
     ArrayList<Track> order() { return order; }
-    Track track(int key) { return tracks.get(key); }
-    int trackCount() { return tracks.size(); }
+    Track track(int key) { return key >= 0 && key < tracks.length ? tracks[key] : null; }
+    int trackCount() { return trackCount; }
+
+    private void putTrack(Track track) {
+        int key = track.key;
+        if (key >= tracks.length)
+            tracks = Arrays.copyOf(tracks, Math.max(key + 1, tracks.length * 2));
+        if (tracks[key] == null)
+            trackCount++;
+        tracks[key] = track;
+    }
+
+    private void removeTrack(int key) {
+        if (key >= 0 && key < tracks.length && tracks[key] != null) {
+            tracks[key] = null;
+            trackCount--;
+        }
+    }
+
+    private void clearTracks() {
+        Arrays.fill(tracks, null);
+        trackCount = 0;
+    }
+
+    /** Starts a new set of seen keys. */
+    private void clearSeen() {
+        if (++seenGeneration == Integer.MAX_VALUE) {
+            Arrays.fill(seenMark, 0);
+            seenGeneration = 1;
+        }
+    }
+
+    /** Marks `key` seen; false when it already was (HashSet.add). */
+    private boolean addSeen(int key) {
+        if (key >= seenMark.length)
+            seenMark = Arrays.copyOf(seenMark, Math.max(key + 1, seenMark.length * 2));
+        if (seenMark[key] == seenGeneration)
+            return false;
+        seenMark[key] = seenGeneration;
+        return true;
+    }
+
+    private boolean seen(int key) { return key >= 0 && key < seenMark.length && seenMark[key] == seenGeneration; }
 
     /** True once after the stacking order changed (retarget or a finished exit). */
     boolean takeOrderChanged() {
@@ -93,23 +136,23 @@ final class MotionCore {
             // The whole frame changes sides: nothing glides across the screen, every node shows at once.
             for (Track t : order)
                 removed.add(t);
-            tracks.clear();
+            clearTracks();
             order.clear();
             screenChanged = false;
         }
-        seen.clear();
+        clearSeen();
         ArrayList<Track> previousOrder = order;
         ArrayList<Track> newOrder = new ArrayList<>(count + 8);
 
         for (int i = 0; i < count; i++) {
             int key = keys[i];
-            if (key < 0 || !seen.add(key))
+            if (key < 0 || !addSeen(key))
                 continue;
             int at = i * NODE_INTS;
             int nx = ints[at], ny = ints[at + 1], nw = ints[at + 2], nh = ints[at + 3];
             int enterKind = ints[at + 4], moveMs = ints[at + 5], enterMs = ints[at + 6], exitMs = ints[at + 7];
             double no = opacity[i];
-            Track track = tracks.get(key);
+            Track track = track(key);
             if (track != null && !screenChanged) {
                 boolean moved = track.tx != nx || track.ty != ny || track.tw != nw || track.th != nh
                         || Math.abs(track.tOpacity - no) > 0.001 || track.exiting;
@@ -129,7 +172,7 @@ final class MotionCore {
                 old.view = null;
                 old.exiting = false;
             }
-            tracks.put(key, track);
+            putTrack(track);
             setTarget(track, i, nx, ny, nw, nh, no, enterKind, moveMs, enterMs, exitMs);
             double x = nx, y = ny, w = nw, h = nh, o = 0;
             int duration = enterMs;
@@ -153,17 +196,16 @@ final class MotionCore {
         }
 
         // Nodes that left the frame fade out (or vanish), keeping their place in the stacking order.
-        newIndex.clear();
         ArrayList<Track> merged = new ArrayList<>(newOrder.size() + 8);
         merged.addAll(newOrder);
         for (int i = 0; i < previousOrder.size(); i++) {
             Track track = previousOrder.get(i);
-            if (seen.contains(track.key))
+            if (seen(track.key))
                 continue;
-            if (tracks.get(track.key) != track)
+            if (track(track.key) != track)
                 continue;
             if (screenChanged || track.exitMs <= 0 || reducedMotion || track.exiting && track.opacity <= 0.001) {
-                tracks.remove(track.key);
+                removeTrack(track.key);
                 removed.add(track);
                 continue;
             }
@@ -176,7 +218,7 @@ final class MotionCore {
             int at = merged.size();
             for (int j = i + 1; j < previousOrder.size(); j++) {
                 Track next = previousOrder.get(j);
-                if (seen.contains(next.key)) {
+                if (seen(next.key)) {
                     int index = indexOf(merged, next);
                     if (index >= 0) {
                         at = index;
@@ -239,7 +281,7 @@ final class MotionCore {
             if (t < 1)
                 any = true;
             else if (track.exiting) {
-                tracks.remove(track.key);
+                removeTrack(track.key);
                 removed.add(track);
                 order.set(i, null);
                 gone = true;

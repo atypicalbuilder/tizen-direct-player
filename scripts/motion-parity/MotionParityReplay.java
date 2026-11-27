@@ -28,6 +28,7 @@ public final class MotionParityReplay {
         for (Object s : asList(root.get("scripts")))
             replay(asMap(s));
         rtlChecks();
+        reuseChecks();
         System.out.println("motion parity: " + checkedFrames + " frames, " + checkedNodes + " node samples, " + failures + " failures");
         System.exit(failures == 0 ? 0 : 1);
     }
@@ -149,6 +150,46 @@ public final class MotionParityReplay {
         if (!(core.track(1).x < 1720 && core.track(1).x > 1500))
             fail("after the flip a move glides (x=" + core.track(1).x + ")");
         checkedFrames += 4;
+    }
+
+    // ---- key ids the host frees and hands out again ----
+
+    private static void reuseChecks() {
+        // A key exits and finishes; the host frees its id and gives it to a new key: the id starts a fresh track (its
+        // own enter), with no stale track, order entry or exit state left over.
+        MotionCore core = new MotionCore();
+        frame(core, 1, false, 0, node(0, 100, 0, MotionCore.ENTER_FADE, 180, 200), node(1, 300, 0, MotionCore.ENTER_FADE, 180));
+        core.sample(400);
+        frame(core, 1, false, 400, node(1, 300, 0, MotionCore.ENTER_FADE, 180));
+        core.sample(500);
+        if (core.track(0) == null || !core.track(0).exiting)
+            fail("reuse: key 0 is not exiting mid-fade");
+        core.sample(700);
+        if (core.track(0) != null || core.trackCount() != 1 || core.order().size() != 1)
+            fail("reuse: the finished exit left a track (count " + core.trackCount() + ", order " + core.order().size() + ")");
+        core.removed.clear();
+        frame(core, 1, false, 800, node(1, 300, 0, MotionCore.ENTER_FADE, 180), node(0, 900, 40, MotionCore.ENTER_SLIDE_UP, 180));
+        MotionCore.Track fresh = core.track(0);
+        if (fresh == null || fresh.exiting || core.trackCount() != 2 || core.order().size() != 2 || core.order().get(1) != fresh)
+            fail("reuse: the reused id is not a single fresh track on top");
+        else {
+            expect("reuse start x", fresh.x, 900);
+            expect("reuse start y", fresh.y, 70);
+            expect("reuse start opacity", fresh.opacity, 0);
+        }
+        core.sample(980);
+        expect("reuse lands y", core.track(0).y, 40);
+        expect("reuse lands opacity", core.track(0).opacity, 1);
+
+        // Ids far apart (the table grows) behave as small ones.
+        core = new MotionCore();
+        frame(core, 7, false, 0, node(5000, 10, 0, MotionCore.ENTER_NONE, 0), node(3, 20, 0, MotionCore.ENTER_NONE, 0));
+        if (core.track(5000) == null || core.track(4999) != null || core.trackCount() != 2)
+            fail("reuse: a large id was not tracked on its own");
+        frame(core, 7, false, 10, node(3, 20, 0, MotionCore.ENTER_NONE, 0));
+        if (core.track(5000) != null || core.trackCount() != 1)
+            fail("reuse: a large id with no exit was not dropped");
+        checkedFrames += 3;
     }
 
     private static int[] node(int key, int x, int y, int enter, int enterMs) { return node(key, x, y, enter, enterMs, 0); }
