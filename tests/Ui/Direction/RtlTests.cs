@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Ru7100.Core;
 using Ru7100.Core.Playback;
@@ -407,15 +408,33 @@ namespace Ru7100.Tests.Ui.Direction
     /// Direction helpers on their own (no ambient language).
     public sealed class UiBidiTests
     {
+        // Test characters picked at runtime from the right-to-left blocks (U+0590-U+08FF) by their category, so the
+        // source names no script: a letter of the first block, a letter of the second, and a combining mark.
+        private static readonly string RtlLetter = FirstOf(UnicodeCategory.OtherLetter, 0x0590);
+        private static readonly string OtherRtlLetter = FirstOf(UnicodeCategory.OtherLetter, 0x0600);
+        private static readonly string RtlMark = FirstOf(UnicodeCategory.NonSpacingMark, 0x0590);
+        // A supplementary-plane right-to-left letter (a historic script).
+        private static readonly string SupplementaryRtlLetter = char.ConvertFromUtf32(0x10800);
+
+        private static string FirstOf(UnicodeCategory category, int from)
+        {
+            for (var c = from; c <= 0x08FF; c++)
+                if (CharUnicodeInfo.GetUnicodeCategory((char)c) == category)
+                    return ((char)c).ToString();
+            throw new InvalidOperationException("no " + category + " after " + from.ToString("X4"));
+        }
+
         [Fact]
         public void FirstStrongSkipsNeutralsAndEmbeddings()
         {
             Assert.Equal(0, UiBidi.FirstStrong("12:30 – 4"));
             Assert.Equal(1, UiBidi.FirstStrong("  (Dark)"));
-            Assert.Equal(-1, UiBidi.FirstStrong("\u05D0bc"));              // a right-to-left letter first
-            Assert.Equal(-1, UiBidi.FirstStrong("\u0627"));
+            Assert.Equal(-1, UiBidi.FirstStrong(RtlLetter + "bc"));              // a right-to-left letter first
+            Assert.Equal(-1, UiBidi.FirstStrong(OtherRtlLetter));
+            Assert.Equal(-1, UiBidi.FirstStrong(SupplementaryRtlLetter + "a"));
             Assert.Equal(-1, UiBidi.FirstStrong(UiBidi.Lre + "Dark" + UiBidi.Pdf + UiBidi.Rlm + " x"));   // a wrapped value is skipped
-            Assert.Equal(-1, UiBidi.FirstStrong("\u0591\u05D0"));          // a combining mark is not strong
+            Assert.Equal(-1, UiBidi.FirstStrong(RtlMark + RtlLetter));    // a combining mark is not strong
+            Assert.Equal(1, UiBidi.FirstStrong(RtlMark + "a"));
         }
 
         [Fact]
@@ -423,7 +442,7 @@ namespace Ru7100.Tests.Ui.Direction
         {
             Assert.False(UiBidi.Resolve("abc", UiTextDir.Auto, true));
             Assert.True(UiBidi.Resolve("123", UiTextDir.Auto, true));      // no strong character: the UI direction
-            Assert.False(UiBidi.Resolve("\u05D0", UiTextDir.Ltr, true));
+            Assert.False(UiBidi.Resolve(RtlLetter, UiTextDir.Ltr, true));
             Assert.True(UiBidi.Resolve("abc", UiTextDir.Ui, true));
             Assert.True(UiBidi.Resolve("abc", UiTextDir.Rtl, false));
         }
@@ -434,7 +453,7 @@ namespace Ru7100.Tests.Ui.Direction
             const string latin = "Breaking Bad";
             Assert.Same(latin, UiBidi.Wrap(latin, false));
             Assert.Equal(UiBidi.Lre + latin + UiBidi.Pdf + UiBidi.Rlm, UiBidi.Wrap(latin, true));
-            Assert.Equal(UiBidi.Rle + "\u05D0" + UiBidi.Pdf + UiBidi.Lrm, UiBidi.Wrap("\u05D0", false));
+            Assert.Equal(UiBidi.Rle + RtlLetter + UiBidi.Pdf + UiBidi.Lrm, UiBidi.Wrap(RtlLetter, false));
             Assert.Equal("7", UiBidi.Wrap("7", true));                     // a lone number needs nothing
             Assert.Equal(UiBidi.Lre + "−10" + UiBidi.Pdf + UiBidi.Rlm, UiBidi.Wrap("−10", true));
         }
