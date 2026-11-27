@@ -108,8 +108,28 @@ namespace Ru7100.Core.Ui
         {
             if (option == null)
                 return Tr.T("subtitles.off", "Off");
-            var name = string.IsNullOrEmpty(option.Label) ? LanguageName(option.Language) : option.Label;
+            var name = Tr.Current == null
+                ? string.IsNullOrEmpty(option.Label) ? LanguageName(option.Language) : option.Label
+                : SubtitleName(option);
             return option.External ? Tr.F("subtitles.external", "{0} (external)", name) : name;
+        }
+
+        /// A subtitle option named in the UI language: "Spanish · Forced", the language's name, then what the option's
+        /// own label adds. Labels come from the engine in English and may start with the English language name, which
+        /// is dropped. In English the label is shown as the engine wrote it (callers keep that path).
+        public static string SubtitleName(SubtitleOption option)
+        {
+            var name = LanguageName(option.Language);
+            var extra = option.Label;
+            if (!string.IsNullOrEmpty(extra) && Tr.Current != null)
+            {
+                var english = LanguageNameEnglish(option.Language);
+                if (extra == english)
+                    extra = null;
+                else if (extra.StartsWith(english + " · ", StringComparison.Ordinal))
+                    extra = extra.Substring(english.Length + 3);
+            }
+            return string.IsNullOrEmpty(extra) || extra == name ? name : name + " · " + extra;
         }
 
         /// Cinemeta-style background art for an IMDb id (Tile/MetaSummary carry no background field).
@@ -248,7 +268,9 @@ namespace Ru7100.Core.Ui
             var space = cut.LastIndexOf(' ');
             if (space > budget / 2)
                 cut = cut.Substring(0, space);
-            return cut.TrimEnd(' ', ',', '.', ';', ':', '-', '–') + "…";
+            // Closing controls the cut left at the end are trimmed with the punctuation, then whatever is still open is
+            // closed again (the word-boundary cut may have dropped CutVisible's PDFs). Text without controls: as before.
+            return UiBidi.CloseOpen(cut.TrimEnd(' ', ',', '.', ';', ':', '-', '–', UiBidi.Pdf, UiBidi.Pdi)) + "…";
         }
 
         /// Parts joined by a dot. In a right-to-left UI each part is bidi-wrapped, so "2008–2013" or "1h 5m" keep their order.

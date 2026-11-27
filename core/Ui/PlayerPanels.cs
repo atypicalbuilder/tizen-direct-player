@@ -150,17 +150,7 @@ namespace Ru7100.Core.Ui
         /// come from the engine in English and may start with the English language name).
         private static string SubtitleChoiceLabel(SubtitleOption o)
         {
-            var name = UiFormat.LanguageName(o.Language);
-            var extra = o.Label;
-            if (!string.IsNullOrEmpty(extra) && Tr.Current != null)
-            {
-                var english = UiFormat.LanguageNameEnglish(o.Language);
-                if (extra == english)
-                    extra = null;
-                else if (extra.StartsWith(english + " · ", StringComparison.Ordinal))
-                    extra = extra.Substring(english.Length + 3);
-            }
-            var label = string.IsNullOrEmpty(extra) || extra == name ? name : name + " · " + extra;
+            var label = UiFormat.SubtitleName(o);
             return o.External ? Tr.F("player.tracks.addon", "{0} (add-on)", label) : label;
         }
 

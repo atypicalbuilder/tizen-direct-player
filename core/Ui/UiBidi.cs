@@ -189,7 +189,9 @@ namespace Ru7100.Core.Ui
             return sb.ToString();
         }
 
-        /// The last `visible` visible characters of `text` (a caret-end tail), with the same care for controls.
+        /// The last `visible` visible characters of `text` (a caret-end tail), with the same care for controls: an
+        /// embedding or isolate opened in the part cut away is reopened at the start, so the tail never holds a PDF
+        /// without its opener.
         public static string TailVisible(string text, int visible)
         {
             var total = VisibleLength(text);
@@ -197,15 +199,44 @@ namespace Ru7100.Core.Ui
                 return text ?? "";
             var skip = total - visible;
             var i = 0;
+            StringBuilder open = null;   // openers still open where the tail starts, outermost first
             for (var seen = 0; i < text.Length; i++)
             {
-                if (IsControl(text[i]))
+                var c = text[i];
+                if (IsControl(c))
+                {
+                    if (c == Lre || c == Rle || c == Lro || c == Rlo || c == Lri || c == Rli || c == Fsi)
+                        (open = open ?? new StringBuilder()).Append(c);
+                    else if ((c == Pdf || c == Pdi) && open != null && open.Length > 0)
+                        open.Length--;
                     continue;
+                }
                 if (seen == skip)
                     break;
                 seen++;
             }
-            return text.Substring(i);
+            var tail = text.Substring(i);
+            return open == null || open.Length == 0 ? tail : open + tail;
+        }
+
+        /// `text` with every embedding or isolate it leaves open closed at the end (after a cut). The same instance
+        /// when nothing is open.
+        public static string CloseOpen(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return text;
+            var embeddings = 0;
+            var isolates = 0;
+            foreach (var c in text)
+            {
+                if (c == Lre || c == Rle || c == Lro || c == Rlo) embeddings++;
+                else if (c == Pdf && embeddings > 0) embeddings--;
+                else if (c == Lri || c == Rli || c == Fsi) isolates++;
+                else if (c == Pdi && isolates > 0) isolates--;
+            }
+            if (embeddings == 0 && isolates == 0)
+                return text;
+            return new StringBuilder(text, 0, text.Length, text.Length + embeddings + isolates).Append(Pdi, isolates).Append(Pdf, embeddings).ToString();
         }
 
         /// Text with every direction control removed (comparisons, logs).
