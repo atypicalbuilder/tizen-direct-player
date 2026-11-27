@@ -116,14 +116,20 @@ namespace Ru7100.Core.Account
             DateTimeOffset at = IsoTime.Parse(op["at"]) ?? now;
             string type = (string)snapshot["type"];
             if (existing == null && type == null) return null;   // id-only change for an item we cannot create
-            // Newer wins: a position saved before the title last changed (on another device, or later on this TV)
-            // must not rewind it when it is replayed.
-            if (existing != null && (kind == Started || kind == Progress || kind == Completed)
-                && IsoTime.EpochMs(existing["_mtime"]) > at.ToUnixTimeMilliseconds())
+            // Newer wins: a write made before the title last changed (on another device, or later on this TV) must not
+            // rewind its position when it is replayed. A position-only write is dropped; an older watched mark or
+            // completion still adds the mark but leaves the position (and "up next") as it is.
+            long existingMs = existing != null ? IsoTime.EpochMs(existing["_mtime"]) : 0;
+            bool stale = existing != null && existingMs > at.ToUnixTimeMilliseconds();
+            if (stale && (kind == Started || kind == Progress))
                 return null;
+            // _mtime never moves back: an older add or watched mark leaves the newer time, so a later replayed
+            // position still compares against it.
+            var stamp = existingMs > at.ToUnixTimeMilliseconds() ? DateTimeOffset.FromUnixTimeMilliseconds(existingMs) : at;
             return LibraryRules.Upsert(existing, meta.Summary.Id, meta.Summary.Name, type, meta.Summary.Poster, item =>
             {
                 var state = LibraryRules.State(item);
+                var position = stale ? PositionFields.ToDictionary(f => f, f => state[f]?.DeepClone()) : null;
                 switch (kind)
                 {
                     case Add:
@@ -153,8 +159,14 @@ namespace Ru7100.Core.Account
                     default:
                         throw new InvalidOperationException("Unknown library operation: " + kind);
                 }
-            }, at);   // stamped with when the change happened, not when it synced, so the newer-wins check holds
+                if (position != null)
+                    foreach (var field in position)
+                        if (field.Value != null) state[field.Key] = field.Value; else state.Remove(field.Key);
+            }, stamp);   // when the change happened, not when it synced, so the newer-wins check holds
         }
+
+        /// The parts of a library item's state that say where the viewer is (Stremio's names).
+        static readonly string[] PositionFields = { "video_id", "timeOffset", "timeWatched", "overallTimeWatched", "duration" };
 
         /// Consecutive progress saves for the same title and video collapse into the newest one.
         public static bool CanReplace(JObject previous, JObject next)

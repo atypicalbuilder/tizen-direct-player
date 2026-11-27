@@ -409,6 +409,57 @@ namespace Ru7100.Core.Tests.Account
         }
 
         [Fact]
+        public async Task AnOlderWatchedMarkDoesNotLetAnOlderPositionThrough()
+        {
+            // Offline on the TV: an episode marked watched at 10:00, a position saved at 10:30. The account changed at 11:00.
+            var meta = Metas.Series("tt0903747", "Breaking Bad", (1, 7));
+            server.Items["tt0903747"] = Parse(ExistingItem);
+            var library = Library();
+            await library.GetAllAsync(CancellationToken.None);
+            auth.Key = null;
+            await library.MarkWatchedAsync(meta, "tt0903747:1:1", true, CancellationToken.None);
+            clock = clock.AddMinutes(30);
+            await SaveProgress(library, meta, "tt0903747:1:2", 300_000, 2_800_000);
+            server.Items["tt0903747"]["_mtime"] = "2026-11-18T11:00:00.000Z";
+            server.Items["tt0903747"]["state"]["video_id"] = "tt0903747:1:5";
+
+            auth.Key = "key-1";
+            Assert.True(await library.FlushAsync(CancellationToken.None));
+            Assert.Equal("2026-11-18T11:00:00.000Z", (string)server.Items["tt0903747"]["_mtime"]);   // never moved back
+            Assert.Equal("tt0903747:1:5", (string)server.Items["tt0903747"]["state"]["video_id"]);   // not rewound
+            Assert.False(string.IsNullOrEmpty((string)server.Items["tt0903747"]["state"]["watched"]));   // the mark itself still lands
+        }
+
+        [Fact]
+        public async Task ANeverLinkedTvKeepsEveryTitleBeyondTheSendQueueLimit()
+        {
+            auth.Key = null;
+            var library = Library();
+            var count = OutboxQueue.DefaultMaxEntries + 20;
+            for (var i = 0; i < count; i++)
+                await library.AddAsync(Metas.Movie("tt" + (1000 + i), "Movie " + i), CancellationToken.None);
+            Assert.Equal(OutboxQueue.DefaultMaxEntries, library.PendingWrites);   // the oldest sends were dropped...
+            Assert.Equal(count, (await library.GetAllAsync(CancellationToken.None)).Count);   // ...the titles were not
+
+            var restarted = Library();
+            Assert.Equal(count, (await restarted.GetAllAsync(CancellationToken.None)).Count);
+
+            // Linking: the account's library comes in and the TV's titles stay, also the ones whose sends were dropped.
+            server.Items["tt0111161"] = Parse(@"{""_id"":""tt0111161"",""name"":""The Shawshank Redemption"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""state"":{""timesWatched"":0}}");
+            auth.Key = "key-1";
+            Assert.True(await restarted.FlushAsync(CancellationToken.None));
+            var fresh = Library();
+            await fresh.InitializeAsync(CancellationToken.None);
+            List<LibraryEntry> all = null;
+            for (var i = 0; i < 100 && (all == null || all.Count < count + 1); i++)
+            {
+                all = (await fresh.GetAllAsync(CancellationToken.None)).ToList();
+                if (all.Count < count + 1) await Task.Delay(20);
+            }
+            Assert.Equal(count + 1, all.Count);
+        }
+
+        [Fact]
         public async Task TheTvsOwnWritesForOneTitleReplayInOrder()
         {
             // Several offline saves for the same title replay later; each is newer than the one before it.

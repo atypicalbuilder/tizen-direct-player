@@ -96,7 +96,23 @@ namespace Ru7100.Core.Account
         public async Task<bool> EnqueueAsync(JObject operation, CancellationToken token)
         {
             await EnsureLoadedAsync(token).ConfigureAwait(false);
+            await SaveLocallyAsync(operation, token).ConfigureAwait(false);
             return await outbox.EnqueueAsync(operation, token).ConfigureAwait(false);
+        }
+
+        /// The saved copy is the TV's library (Stremio is optional sync): every change lands in it at once, so nothing
+        /// depends on the send queue, which keeps only its newest OutboxQueue.DefaultMaxEntries writes while no account
+        /// takes them.
+        async Task SaveLocallyAsync(JObject op, CancellationToken token)
+        {
+            var id = LibraryOps.MetaId(op);
+            if (id == null) return;
+            JObject existing;
+            lock (cacheSync) existing = cache.TryGetValue(id, out var cached) ? (JObject)cached.DeepClone() : null;
+            JObject updated;
+            try { updated = LibraryOps.ApplyTo(existing, op, now()); }
+            catch (Exception) { return; }   // the send queue reports a bad write
+            if (updated != null) await UpdateCacheAsync(id, updated, token).ConfigureAwait(false);
         }
 
         // ---- reads ----
@@ -484,9 +500,26 @@ namespace Ru7100.Core.Account
             }
         }
 
+        /// Takes in the account's library: per title the newer copy wins, and titles only the TV has stay (the TV's
+        /// library is the source of truth; the account may not have them yet).
         async Task ReplaceCacheAsync(IReadOnlyList<JObject> items, CancellationToken token)
         {
-            lock (cacheSync) SetCache(items);
+            lock (cacheSync)
+            {
+                var merged = new List<JObject>();
+                var fromAccount = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var remote in items)
+                {
+                    var id = LibraryRules.StringOrNull(remote["_id"]);
+                    if (id != null && cache.TryGetValue(id, out var local) && IsoTime.EpochMs(local["_mtime"]) > IsoTime.EpochMs(remote["_mtime"]))
+                        merged.Add(local);
+                    else
+                        merged.Add(remote);
+                    if (id != null) fromAccount.Add(id);
+                }
+                merged.AddRange(cacheOrder.Where(id => !fromAccount.Contains(id)).Select(id => cache[id]));
+                SetCache(merged);
+            }
             await PersistCacheAsync(token).ConfigureAwait(false);
         }
 
