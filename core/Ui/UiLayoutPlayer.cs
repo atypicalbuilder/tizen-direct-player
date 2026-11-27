@@ -236,7 +236,7 @@ namespace Ru7100.Core.Ui
             if (title != null)
                 Line(f, "sheet:title", cx + SheetPad, SheetTitleY, RightEdge - cx - SheetPad - (count == null ? 0 : 160), title, UiScale.Head, bold: true);
             if (count != null)
-                Line(f, "sheet:count", RightEdge - 160 - SheetPad, SheetTitleY + 10, 160, count, UiScale.Hint, UiTheme.TextFaint, align: UiAlign.End);
+                Line(f, "sheet:count", RightEdge - 160 - SheetPad, SheetTitleY + 10, 160, count, UiScale.Hint, UiTheme.TextFaint, align: UiAlign.End).TextDir = UiTextDir.Ltr;
             Animate(f, start, UiEnter.SlideLeft, 160);
             return cx;
         }

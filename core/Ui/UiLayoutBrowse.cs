@@ -474,6 +474,7 @@ namespace Ru7100.Core.Ui
             var size = digits.Length > 1 ? RankSizeWide : RankSize;
             // The box is wider than the slot (a big digit is wider than its slot on the TV); the extra lies under the poster.
             var numeral = f.Text(key + ":rank", x, y + PosterH - UiFormat.LineH(size) + (int)(size * 0.2), slot + RankBleed, UiFormat.LineH(size), digits, size, UiTheme.Panel, true, UiAlign.Center);
+            numeral.TextDir = UiTextDir.Ltr;
             numeral.Stroke = UiTheme.TextDim;
         }
 
@@ -1266,9 +1267,9 @@ namespace Ru7100.Core.Ui
             const int lineH = SourceRowH, badgeH = 56;
             var x = M + 24;
             f.Box(key + ":q:bg", x, y + (lineH - badgeH) / 2, 140, badgeH, QualityColor(facts.Quality)).R(UiTheme.RadiusBadge);
-            LineIn(f, key + ":q", x, y, lineH, 140, facts.Quality, UiScale.Secondary, bold: true, align: UiAlign.Center);
+            LineIn(f, key + ":q", x, y, lineH, 140, facts.Quality, UiScale.Secondary, bold: true, align: UiAlign.Center).TextDir = UiTextDir.Ltr;
             x += 140 + 28;
-            LineIn(f, key + ":size", x, y, lineH, 150, UiFormat.Size(c.SizeBytes) ?? "", UiScale.Secondary, text, true);
+            LineIn(f, key + ":size", x, y, lineH, 150, UiFormat.Size(c.SizeBytes) ?? "", UiScale.Secondary, text, true).TextDir = UiTextDir.Ltr;
             x += 150 + 16;
             UiIcons.Health(f, key + ":health", x, y + (lineH - UiIcons.HealthH) / 2, c.HealthBand);
             LineIn(f, key + ":seeders", x + UiIcons.HealthW + 10, y, lineH, 110, c.Seeders != null ? c.Seeders.ToString() : c.InfoHash == null ? Tr.T("sources.direct", "direct") : "", UiScale.Small, dim);
