@@ -1,0 +1,242 @@
+// The phone's client against the TV's real API server (core/Api/ApiHttpServer) on loopback, and the Play on TV
+// sequence against a fake TV.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using Direct.Phone.Client;
+using Newtonsoft.Json.Linq;
+using Ru7100.Core.Api;
+using Ru7100.Tests.Api;
+using Xunit;
+
+namespace Ru7100.Tests.Phone
+{
+    public sealed class PhoneAgainstTvServerTests : IDisposable
+    {
+        private static readonly byte[] Secret = Enumerable.Range(90, 32).Select(i => (byte)i).ToArray();
+        private readonly ApiFixture fixture = new ApiFixture();
+        private readonly ApiHttpServer server;
+        private readonly TvAddress address;
+
+        public PhoneAgainstTvServerTests()
+        {
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+            address = new TvAddress("127.0.0.1", port);
+            var auth = new ApiAuthenticator(new[] { new ApiKey("phone-owner", Secret, new[] { ApiScopes.Playback, ApiScopes.Library }) });
+            server = new ApiHttpServer(fixture.Router, auth, new[] { "http://127.0.0.1:" + port + "/" });
+            server.Start();
+        }
+
+        public void Dispose() => server.Dispose();
+
+        private TvClient Client(byte[] secret = null) => new TvClient(new PhoneKey("phone-owner", secret ?? Secret)) { Address = address };
+
+        [Fact]
+        public async Task Status_and_playback_commands_reach_the_TV()
+        {
+            using (var client = Client())
+            {
+                var status = await client.StatusAsync(CancellationToken.None);
+                Assert.True(status.Ok, status.Message);
+                Assert.NotNull(status.Result["api"]);
+
+                var play = await client.PlayAsync(new PlayArgs { Query = "tt0903747", Season = 1, Episode = 2, PositionSeconds = 0 }, CancellationToken.None);
+                Assert.True(play.Ok, play.Message);
+                Assert.Equal("playing", (string)play.Result["status"]);
+
+                Assert.True((await client.PauseAsync(CancellationToken.None)).Ok);
+                Assert.True((await client.SeekAsync(90, CancellationToken.None)).Ok);
+                Assert.True((await client.StopAfterCurrentAsync(true, CancellationToken.None)).Ok);
+                Assert.True((await client.ResumeAsync(CancellationToken.None)).Ok);
+
+                var again = await client.StatusAsync(CancellationToken.None);
+                var playback = TvPlayback.Parse(again.Result["playback"]);
+                Assert.Equal("tt0903747", playback.Current.Id);
+                Assert.Equal(2, playback.Current.Episode);
+                Assert.Equal("PLAYING", playback.Current.State);
+                Assert.True(playback.Current.StopAfterCurrent);
+                Assert.Contains(fixture.Playback.Calls, c => c.StartsWith("Play tt0903747 1 2 True", StringComparison.Ordinal));
+                Assert.Contains("seek 90", fixture.Playback.Calls);
+            }
+        }
+
+        [Fact]
+        public async Task A_wrong_key_is_turned_away_calmly()
+        {
+            using (var client = Client(Enumerable.Repeat((byte)1, 32).ToArray()))
+            {
+                var status = await client.StatusAsync(CancellationToken.None);
+                Assert.False(status.Ok);
+                Assert.Equal("unauthorized", status.Code);
+                Assert.Equal(401, status.HttpStatus);
+                Assert.False(status.Unreachable);
+            }
+        }
+
+        [Fact]
+        public async Task Commands_the_TV_does_not_have_yet_come_back_as_errors()
+        {
+            using (var client = Client())
+            {
+                var wait = await client.StatusWaitAsync(null, 1000, CancellationToken.None);
+                Assert.False(wait.Ok);
+                Assert.Equal("unknown_command", wait.Code);
+            }
+        }
+
+        [Fact]
+        public async Task Nothing_listening_is_unreachable_and_no_key_is_not_paired()
+        {
+            var closed = new TcpListener(IPAddress.Loopback, 0);
+            closed.Start();
+            var port = ((IPEndPoint)closed.LocalEndpoint).Port;
+            closed.Stop();
+            using (var client = new TvClient(new PhoneKey("phone-owner", Secret)) { Address = new TvAddress("127.0.0.1", port) })
+            {
+                var status = await client.StatusAsync(CancellationToken.None);
+                Assert.True(status.Unreachable);
+                Assert.Null(await client.HelloAsync(client.Address, TimeSpan.FromSeconds(1), CancellationToken.None));
+            }
+            using (var client = new TvClient(null) { Address = address })
+                Assert.Equal("not_paired", (await client.StatusAsync(CancellationToken.None)).Code);
+        }
+    }
+
+    public sealed class PlayOnTvTests
+    {
+        private sealed class FakeTv : IPlayOnTvHost
+        {
+            public bool Powered;
+            public bool AppOpen;
+            public bool Standby;
+            public int Seq = 1;
+            public string PlayingState;
+            public PlayArgs Played;
+            public readonly List<string> Log = new List<string>();
+            public DateTimeOffset Clock = new DateTimeOffset(2026, 11, 28, 19, 0, 0, TimeSpan.Zero);
+
+            public TvAddress Address { get; set; } = new TvAddress("192.0.2.40");
+            public string Mac { get; set; } = "02:00:00:00:00:01";
+            public DateTimeOffset Now => Clock;
+
+            public Task<TvHello> HelloAsync(TvAddress address, TimeSpan timeout, CancellationToken token) =>
+                Task.FromResult(Powered && AppOpen ? new TvHello { App = "direct", Version = 1 } : null);
+
+            public Task<SamsungInfo> SamsungInfoAsync(string host, TimeSpan timeout, CancellationToken token) =>
+                Task.FromResult(Powered || Standby ? new SamsungInfo { Mac = "02:00:00:00:00:01", PowerState = Powered ? "on" : "standby" } : null);
+
+            public Task<bool> SamsungLaunchAsync(string host, CancellationToken token)
+            {
+                Log.Add("launch");
+                AppOpen = Powered;
+                return Task.FromResult(Powered);
+            }
+
+            public int SendWakeOnLan(string mac, string host)
+            {
+                Log.Add("wol " + mac + " " + host);
+                Powered = true;
+                return 4;
+            }
+
+            public Task<TvResult> PlayAsync(PlayArgs play, CancellationToken token)
+            {
+                Played = play;
+                Log.Add("play");
+                PlayingState = "BUFFERING";
+                Seq++;
+                return Task.FromResult(TvResult.Success(JObject.Parse("{\"status\":\"playing\"}")));
+            }
+
+            public Task<TvResult> StatusWaitAsync(int? sinceSeq, int timeoutMs, CancellationToken token)
+            {
+                if (sinceSeq == Seq && PlayingState == "BUFFERING") { PlayingState = "PLAYING"; Seq++; }
+                var session = Played == null ? "null" : "{\"id\":\"" + Played.Query + "\",\"season\":" + Played.Season + ",\"episode\":" + Played.Episode + ",\"state\":\"" + PlayingState + "\"}";
+                return Task.FromResult(TvResult.Success(JObject.Parse("{\"seq\":" + Seq + ",\"playback\":{\"active\":true,\"session\":" + session + "}}")));
+            }
+
+            public void Learned(SamsungInfo info) => Log.Add("learned " + info.Mac);
+
+            public Task DelayAsync(TimeSpan delay, CancellationToken token)
+            {
+                Clock += delay;
+                return Task.CompletedTask;
+            }
+        }
+
+        private static readonly PlayArgs Severance = new PlayArgs { Query = "tt11280740", Name = "Severance", Season = 2, Episode = 4, PositionSeconds = 0 };
+
+        private static async Task<(PlayProgress last, List<PlayProgress> steps)> Run(FakeTv tv)
+        {
+            var steps = new List<PlayProgress>();
+            var last = await new PlayOnTv(tv).RunAsync(Severance, new SyncProgress(steps.Add), CancellationToken.None);
+            return (last, steps);
+        }
+
+        private sealed class SyncProgress : IProgress<PlayProgress>
+        {
+            private readonly Action<PlayProgress> report;
+            public SyncProgress(Action<PlayProgress> report) { this.report = report; }
+            public void Report(PlayProgress value) => report(value);
+        }
+
+        [Fact]
+        public async Task A_TV_that_is_off_is_woken_opened_and_played()
+        {
+            var tv = new FakeTv();
+            var (last, steps) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.Equal(new[] { "Waking the TV…", "Opening Direct…", "Starting Severance…", "Playing" }, steps.Select(s => s.Text));
+            Assert.Equal(new[] { "wol 02:00:00:00:00:01 192.0.2.40", "learned 02:00:00:00:00:01", "launch", "play" }, tv.Log);
+            Assert.Equal(4, tv.Played.Episode);
+        }
+
+        [Fact]
+        public async Task A_TV_in_standby_is_woken_too()
+        {
+            var tv = new FakeTv { Standby = true };
+            var (last, _) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.StartsWith("learned", tv.Log[0]);
+            Assert.StartsWith("wol", tv.Log[1]);
+        }
+
+        [Fact]
+        public async Task With_Direct_already_open_it_just_plays()
+        {
+            var tv = new FakeTv { Powered = true, AppOpen = true };
+            var (last, steps) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.Equal(new[] { "Starting Severance…", "Playing" }, steps.Select(s => s.Text));
+            Assert.True(steps[0].TvOn && steps[0].AppOpen);
+            Assert.Equal(new[] { "play" }, tv.Log);
+        }
+
+        [Fact]
+        public async Task A_TV_that_is_on_with_Direct_closed_is_only_opened()
+        {
+            var tv = new FakeTv { Powered = true };
+            var (last, steps) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.DoesNotContain(tv.Log, l => l.StartsWith("wol", StringComparison.Ordinal));
+            Assert.Contains("launch", tv.Log);
+        }
+
+        [Fact]
+        public async Task Without_a_MAC_it_says_so_instead_of_waiting()
+        {
+            var tv = new FakeTv { Mac = null };
+            var (last, _) = await Run(tv);
+            Assert.Equal(PlayStep.Failed, last.Step);
+            Assert.Contains("remote", last.Text);
+            Assert.Empty(tv.Log);
+        }
+    }
+}

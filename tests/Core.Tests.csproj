@@ -17,6 +17,8 @@
     <Compile Include="../probe/**/*.cs" Exclude="../probe/Program.cs;../probe/Tizen/**;../probe/obj/**;../probe/bin/**" LinkBase="probe" />
     <!-- Remote UI dev mode wire protocol (shared by devhost/ and the TV dev client). -->
     <Compile Include="../devhost/Protocol/**/*.cs" LinkBase="devhost" />
+    <!-- The phone companion's platform-neutral TV client (phone/Client, C# 8). -->
+    <Compile Include="../phone/Client/**/*.cs" LinkBase="phone" />
   </ItemGroup>
   <ItemGroup>
     <!-- The tests describe the repository's own build (English only): language packs added to core/Ui/Strings are left
