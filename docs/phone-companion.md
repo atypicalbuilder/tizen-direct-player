@@ -80,7 +80,7 @@ Three callers use the same functions:
    - The model is part of Android's AICore system service, not our app. Google lists the S26 series as supported, and
      our app adds only the ML Kit library.
    - Direct function calling needs Gemini Nano 4. Google's device page names newer foldables for it, but the phone
-     updates Nano through AICore, so the list may lag. The app therefore checks at runtime: ML Kit reports the base
+     updates Nano through AICore, so the list lags. The owner's S26 Ultra already has Nano 4 (see Phase 0 findings). The app therefore checks at runtime: ML Kit reports the base
      model name, whether function calling is available, and whether structured output is. With Nano 4 the app uses
      direct function calling; otherwise it asks Nano for a typed request object (structured output), checks it
      against the function list and runs it.
@@ -130,6 +130,26 @@ Hebrew-specific strings, such as Hebrew prompts or labels, would follow the publ
 - **App Check,** Firebase's protection against other apps using our cloud access, assumes a Play Store app. For a
   sideloaded personal app, the API key is instead restricted to our package and signing certificate.
 - **Gemini Nano** costs no app size. The phone may download or update the model in the background the first time.
+
+## Phase 0 findings on the owner's phone (2026-11-28)
+
+Measured with the check app (`phone/s26-check`) on a Galaxy S26 Ultra (SM-S948B) running Android 17 (API 37):
+
+- **Gemini Nano:** the default and stable model is **`nano-v4-fast`** (Gemini Nano 4), with function calling,
+  structured output, thinking mode, system prompt and prefix caching; token limit 16,384. Status at first run:
+  "downloadable", meaning the phone offers the model but hasn't fetched it yet. The preview channel reports
+  unavailable, since the phone isn't enrolled in the AICore developer preview, and doesn't need to be. So direct
+  function calling is the main path on this phone; the structured-output route is only the fallback for other
+  phones.
+- **Speech:** on-device recognition is installed for English (en-US) and works offline. Hebrew (he-IL) is not
+  available on-device, so Hebrew requests would need the online recognizer.
+- **AppFunctions:** supported. The phone indexed the check app's function, and
+  `adb shell cmd app_function execute-app-function` ran it and returned its reply.
+- **TV:** Samsung's API on port 8001 answered in about 110 ms with the model (UE55RU7100), the MAC and "power state:
+  on". The SSDP search for Samsung TVs got no answer, so finding the TV needs another method (the saved address,
+  mDNS, or a subnet probe of port 8001).
+- **Not run yet:** the Nano download and the function-calling test, and waking the TV and opening Direct from the
+  phone.
 
 ## Changes on the TV side (Tizen first, Android TV the same way)
 
