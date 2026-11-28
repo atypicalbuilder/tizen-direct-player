@@ -304,10 +304,6 @@ namespace Ru7100.Droid.App
             });
             Trace("create: apphost done");
             // Start-up reads begin now, while the UI is being built on the main thread.
-            // The device's language, before settings load: core applies it after the language packs are parsed, unless the
-            // viewer has chosen a language in Settings.
-            try { app.Ui.SystemLocale = Java.Util.Locale.Default.ToLanguageTag(); }
-            catch (Exception error) { Trace("system locale: " + error.Message); }
             init = Task.Run(async () =>
             {
                 try { await app.InitializeAsync(lifetime.Token).ConfigureAwait(false); }

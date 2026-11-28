@@ -305,17 +305,13 @@ namespace Ru7100.Tests.Ui.Direction
         }
 
         [Fact]
-        public void SystemLocalePicksTheLanguageUntilTheViewerChooses()
+        public void TheUiIsEnglishUntilTheViewerChooses()
         {
             using (new PseudoRtlScope(use: false, keyboard: false))
             {
-                var services = new UiServices();
-                services.SystemLocale = "xr-XX";
-                Assert.Equal("xr", Tr.Code);
-                services.SystemLocale = "de-DE";              // no pack: English
-                Assert.Null(Tr.Current);
-                UiLanguages.ApplySaved("xr");                  // a saved choice wins over a later locale
-                services.SystemLocale = "de-DE";
+                UiLanguages.EnsureLoaded();
+                Assert.Null(Tr.Current);                       // another pack exists, but English is the default
+                UiLanguages.ApplySaved("xr");                  // only a saved choice switches it
                 Assert.Equal("xr", Tr.Code);
             }
             Assert.Null(Tr.Current);

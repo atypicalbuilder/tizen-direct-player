@@ -148,8 +148,7 @@ namespace Ru7100.Core.Ui
             Changed?.Invoke(this, EventArgs.Empty);
         }
 
-        /// The UI language the viewer chose in Settings (a pack code), or null when never chosen (the system locale
-        /// decides, see UiLanguages.SystemLocale).
+        /// The UI language the viewer chose in Settings (a pack code), or null when never chosen (English).
         public string UiLanguage { get; private set; }
 
         public void SetUiLanguage(string code)

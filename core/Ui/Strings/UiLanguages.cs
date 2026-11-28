@@ -71,7 +71,8 @@ namespace Ru7100.Core.Ui
     }
 
     /// The UI languages this build offers: English plus every embedded pack (and packs tests register). Packs are parsed
-    /// once, off the UI thread, when settings load (EnsureLoaded); a build without packs offers English only.
+    /// once, off the UI thread, when settings load (EnsureLoaded); a build without packs offers English only. The UI is
+    /// English until the viewer picks another language in Settings; the device's locale never switches it.
     public static class UiLanguages
     {
         public const string EnglishCode = "en";
@@ -86,7 +87,6 @@ namespace Ru7100.Core.Ui
         private static List<UiLanguagePack> embedded;
         private static readonly List<UiLanguagePack> Registered = new List<UiLanguagePack>();
         private static IReadOnlyList<UiLanguagePack> all;
-        private static string systemLocale;
         private static bool choiceMade;
         private static bool startupSettled;
         private static bool? hasEmbeddedResources;
@@ -158,7 +158,6 @@ namespace Ru7100.Core.Ui
                 LoadErrors = errors;
                 all = null;
             }
-            ApplySystemLocale();   // a locale the host reported before the packs were parsed
         }
 
         private static bool IgnoreEmbedded => AppContext.TryGetSwitch(IgnoreEmbeddedSwitch, out var ignore) && ignore;
@@ -223,45 +222,7 @@ namespace Ru7100.Core.Ui
             string.Equals(pack.Code, code, StringComparison.OrdinalIgnoreCase)
             || (pack.Aliases ?? Array.Empty<string>()).Any(a => string.Equals(a, code, StringComparison.OrdinalIgnoreCase));
 
-        /// The system locale tag the platform reports (UiServices.SystemLocale). Until the viewer has chosen a language
-        /// in Settings, the UI follows it: the pack matching it, else English. Either order of this and the settings load
-        /// ends in the same language.
-        public static string SystemLocale
-        {
-            get => systemLocale;
-            set
-            {
-                bool loaded;
-                lock (Gate)
-                {
-                    systemLocale = value;
-                    loaded = embedded != null;
-                }
-                // Hosts set this on their UI thread: the packs are never parsed here. Before they are (settings load
-                // parses them on a worker), the tag waits and EnsureLoaded applies it.
-                if (loaded)
-                    ApplySystemLocale();
-            }
-        }
-
-        private static void ApplySystemLocale()
-        {
-            string tag;
-            lock (Gate)
-            {
-                if (choiceMade || systemLocale == null)
-                    return;
-                tag = systemLocale;
-            }
-            var pack = Find(tag) ?? English;   // outside the lock: Find reads All, which takes it
-            lock (Gate)
-            {
-                if (!choiceMade && systemLocale == tag)
-                    Tr.Use(pack);
-            }
-        }
-
-        /// The viewer's saved choice, applied when settings load. Null or empty: no choice yet (the system locale rules).
+        /// The viewer's saved choice, applied when settings load. Null or empty: no choice yet (English).
         public static void ApplySaved(string code)
         {
             if (string.IsNullOrEmpty(code))
@@ -315,7 +276,6 @@ namespace Ru7100.Core.Ui
                     all = null;
                     choiceMade = false;
                     startupSettled = false;
-                    systemLocale = null;
                     Tr.Use(null);
                 }
                 pack = null;
