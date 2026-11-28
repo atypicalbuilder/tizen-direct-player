@@ -194,6 +194,7 @@ namespace Direct.Phone.Ui
             chip.SetPadding(text == null ? 0 : Theme.Dp(c, 16), 0, text == null ? 0 : Theme.Dp(c, 16), 0);
             var radius = Theme.Dp(c, 22);
             chip.Background = Theme.Pressable(Theme.Rounded(Theme.Panel, radius, Theme.White(0.07), Theme.Dp(c, 1)), Theme.Rounded(Theme.FocusFill, radius));
+            Motion.Press(chip, 0.95f);
             var fg = Theme.PressColors(Theme.Text, Theme.Ink);
             if (icon != 0)
             {
@@ -210,7 +211,7 @@ namespace Direct.Phone.Ui
                 label.DuplicateParentStateEnabled = true;
                 chip.AddView(label, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, icon != 0 ? Theme.Dp(c, 6) : 0));
             }
-            chip.Click += (s, e) => tap();
+            chip.Click += (s, e) => { Haptics.Confirm(chip); tap(); };
             return chip;
         }
     }

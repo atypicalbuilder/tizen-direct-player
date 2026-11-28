@@ -91,8 +91,9 @@ namespace Direct.Phone.Ui
 
             // Scrub bar and times.
             scrub = new ScrubBar(c);
+            scrub.Started += () => Haptics.DragStart(scrub);
             scrub.Dragging += f => { var s = link.Now; if (s != null) ShowTimes((long)(f * s.DurationMs), s.DurationMs); };
-            scrub.Released += f => { var s = link.Now; if (s != null && s.DurationMs > 0) link.SeekTo((long)(f * s.DurationMs)); };
+            scrub.Released += f => { Haptics.DragEnd(scrub); var s = link.Now; if (s != null && s.DurationMs > 0) link.SeekTo((long)(f * s.DurationMs)); };
             panel.AddView(scrub, Lp.Linear(Lp.Match, Theme.Dp(c, 44), 0, g - Theme.Dp(c, 4), Theme.Dp(c, 2), g - Theme.Dp(c, 4)));
             var times = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             elapsed = Theme.NewText(c, Theme.MetaSize, 500, Theme.Text);
@@ -112,7 +113,8 @@ namespace Direct.Phone.Ui
             playPause.Elevation = Theme.Dp(c, 8);
             playPause.OutlineProvider = ViewOutlineProvider.Background;
             playPause.AddView(Theme.Icon(c, Resource.Drawable.ic_pause, Theme.Ink, 34), Lp.Frame(Theme.Dp(c, 34), Theme.Dp(c, 34), GravityFlags.Center));
-            playPause.Click += (s, e) => link.TogglePause();
+            Motion.Press(playPause, 0.94f);
+            playPause.Click += (s, e) => { Haptics.Toggle(playPause, link.Now?.IsPlaying != true); link.TogglePause(); };
             var ppSlot = new FrameLayout(c);
             ppSlot.AddView(playPause, Lp.Frame(Theme.Dp(c, 72), Theme.Dp(c, 72), GravityFlags.Center));
             transport.AddView(ppSlot, Lp.Linear(0, Lp.Wrap, 1));
@@ -242,7 +244,7 @@ namespace Direct.Phone.Ui
         private FrameLayout Big(int icon, string description, Action tap)
         {
             var button = Widgets.Ring(c, icon, description, 56, 32, ring: false);
-            button.Click += (s, e) => tap();
+            button.Click += (s, e) => { Haptics.Tick(button); tap(); };
             return button;
         }
 
@@ -267,6 +269,7 @@ namespace Direct.Phone.Ui
             text.AddView(value);
             opt.AddView(text, Lp.Linear(0, Lp.Wrap, 1, Theme.Dp(c, 10)));
             opt.AddView(Theme.Icon(c, Resource.Drawable.ic_down, Theme.Dim, 18));
+            Motion.Press(opt, 0.98f);
             return opt;
         }
 
@@ -326,6 +329,7 @@ namespace Direct.Phone.Ui
                 var index = track.Index;
                 row.Click += (o, e) =>
                 {
+                    Haptics.Confirm(row);
                     if (subtitles) link.SelectSubtitle(index); else link.SelectAudio(index);
                     sheets.Close(list);
                 };

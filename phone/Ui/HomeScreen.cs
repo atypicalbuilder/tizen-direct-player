@@ -49,13 +49,13 @@ namespace Direct.Phone.Ui
             content = new LinearLayout(c) { Orientation = Orientation.Vertical };
             tvBar = new TvBar(c);
             tvBar.Tapped += () => { if (link.Now != null) remote.Show(); else tvSheet.Show(); };
-            tvBar.PauseTapped += () => link.TogglePause();
+            tvBar.PauseTapped += () => { Haptics.Toggle(tvBar.View, link.Now?.IsPlaying != true); link.TogglePause(); };
             content.AddView(tvBar.View, Lp.Linear(Lp.Match, Lp.Wrap, 0, Theme.Dp(c, 16), Theme.Dp(c, 4), Theme.Dp(c, 16)));
             heroSlot = new FrameLayout(c);
             content.AddView(heroSlot, Lp.Linear(Lp.Match, Lp.Wrap, 0, Theme.Dp(c, 16), Theme.Dp(c, 14), Theme.Dp(c, 16)));
             hero = new HeroCard(c);
             hero.Play += Play;
-            hero.Add += tile => link.AddToList(tile);
+            hero.Add += tile => { Haptics.Confirm(hero.View); link.AddToList(tile); };
             rows = new LinearLayout(c) { Orientation = Orientation.Vertical };
             content.AddView(rows, Lp.Linear(Lp.Match, Lp.Wrap));
 
@@ -65,7 +65,7 @@ namespace Direct.Phone.Ui
             refresh.SetColorSchemeColors(Theme.Text);
             refresh.SetProgressBackgroundColorSchemeColor(Theme.Raised);
             refresh.AddView(scroll, new ViewGroup.LayoutParams(Lp.Match, Lp.Match));
-            refresh.Refresh += async (s, e) => await PullAsync();
+            refresh.Refresh += async (s, e) => { Haptics.Threshold(refresh); await PullAsync(); };
             root.AddView(refresh, Lp.Frame(Lp.Match, Lp.Match));
 
             // The top bar stays put under the status bar and covers it; scrolled content fades out below it.
@@ -259,6 +259,7 @@ namespace Direct.Phone.Ui
                 snack.Show("Not paired: this copy of Direct can't control a TV.");
                 return;
             }
+            Haptics.Confirm(root);
             link.Play(PlayArgs.FromTile(tile), tile);
         }
     }

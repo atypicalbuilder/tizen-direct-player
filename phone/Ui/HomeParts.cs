@@ -41,6 +41,7 @@ namespace Direct.Phone.Ui
             view.Foreground = Theme.PressRing(c, Theme.RPanel);
             view.Elevation = Theme.Dp(c, 8);
             Theme.ClipRounded(view, radius);
+            Motion.Press(view, 0.98f);
 
             var row = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             row.SetGravity(GravityFlags.CenterVertical);
@@ -385,6 +386,7 @@ namespace Direct.Phone.Ui
             var ring = Theme.Rounded(Color.Transparent, radius, Theme.Text, Theme.Dp(c, 2));
             art.Foreground = Theme.Pressable(hairline, ring);
             art.DuplicateParentStateEnabled = true;
+            Motion.Press(art, 0.96f);
             return art;
         }
     }
@@ -438,6 +440,7 @@ namespace Direct.Phone.Ui
             text.SetTextColor(Theme.PressColors(color, Theme.Text));
             text.DuplicateParentStateEnabled = true;
             item.AddView(text, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, 0, Theme.Dp(c, 4)));
+            Motion.Press(image, 0.88f);
             item.Click += (s, e) => tap();
             return item;
         }
@@ -458,6 +461,7 @@ namespace Direct.Phone.Ui
             mic.OutlineProvider = ViewOutlineProvider.Background;
             var icon = Theme.Icon(c, Resource.Drawable.ic_mic, Theme.Ink, 26);
             mic.AddView(icon, Lp.Frame(Theme.Dp(c, 26), Theme.Dp(c, 26), GravityFlags.Center));
+            Motion.Press(mic, 0.94f);
             mic.Click += (s, e) => MicTapped?.Invoke();
             slot.AddView(mic, Lp.Frame(Theme.Dp(c, 66), Theme.Dp(c, 66), GravityFlags.Center));
             return slot;
