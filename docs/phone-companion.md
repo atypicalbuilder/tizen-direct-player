@@ -132,9 +132,17 @@ it may only return one of the intents above. Candidates, smallest first:
 | Gemma 4 E2B (LiteRT-LM) | 2.58 GB download; about 1.7 GB peak RAM on CPU, about 0.7 GB on GPU (Galaxy S26 Ultra) | phones with 8 GB+ RAM | Works, but heavy for picking one of eight commands. |
 | Gemma 4 E4B | 3.65 GB | flagships | Too heavy for this. |
 
-So Gemma 4 E2B would run on a recent Galaxy flagship. For this job, though, the smaller FunctionGemma does better, and
-the grammar alone covers your examples. LiteRT-LM and ML Kit are Kotlin/Java libraries, so using either from the .NET
-app needs a binding library.
+**On the owner's phone, a Galaxy S26:** all four would run. Google's Gemma 4 benchmarks were measured on an S26
+Ultra: E2B decodes at about 47 tokens/s on CPU and 52 on GPU. The S26 series is also on the Gemini Nano list, so
+the fallback order for this phone is:
+1. **Gemini Nano** through ML Kit. It adds nothing to the app size and lives in the phone's system service.
+2. **FunctionGemma**, if Nano's answers prove less predictable, since it is the most constrained choice.
+3. **Gemma 4 E2B** only if both fall short.
+
+The grammar alone still covers your examples. LiteRT-LM and ML Kit are Kotlin/Java libraries, so using either from
+the .NET app needs a binding library.
+
+On Android 16 (which the S26 runs), the built-in on-device speech recognizer also works offline.
 
 ## Phases
 
@@ -153,7 +161,7 @@ app needs a binding library.
 
 ## Open questions
 
-1. Which Samsung phone? It decides whether Gemini Nano is available and how much room a model would have.
+1. ~~Which Samsung phone?~~ Answered (user, 2026-11-28): a Galaxy S26. It has Gemini Nano and room for Gemma 4 E2B.
 2. Notification times: 09:00 and 19:00?
 3. Away from home: still notify, with Play on TV saying "not home" if tapped, or hold notifications until you're
    home?
