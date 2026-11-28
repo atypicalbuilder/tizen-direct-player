@@ -55,7 +55,7 @@ namespace Direct.Phone.Media
             link = TvLink.Instance;
             session = new MediaSession(this, "Direct");
             session.SetCallback(new Callback(link));
-            session.SetSessionActivity(PlayNotifier.OpenApp(this));
+            session.SetSessionActivity(PlayNotifier.OpenApp(this, remote: true));
             session.Active = true;
             link.Changed += OnChanged;
             link.Attach("media");
@@ -148,7 +148,7 @@ namespace Direct.Phone.Media
                 .SetColor(Ui.Theme.Accent)
                 .SetContentTitle(now?.Name ?? "Direct")
                 .SetContentText(now == null ? link.TvName : Subtitle(now))
-                .SetContentIntent(PlayNotifier.OpenApp(this))
+                .SetContentIntent(PlayNotifier.OpenApp(this, remote: true))
                 .SetOngoing(true)
                 .SetShowWhen(false)
                 .SetOnlyAlertOnce(true)

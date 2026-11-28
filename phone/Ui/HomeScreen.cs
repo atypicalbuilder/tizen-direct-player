@@ -37,6 +37,7 @@ namespace Direct.Phone.Ui
         private readonly Java.Lang.Runnable ticker;
         private string shownVersion;
         private bool entered;
+        private DateTime remoteWanted;
         private int top, bottom;
         private bool started;
 
@@ -150,6 +151,14 @@ namespace Direct.Phone.Ui
 
         public bool Back() => sheets.HandleBack();
 
+        /// Opens the remote now, or as soon as the TV reports playback (a cold start from the notification knows the
+        /// session only after its first status answer); gives up after a few seconds.
+        public void OpenRemote()
+        {
+            if (link.Now != null) { remote.Show(); return; }
+            remoteWanted = DateTime.UtcNow.AddSeconds(5);
+        }
+
         private void Tick()
         {
             tvBar.Tick(link);
@@ -163,6 +172,7 @@ namespace Direct.Phone.Ui
             {
                 tvBar.Bind(link);
                 if (remote.IsOpen) remote.Bind();
+                else if (link.Now != null && DateTime.UtcNow < remoteWanted) { remoteWanted = default; remote.Show(); }
                 tvSheet.Bind();
             }
             if ((change & LinkChange.Play) != 0) playSheet.Bind();
