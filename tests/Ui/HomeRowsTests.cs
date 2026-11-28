@@ -159,6 +159,7 @@ namespace Ru7100.Tests.Ui
         {
             var h = Harness();                             // Breaking Bad, stopped part-way
             var now = h.Clock.UtcNow;
+            h.Library.Entries["tt0903747"].Modified = now.AddDays(-3);
             h.Library.Entries["tt0903747"].State.LastWatched = now.AddDays(-3);
             h.Catalog.Metas["tt1"] = Show("tt1", now, 1);  // E4 came out yesterday
             foreach (var n in new[] { 1, 2, 3 }) h.Library.WatchedIds.Add("tt1:1:" + n);
@@ -175,6 +176,48 @@ namespace Ru7100.Tests.Ui
             Assert.Null(row[1].Badge);
             // Shown once: the label sits on the Continue watching card, not again in New episodes.
             Assert.DoesNotContain(home.Rows, r => r.Key == "new" && r.Items.Any(t => t.Id == "tt1"));
+        }
+
+        [Fact]
+        public void ContinueWatchingPutsTheLastPlayedShowFirstWhateverItsEpisodesReleaseDate()
+        {
+            var h = Harness();                             // Breaking Bad, stopped part-way three days ago
+            var now = h.Clock.UtcNow;
+            var bb = h.Library.Entries["tt0903747"];
+            bb.Modified = now.AddDays(-3);
+            bb.State.LastWatched = now.AddDays(-3);
+            h.Catalog.Metas["tt1"] = Show("tt1", now, 300);
+            // Played an hour ago; a series' lastWatched is the release date of the last episode finished, months back.
+            h.Library.Entries["tt1"] = new LibraryEntry
+            {
+                Id = "tt1", Name = "Show", Type = MediaType.Series, Modified = now.AddHours(-1),
+                State = new LibraryState { VideoId = "tt1:1:2", TimeOffsetMs = 600_000, DurationMs = 2_800_000, LastWatched = now.AddDays(-300) }
+            };
+            var home = new HomeViewModel();
+            h.Shell.Start(home);
+            Assert.Equal(new[] { "tt1", "tt0903747" }, home.Rows.Single(r => r.Key == "continue").Items.Select(t => t.Id).ToArray());
+        }
+
+        [Fact]
+        public void ANewEpisodeOfAShowDroppedLongAgoIsLabelledButKeepsItsPlace()
+        {
+            var h = Harness();                             // Breaking Bad, stopped part-way three days ago
+            var now = h.Clock.UtcNow;
+            var bb = h.Library.Entries["tt0903747"];
+            bb.Modified = now.AddDays(-3);
+            bb.State.LastWatched = now.AddDays(-3);
+            h.Catalog.Metas["tt1"] = Show("tt1", now, 1);  // E4 came out yesterday
+            foreach (var n in new[] { 1, 2, 3 }) h.Library.WatchedIds.Add("tt1:1:" + n);
+            h.Library.Entries["tt1"] = new LibraryEntry
+            {
+                Id = "tt1", Name = "Show", Type = MediaType.Series, Modified = now.AddDays(-200),
+                State = new LibraryState { VideoId = "tt1:1:4", TimeOffsetMs = 1, LastWatched = now.AddDays(-200) }
+            };
+            var home = new HomeViewModel();
+            h.Shell.Start(home);
+            var row = home.Rows.Single(r => r.Key == "continue").Items;
+            Assert.Equal(new[] { "tt0903747", "tt1" }, row.Select(t => t.Id).ToArray());
+            Assert.Equal("New Episode", row[1].Badge);
         }
     }
 }

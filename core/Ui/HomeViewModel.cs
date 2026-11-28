@@ -544,16 +544,24 @@ namespace Ru7100.Core.Ui
             public string Badge => NewSeason ? Tr.T("home.badge.new-season", "New Season") : Tr.T("home.badge.new-episode", "New Episode");
         }
 
+        /// A new episode moves its show up only when the viewer was watching it within this long before it came out.
+        public static readonly TimeSpan FollowingWindow = TimeSpan.FromDays(30);
+
         /// Continue watching: titles stopped part-way, and series whose next episode is up (after an episode is
-        /// finished the library points at the next released one with a 1 ms offset, Stremio's "up next"). A show with
-        /// a new episode carries a "New Episode" / "New Season" label and moves up as if watched when it came out.
+        /// finished the library points at the next released one with a 1 ms offset, Stremio's "up next"). Most recent
+        /// activity first: the library item's modified time, which every play, progress save and watched mark moves
+        /// (a series' lastWatched is the release date of its last watched episode, Stremio's rule for new-episode
+        /// checks, so it cannot order by recency). A show with a new episode carries a "New Episode" / "New Season"
+        /// label; if the viewer was following it (active within FollowingWindow before the episode came out) it moves
+        /// up as if watched when the episode came out, so a show dropped long ago keeps its place.
         public static IReadOnlyList<Tile> ContinueTiles(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
         {
             fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
             DateTimeOffset SortKey(LibraryEntry e)
             {
-                var watched = e.State.LastWatched ?? e.Modified;
-                return fresh.TryGetValue(e.Id, out var f) && f.Latest?.Released > watched ? f.Latest.Released.Value : watched;
+                var active = e.State.LastWatched > e.Modified ? e.State.LastWatched.Value : e.Modified;
+                var released = fresh.TryGetValue(e.Id, out var f) ? f.Latest?.Released : null;
+                return released > active && released.Value - active <= FollowingWindow ? released.Value : active;
             }
             return entries.Where(IsContinue).OrderByDescending(SortKey).Select(e =>
             {
