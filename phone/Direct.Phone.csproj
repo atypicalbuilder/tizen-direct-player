@@ -1,0 +1,97 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The phone companion (docs/phone-companion.md, contract docs/phone-api.md): a remote and notifier for the TV app.
+       It shares core/ with the TV builds, exactly like android/ and tests/ do. The platform-neutral TV client lives in
+       Client/ (C# 8, also compiled by tests/); everything else here is Android-specific. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>31</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <ApplicationId>org.dudi.direct.phone</ApplicationId>
+    <ApplicationTitle>Direct</ApplicationTitle>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>0.1</ApplicationDisplayVersion>
+    <!-- Phones and the Apple-silicon emulator are 64-bit ARM. -->
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <RootNamespace>Direct.Phone</RootNamespace>
+    <AssemblyName>DirectPhone</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <!-- Keep the same Newtonsoft as the TV so the shared DTOs behave the same. -->
+    <NoWarn>$(NoWarn);NU1903;CS0649;CA1416;CS1570</NoWarn>
+    <!-- Managed sockets for every HttpClient, as on the TV builds: the same timeouts and pooling, and no platform
+         cleartext policy in the way of the TV's plain-HTTP LAN API. -->
+    <UseNativeHttpHandler>false</UseNativeHttpHandler>
+    <!-- The Kotlin check app and the stub server live under phone/ but are not part of this build. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);s26-check/**;tools/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PhoneKeyPath)' != ''">
+    <!-- Part of the compiler's input hash, so switching between a keyed and a no-key build always recompiles (removing
+         an embedded resource alone does not make the assembly out of date). -->
+    <DefineConstants>$(DefineConstants);PHONE_KEY</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <AndroidUseInterpreter>false</AndroidUseInterpreter>
+  </PropertyGroup>
+  <Import Project="../core/Core.props" />
+  <ItemGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- JSON reads DTOs by reflection: never trim it. -->
+    <TrimmerRootAssembly Include="Newtonsoft.Json" RootMode="All" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Xamarin.AndroidX.SwipeRefreshLayout" Version="1.2.0.3" />
+  </ItemGroup>
+
+  <!-- The owner's built-in phone key (docs/phone-api.md, section 2). -p:PhoneKeyPath=<key file> embeds the id and
+       secret of its one "lan": true entry, and nothing else from that file (it also holds the agent keys). Without
+       the property the app has no key and shows "Not paired". The extracted copy lives in obj/ only; the embed is
+       conditioned on the property, never on that file existing, so a stale copy never reaches a no-key build. -->
+  <UsingTask TaskName="ExtractPhoneKey" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <KeyFile ParameterType="System.String" Required="true" />
+      <OutputFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Xml" />
+      <Using Namespace="System.Xml.Linq" />
+      <Using Namespace="System.Runtime.Serialization.Json" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        if (!File.Exists(KeyFile)) { Log.LogError("PhoneKeyPath: no file at " + KeyFile); return false; }
+        XElement root;
+        using (var reader = JsonReaderWriterFactory.CreateJsonReader(File.ReadAllBytes(KeyFile), XmlDictionaryReaderQuotas.Max))
+            root = XElement.Load(reader);
+        var keys = root.Element("keys");
+        var lan = keys == null ? new XElement[0] : keys.Elements("item")
+            .Where(k => k.Element("lan") != null && k.Element("lan").Value == "true").ToArray();
+        if (lan.Length != 1) { Log.LogError("PhoneKeyPath: " + KeyFile + " must hold exactly one key with \"lan\": true (found " + lan.Length + ")"); return false; }
+        var key = lan[0];
+        var id = key.Element("id") == null ? "" : key.Element("id").Value;
+        var secret = key.Element("secret") == null ? "" : key.Element("secret").Value;
+        var scopes = key.Element("scopes") == null ? new string[0] : key.Element("scopes").Elements("item").Select(s => s.Value).ToArray();
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(secret); } catch (FormatException) { bytes = new byte[0]; }
+        if (id.Length == 0 || bytes.Length < 32) { Log.LogError("PhoneKeyPath: the lan key needs an id and a base64 secret of at least 32 bytes"); return false; }
+        if (scopes.Contains("admin")) { Log.LogError("PhoneKeyPath: a lan key must not carry the admin scope"); return false; }
+        Directory.CreateDirectory(Path.GetDirectoryName(OutputFile));
+        var json = "{\"id\":\"" + id.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\",\"secret\":\"" + secret + "\"}";
+        var existing = File.Exists(OutputFile) ? File.ReadAllText(OutputFile) : null;
+        if (existing != json) File.WriteAllText(OutputFile, json, new UTF8Encoding(false));
+        Log.LogMessage(MessageImportance.High, "Phone key: embedding the lan key \"" + id + "\"");
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="EmbedPhoneKey" BeforeTargets="PrepareForBuild" Condition="'$(PhoneKeyPath)' != ''">
+    <ExtractPhoneKey KeyFile="$(PhoneKeyPath)" OutputFile="$(IntermediateOutputPath)phone-key.json" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(IntermediateOutputPath)phone-key.json" LogicalName="Direct.Phone.phone-key.json" />
+    </ItemGroup>
+  </Target>
+  <!-- A no-key build removes any copy a keyed build left in obj/. -->
+  <Target Name="DropPhoneKey" BeforeTargets="PrepareForBuild" Condition="'$(PhoneKeyPath)' == ''">
+    <Delete Files="$(IntermediateOutputPath)phone-key.json" />
+  </Target>
+</Project>

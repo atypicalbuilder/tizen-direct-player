@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ink from the first frame (the starting window and the Android 12+ splash use this background), edge to edge with
+     transparent system bars and light system icons. -->
+<resources>
+  <style name="DirectPhoneTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+    <item name="android:windowBackground">@color/direct_ink</item>
+    <item name="android:colorBackground">@color/direct_ink</item>
+    <item name="android:statusBarColor">@android:color/transparent</item>
+    <item name="android:navigationBarColor">@android:color/transparent</item>
+    <item name="android:windowLightStatusBar">false</item>
+    <item name="android:windowLightNavigationBar">false</item>
+    <item name="android:enforceNavigationBarContrast">false</item>
+    <item name="android:enforceStatusBarContrast">false</item>
+    <item name="android:colorAccent">@color/direct_amber</item>
+    <item name="android:windowSplashScreenBackground">@color/direct_ink</item>
+    <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg</item>
+  </style>
+  <color name="direct_ink">#FF0B0E14</color>
+  <color name="direct_amber">#FFFFB23E</color>
+</resources>
