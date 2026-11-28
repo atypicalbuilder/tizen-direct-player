@@ -138,8 +138,12 @@ namespace Direct.Phone.Client
         {
             var tile = snapshot?.TileFor(session?.Id, session?.Season, session?.Episode);
             if (!string.IsNullOrEmpty(tile?.Background)) return tile.Background;
-            return IsImdb(session?.Id) ? "https://images.metahub.space/background/medium/" + session.Id + "/img" : null;
+            return ShowBackground(session?.Id);
         }
+
+        /// The banner behind the remote: the tile's picture, then the show's backdrop.
+        public static string[] Backgrounds(TvSession session, PhoneSnapshot snapshot) =>
+            new[] { Background(session, snapshot), ShowBackground(session?.Id) };
 
         /// The episode still for the notification, else the show's background.
         public static string Still(TvSession session, PhoneSnapshot snapshot)
@@ -156,6 +160,17 @@ namespace Direct.Phone.Client
             if (!string.IsNullOrEmpty(tile?.Logo)) return tile.Logo;
             return IsImdb(session?.Id) ? "https://images.metahub.space/logo/medium/" + session.Id + "/img" : null;
         }
+
+        /// Pictures for a landscape card or banner, best first: the tile's own (often an episode still, which Cinemeta
+        /// lacks for many episodes), the show's backdrop, then its poster.
+        public static string[] Wide(Tile tile) =>
+            tile == null ? new string[0] : new[] { tile.Background, ShowBackground(tile.Id), tile.Poster };
+
+        /// Pictures for a portrait card, best first.
+        public static string[] Tall(Tile tile) =>
+            tile == null ? new string[0] : new[] { tile.Poster, ShowBackground(tile.Id), tile.Background };
+
+        private static string ShowBackground(string id) => IsImdb(id) ? "https://images.metahub.space/background/medium/" + id + "/img" : null;
 
         private static bool IsImdb(string id) => id != null && id.StartsWith("tt", StringComparison.Ordinal) && id.Length > 2;
     }

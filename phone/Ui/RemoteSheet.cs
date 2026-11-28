@@ -186,7 +186,7 @@ namespace Direct.Phone.Ui
             if (key != artKey)
             {
                 artKey = key;
-                Images.Load(banner, Artwork.Background(s, link.Snapshot), c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 176));
+                Images.Load(banner, Artwork.Backgrounds(s, link.Snapshot), c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 176));
                 ShowLogo(Artwork.Logo(s, link.Snapshot));
             }
             nameText.Text = s.Name;

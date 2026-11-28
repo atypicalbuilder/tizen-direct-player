@@ -52,7 +52,7 @@ namespace Direct.Phone.Ui
             var args = link.ProgressArgs;
             name.Text = args?.Name ?? tile?.Name ?? "Playing";
             meta.Text = string.Join(Formats.Sep, new[] { Formats.Episode(args?.Season, args?.Episode), tile?.EpisodeTitle }.Where(x => !string.IsNullOrEmpty(x)));
-            Images.Load(poster, tile?.Poster ?? tile?.Background, Theme.Dp(c, 84), Theme.Dp(c, 126));
+            Images.Load(poster, Artwork.Tall(tile), Theme.Dp(c, 84), Theme.Dp(c, 126));
 
             steps.RemoveAllViews();
             var failed = progress.Step == PlayStep.Failed;
@@ -144,7 +144,7 @@ namespace Direct.Phone.Ui
             var head = new FrameLayout(c);
             var art = new CoverImageView(c, 0.5f, 0.3f);
             head.AddView(art, Lp.Frame(Lp.Match, Lp.Match));
-            Images.Load(art, tile.Background ?? tile.Poster, c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 176));
+            Images.Load(art, Artwork.Wide(tile), c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 176));
             head.AddView(new View(c)
             {
                 Background = Theme.Gradient(GradientDrawable.Orientation.TopBottom,

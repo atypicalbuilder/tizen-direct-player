@@ -177,12 +177,11 @@ namespace Direct.Phone.Media
             if (artFor == key) return;
             artFor = key;
             art = null;
-            var still = Artwork.Still(now, link.Snapshot);
-            var background = Artwork.Background(now, link.Snapshot);
+            var backgrounds = Artwork.Backgrounds(now, link.Snapshot);
+            var urls = new[] { Artwork.Still(now, link.Snapshot), backgrounds[0], backgrounds[1] };
             Task.Run(async () =>
             {
-                var bitmap = await Images.GetAsync(still, 640, 360).ConfigureAwait(false);
-                if (bitmap == null && background != still) bitmap = await Images.GetAsync(background, 640, 360).ConfigureAwait(false);
+                var bitmap = await Images.GetFirstAsync(urls, 640, 360).ConfigureAwait(false);
                 if (bitmap == null) return;
                 new Handler(Looper.MainLooper).Post(() =>
                 {

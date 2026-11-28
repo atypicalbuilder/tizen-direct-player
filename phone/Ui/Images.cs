@@ -34,14 +34,21 @@ namespace Direct.Phone.Ui
             Directory.CreateDirectory(diskDir);
         }
 
+        private static readonly HashSet<string> Missing = new HashSet<string>();
+
         /// Shows the picture at `url` in the view, decoded to about widthPx x heightPx. Null or empty clears it.
-        public static void Load(ImageView view, string url, int widthPx, int heightPx, Action<Bitmap> loaded = null)
+        public static void Load(ImageView view, string url, int widthPx, int heightPx, Action<Bitmap> loaded = null) =>
+            Load(view, new[] { url }, widthPx, heightPx, loaded);
+
+        /// Shows the first of `urls` that loads (an episode still Cinemeta lacks falls back to the show's backdrop).
+        public static void Load(ImageView view, IReadOnlyList<string> urls, int widthPx, int heightPx, Action<Bitmap> loaded = null)
         {
             if (view == null) return;
-            var key = Key(url, widthPx, heightPx);
+            var key = Key(urls == null ? null : string.Join("\n", urls), widthPx, heightPx);
             view.Tag = key == null ? null : new Java.Lang.String(key);
             if (key == null) { view.SetImageDrawable(null); return; }
             var cached = memory?.Get(key) as Bitmap;
+            if (cached == null) foreach (var url in urls) { cached = string.IsNullOrEmpty(url) ? null : memory?.Get(Key(url, widthPx, heightPx)) as Bitmap; if (cached != null || !IsMissing(url)) break; }
             if (cached != null && !cached.IsRecycled)
             {
                 view.SetImageBitmap(cached);
@@ -50,7 +57,7 @@ namespace Direct.Phone.Ui
                 return;
             }
             view.SetImageDrawable(null);
-            GetAsync(url, widthPx, heightPx).ContinueWith(t =>
+            GetFirstAsync(urls, widthPx, heightPx).ContinueWith(t =>
             {
                 var bitmap = t.Status == TaskStatus.RanToCompletion ? t.Result : null;
                 if (bitmap == null) return;
@@ -65,11 +72,25 @@ namespace Direct.Phone.Ui
             }, TaskScheduler.Default);
         }
 
+        /// The first of `urls` that loads, or null.
+        public static async Task<Bitmap> GetFirstAsync(IReadOnlyList<string> urls, int widthPx, int heightPx)
+        {
+            if (urls == null) return null;
+            foreach (var url in urls)
+            {
+                var bitmap = await GetAsync(url, widthPx, heightPx).ConfigureAwait(false);
+                if (bitmap != null) return bitmap;
+            }
+            return null;
+        }
+
+        private static bool IsMissing(string url) { lock (Missing) return Missing.Contains(url); }
+
         /// The decoded picture, or null when it can't be had. Never runs on the caller's thread.
         public static Task<Bitmap> GetAsync(string url, int widthPx, int heightPx)
         {
             var key = Key(url, widthPx, heightPx);
-            if (key == null) return Task.FromResult<Bitmap>(null);
+            if (key == null || IsMissing(url)) return Task.FromResult<Bitmap>(null);
             var cached = memory?.Get(key) as Bitmap;
             if (cached != null && !cached.IsRecycled) return Task.FromResult(cached);
             lock (Pending)
@@ -105,6 +126,11 @@ namespace Direct.Phone.Ui
                 var bitmap = Decode(bytes, widthPx, heightPx);
                 if (bitmap != null) memory?.Put(key, bitmap);
                 return bitmap;
+            }
+            catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                lock (Missing) Missing.Add(url);   // Cinemeta has no still for many episodes; don't ask again this run
+                return null;
             }
             catch (Exception error)
             {

@@ -100,12 +100,12 @@ namespace Direct.Phone.Ui
                 now.SetTextColor(Theme.Text);
                 now.Text = play.Text;
                 spinner.Visibility = ViewStates.Visible;
-                SetThumb(link.ProgressTile?.Background ?? link.ProgressTile?.Poster);
+                SetThumb(link.ProgressTile == null ? null : Artwork.Wide(link.ProgressTile));
                 return;
             }
             if (session != null)
             {
-                SetThumb(Artwork.Background(session, link.Snapshot));
+                SetThumb(Artwork.Backgrounds(session, link.Snapshot));
                 button.Visibility = ViewStates.Visible;
                 Widgets.SetIcon(button, session.IsPlaying ? Resource.Drawable.ic_pause : Resource.Drawable.ic_play);
                 button.ContentDescription = session.IsPlaying ? "Pause" : "Play";
@@ -155,12 +155,13 @@ namespace Direct.Phone.Ui
             progress.Fraction = (float)PlaybackClock.Fraction(position, session.DurationMs);
         }
 
-        private void SetThumb(string url)
+        private void SetThumb(string[] urls)
         {
+            var url = urls == null || System.Array.TrueForAll(urls, string.IsNullOrEmpty) ? null : string.Join("\n", urls);
             if (url == thumbUrl) return;
             thumbUrl = url;
             thumbIcon.Visibility = url == null ? ViewStates.Visible : ViewStates.Gone;
-            Images.Load(thumb, url, Theme.Dp(c, 78), Theme.Dp(c, 44));
+            Images.Load(thumb, urls, Theme.Dp(c, 78), Theme.Dp(c, 44));
         }
     }
 
@@ -241,7 +242,7 @@ namespace Direct.Phone.Ui
             facts.TextFormatted = Spans.Facts(Formats.HeroFacts(tile, DateTime.Now));
             playLabel.Text = Formats.PlayLabel(tile);
             play.ContentDescription = playLabel.Text + ": " + tile.Name;
-            Images.Load(art, tile.Background ?? tile.Poster, c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272));
+            Images.Load(art, Artwork.Wide(tile), c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272));
             ShowLogo(tile.Logo);
         }
 
@@ -330,7 +331,7 @@ namespace Direct.Phone.Ui
             var art = ArtFrame(c, w, h);
             var image = new CoverImageView(c);
             art.AddView(image, 0, Lp.Frame(Lp.Match, Lp.Match));
-            Images.Load(image, tile.Background ?? tile.Poster, w, h);
+            Images.Load(image, Artwork.Wide(tile), w, h);
             if (progress && (tile.Progress ?? 0) > 0)
             {
                 var shade = new View(c)
@@ -368,7 +369,7 @@ namespace Direct.Phone.Ui
             art.AddView(fallback, 0, Lp.Frame(Lp.Match, Lp.Match));
             var image = new CoverImageView(c);
             art.AddView(image, 1, Lp.Frame(Lp.Match, Lp.Match));
-            Images.Load(image, tile.Poster ?? tile.Background, w, h, _ => fallback.Visibility = ViewStates.Gone);
+            Images.Load(image, Artwork.Tall(tile), w, h, _ => fallback.Visibility = ViewStates.Gone);
             art.LayoutParameters = new ViewGroup.LayoutParams(w, h);
             return art;
         }

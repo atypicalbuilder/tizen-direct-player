@@ -438,4 +438,17 @@ namespace Ru7100.Tests.Phone
             Assert.Null(PlayArgs.NextEpisode(new TvSession { Id = "tt0000001" }));
         }
     }
+
+    public sealed class ArtworkTests
+    {
+        [Fact]
+        public void A_wide_card_falls_back_from_the_episode_still_to_the_show_backdrop_then_the_poster()
+        {
+            // Cinemeta has no still for many episodes (episodes.metahub.space answers 404), so a card must not rely on it.
+            var tile = new Tile { Id = "tt15791630", Background = "https://episodes.metahub.space/tt15791630/8/8/w780.jpg", Poster = "p" };
+            Assert.Equal(new[] { tile.Background, "https://images.metahub.space/background/medium/tt15791630/img", "p" }, Artwork.Wide(tile));
+            Assert.Equal(new[] { "p", "https://images.metahub.space/background/medium/tt15791630/img", tile.Background }, Artwork.Tall(tile));
+            Assert.Equal(new string[] { null, null, "p" }, Artwork.Wide(new Tile { Id = "kitsu:1", Poster = "p" }));
+        }
+    }
 }
