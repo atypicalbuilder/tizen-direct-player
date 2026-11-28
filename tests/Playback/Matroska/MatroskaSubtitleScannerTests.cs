@@ -407,6 +407,26 @@ namespace Ru7100.Tests.Playback.Matroska
         }
 
         [Fact]
+        public void OversizedBlocksAndHeadersAreSkippedWithoutBuffering()
+        {
+            var file = SingleTrackFile(new[] { (0L, 500L, "before"), (1000L, 500L, new string('x', 300 << 10)), (2000L, 500L, "after") },
+                "S_TEXT/UTF8");
+            var scanner = new MatroskaSubtitleScanner();
+            Feed(scanner, file, 0, file.Length, () => 7000);
+            Assert.Equal(new[] { "before", "after" }, scanner.Blocks(1, long.MinValue, long.MaxValue).Select(b => b.Text));
+            Assert.InRange(scanner.BufferedBytes, 1, 4096);
+
+            // A CodecPrivate over 1 MiB: the track is listed without a header, and its blocks are still read.
+            var big = SingleTrackFile(new[] { (0L, 500L, "0,0,Default,,0,0,0,,line") }, "S_TEXT/ASS", new byte[(1 << 20) + 1]);
+            scanner.Reset();
+            scanner.Feed(0, big, 0, big.Length);
+            var track = Assert.Single(scanner.Tracks);
+            Assert.True(track.IsAss);
+            Assert.Null(track.Header);
+            Assert.Single(scanner.Blocks(1, 0, 0));
+        }
+
+        [Fact]
         public void ResetForgetsEverything()
         {
             var scanner = new MatroskaSubtitleScanner();
@@ -474,7 +494,7 @@ namespace Ru7100.Tests.Playback.Matroska
         }
 
         /// A minimal file with one subtitle track (number 1) and one Cluster; durations of -1 become SimpleBlocks.
-        internal static byte[] SingleTrackFile((long StartMs, long DurationMs, string Text)[] events, string codec)
+        internal static byte[] SingleTrackFile((long StartMs, long DurationMs, string Text)[] events, string codec, byte[] codecPrivate = null)
         {
             var items = new List<byte[]> { MkvWriter.UInt(MkvWriter.Timestamp, 0) };
             var clusterTs = 0L;
@@ -496,7 +516,8 @@ namespace Ru7100.Tests.Playback.Matroska
             {
                 MkvWriter.Master(MkvWriter.Info, MkvWriter.Text(MkvWriter.MuxingApp, "test-writer")),
                 MkvWriter.Master(MkvWriter.Tracks, MkvWriter.Master(MkvWriter.TrackEntry, MkvWriter.UInt(MkvWriter.TrackNumber, 1),
-                    MkvWriter.UInt(MkvWriter.TrackType, 0x11), MkvWriter.Text(MkvWriter.CodecId, codec))),
+                    MkvWriter.UInt(MkvWriter.TrackType, 0x11), MkvWriter.Text(MkvWriter.CodecId, codec),
+                    MkvWriter.Element(MkvWriter.CodecPrivate, codecPrivate ?? new byte[0]))),
             };
             segment.AddRange(clusters);
             return MkvWriter.Concat(MkvWriter.Master(MkvWriter.EbmlHeader, MkvWriter.Text(MkvWriter.DocType, "matroska")),

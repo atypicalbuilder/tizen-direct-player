@@ -189,7 +189,7 @@ namespace Ru7100.Tests.Playback.Matroska
             var ebml = MkvWriter.Master(MkvWriter.EbmlHeader, MkvWriter.Text(MkvWriter.DocType, "matroska"));
             var segmentChildren = new List<byte[]>
             {
-                MkvWriter.Master(MkvWriter.SeekHead, MkvWriter.Element(0x4DBB, Random(20))),
+                MkvWriter.Master(MkvWriter.SeekHead, MkvWriter.Element(MkvWriter.Void, new byte[20])),
                 MkvWriter.Element(MkvWriter.Void, new byte[30]),
                 MkvWriter.Master(MkvWriter.Info, MkvWriter.UInt(MkvWriter.TimestampScale, Scale), MkvWriter.Text(MkvWriter.MuxingApp, "test-writer")),
                 TracksElement(),
