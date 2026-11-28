@@ -406,13 +406,23 @@ namespace Ru7100.Preview
                         f = n.Fill, s = n.Text, fs = n.FontSize, c = n.Color, b = n.Bold, a = (int)n.Align,
                         wr = n.Wrap, ol = n.Outline, sk = n.Stroke, img = PreviewImage(n), mk = UiGlyphs.IsGlyph(n.ImageUrl, out _), sh = PreviewShadow(n), ct = n.Contain, ab = n.AnchorBottom, cx = n.CropX == 0.5 ? (double?)null : n.CropX, cy = n.CropY == 0.5 ? (double?)null : n.CropY, v = n.VideoId, ti = n.TitleId, m = n.Muted,
                         r = n.EffectiveRadius, hz = !n.Vertical,
-                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight
+                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight, ru = PreviewRuns(n)
                     }),
                     text = UiText.RenderText(shell),
                     video = screen == "Player" ? video.VideoState : null
                 }, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore, DefaultValueHandling = DefaultValueHandling.Ignore });
             }
         }
+
+        /// Rich text runs (UiRichText), compact: zero, false and null fields are left out (the page reads them as 0, false
+        /// and none), and an outline or shadow the TV would not draw (no width, no colour, alpha 00) is dropped.
+        private static object PreviewRuns(UiNode n) =>
+            !UiRichText.Has(n) ? null : n.Runs.Select(r => new
+            {
+                t = r.Text, fs = r.FontSize, c = r.Color, b = r.Bold, i = r.Italic, u = r.Underline, st = r.Strike,
+                oc = UiRichText.HasOutline(r) ? r.OutlineColor : null, ow = UiRichText.HasOutline(r) ? r.OutlineWidth : 0,
+                sc = UiRichText.HasShadow(r) ? r.ShadowColor : null, sd = UiRichText.HasShadow(r) ? r.ShadowDepth : 0, bl = r.Blur
+            }).ToList();
 
         /// Glyphs reach the page as an SVG mask (same shapes as the TV's PNG); shadows carry only their CSS.
         private static string PreviewImage(UiNode n) =>
