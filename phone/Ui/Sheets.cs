@@ -18,6 +18,7 @@ namespace Direct.Phone.Ui
         private readonly FrameLayout root;
         private readonly List<Layer> layers = new List<Layer>();
         private readonly List<Layer> closing = new List<Layer>();
+        private readonly HashSet<View> settling = new HashSet<View>();
         private Android.Window.IOnBackInvokedCallback backCallback;
 
         public SheetHost(Activity activity, FrameLayout root)
@@ -54,6 +55,26 @@ namespace Direct.Phone.Ui
             if (handle) panel.AddView(Handle(c), Lp.Linear(Theme.Dp(c, 36), Theme.Dp(c, 4), 0, 0, 0, 0, Theme.Dp(c, 14)));
             if (handle) ((LinearLayout.LayoutParams)panel.GetChildAt(0).LayoutParameters).Gravity = GravityFlags.CenterHorizontal;
             return panel;
+        }
+
+        /// A scrolling list for inside a sheet, no taller than the given share of the screen (long track lists).
+        public ScrollView NewList(float maxScreenShare = 0.55f) => new SheetList(activity, maxScreenShare);
+
+        private sealed class SheetList : ScrollView
+        {
+            private readonly float share;
+            public SheetList(Context c, float share) : base(c)
+            {
+                this.share = share;
+                VerticalScrollBarEnabled = false;
+                OverScrollMode = OverScrollMode.IfContentScrolls;
+            }
+
+            protected override void OnMeasure(int widthMeasureSpec, int heightMeasureSpec)
+            {
+                var max = (int)(Resources.DisplayMetrics.HeightPixels * share);
+                base.OnMeasure(widthMeasureSpec, MeasureSpec.MakeMeasureSpec(max, MeasureSpecMode.AtMost));
+            }
         }
 
         public static View Handle(Context c)
@@ -172,12 +193,18 @@ namespace Direct.Phone.Ui
                     if (ShouldClose(panel, velocity)) Close(layer, velocity: velocity);
                     else
                     {
-                        panel.Animate().TranslationY(0).SetDuration(250).SetInterpolator(Theme.Move).Start();
+                        settling.Add(panel);
+                        panel.Animate().TranslationY(0).SetDuration(250).SetInterpolator(Theme.Move)
+                            .WithEndAction(new Java.Lang.Runnable(() => settling.Remove(panel))).Start();
                         scrim.Animate().Alpha(1).SetDuration(250).SetInterpolator(Theme.FadeIn).Start();
                     }
                     return;
                 }
         }
+
+        /// Settling back after a drag (not opening): a touch then catches the sheet instead of tapping through.
+        internal bool IsSettling(View panel) => settling.Contains(panel);
+        internal void StopSettling(View panel) => settling.Remove(panel);
 
         internal bool PastThreshold(View panel) => panel.TranslationY > panel.Height * 0.25f;
 
@@ -276,11 +303,12 @@ namespace Direct.Phone.Ui
                         velocity?.Recycle();
                         velocity = VelocityTracker.Obtain();
                         velocity.AddMovement(e);
-                        if (armed && Math.Abs(Panel.TranslationY) > 1)
+                        if (armed && host.IsSettling(Panel))
                         {
                             // Caught while settling: hold it where it is and follow the finger from there.
                             Panel.Animate().Cancel();
                             Scrim?.Animate().Cancel();
+                            host.StopSettling(Panel);
                             Start();
                             return true;
                         }
@@ -289,7 +317,8 @@ namespace Direct.Phone.Ui
                         velocity?.AddMovement(e);
                         if (!armed || axis != Direct.Phone.Client.Axis.None) return false;
                         axis = Direct.Phone.Client.DragAxis.Decide(e.RawX - downX, e.RawY - downY, slop);
-                        if (axis == Direct.Phone.Client.Axis.Vertical && e.RawY > downY)
+                        // A list inside the sheet scrolls back up first; the sheet moves once it is at its top.
+                        if (axis == Direct.Phone.Client.Axis.Vertical && e.RawY > downY && !ListCanScrollUp(Panel, downX, downY))
                         {
                             downY = e.RawY;   // start following from here, so the sheet doesn't jump by the slop
                             Start();
@@ -297,6 +326,19 @@ namespace Direct.Phone.Ui
                         }
                         return false;
                 }
+                return false;
+            }
+
+            private static bool ListCanScrollUp(View view, float rawX, float rawY)
+            {
+                if (view.Visibility != ViewStates.Visible) return false;
+                var at = new int[2];
+                view.GetLocationOnScreen(at);
+                if (rawX < at[0] || rawY < at[1] || rawX > at[0] + view.Width || rawY > at[1] + view.Height) return false;
+                if (view is ScrollView && view.CanScrollVertically(-1)) return true;
+                if (view is ViewGroup group)
+                    for (var i = 0; i < group.ChildCount; i++)
+                        if (ListCanScrollUp(group.GetChildAt(i), rawX, rawY)) return true;
                 return false;
             }
 

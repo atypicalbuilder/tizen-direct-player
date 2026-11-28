@@ -367,6 +367,12 @@ namespace Direct.Phone.Ui
                 list.AddView(none, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, Theme.Dp(c, 8)));
             }
             var selected = subtitles ? s.SelectedSubtitle : s.SelectedAudio;
+            // Anime releases can carry a dozen or more subtitle tracks: the list scrolls inside the sheet.
+            var scroller = sheets.NewList();
+            var items = new LinearLayout(c) { Orientation = Orientation.Vertical };
+            scroller.AddView(items, new ViewGroup.LayoutParams(Lp.Match, Lp.Wrap));
+            list.AddView(scroller, Lp.Linear(Lp.Match, Lp.Wrap));
+            View selectedRow = null;
             foreach (var track in options)
             {
                 var row = new LinearLayout(c) { Orientation = Orientation.Horizontal, Clickable = true, Focusable = true };
@@ -385,9 +391,12 @@ namespace Direct.Phone.Ui
                     if (subtitles) link.SelectSubtitle(index); else link.SelectAudio(index);
                     sheets.Close(list);
                 };
-                list.AddView(row, Lp.Linear(Lp.Match, Theme.Dp(c, 52)));
+                items.AddView(row, Lp.Linear(Lp.Match, Theme.Dp(c, 52)));
+                if (on) selectedRow = row;
             }
             sheets.Show(list);
+            // Open with the selected track in view.
+            if (selectedRow != null) scroller.Post(() => scroller.ScrollTo(0, Math.Max(0, selectedRow.Top - Theme.Dp(c, 52))));
         }
     }
 }
