@@ -18,6 +18,7 @@ outside the home is Google's Gemini, for the AI.
 |---|---|---|
 | 1 | New-episode notifications | Twice a day (default 09:00 and 19:00, configurable), the phone checks your Stremio library and posts one notification per show with a new episode, grouped when there are several. It shows the episode still, "S3:E4 · title", and a **Play on TV** button. A show is announced once per episode. |
 | 2 | Play from a notification | **Play on TV** wakes or turns on the TV if needed, opens the TV app and plays that episode. Progress shows in the notification: "Waking the TV…", "Opening Direct…", "Playing". |
+| 2b | Now-playing notification (a remote) | While the TV plays, the phone shows a native Android media notification, like Netflix's or a cast session's. It shows the episode still, title, "Living room TV", a progress bar you can drag, back 10 s, play/pause, forward 10 s and next episode. It also appears on the lock screen and in One UI's media panel. It stays in sync with the TV: pressing pause on the TV remote updates it, a new episode starting changes it, and it goes away when playback stops or you leave the home Wi-Fi. |
 | 3 | Play from the app | Every Play and Resume button in the app does the same: it plays on the TV and wakes it first if needed. |
 | 4 | Same look and feel | The app uses the same design language as the TV app: ink background, amber for your progress, white for focus and press, the same type ramp, glyphs, gradients and card art. Screens are laid out for touch rather than the remote. |
 | 5 | Home Wi-Fi only | Controls work only on the Wi-Fi the TV is on. Away from home, the app shows "Not on your home Wi-Fi" and disables wake and play. |
@@ -176,6 +177,7 @@ Measured with the check app (`phone/s26-check`) on a Galaxy S26 Ultra (SM-S948B)
 - **Pairing by QR code.** A new "Pair a phone" entry in Settings shows a QR code holding the TV's address, MAC, app ID,
   and a new key ID and secret. You scan it once with the phone, so the secret never crosses the network, and you can
   revoke the phone later from the same screen. This is new UI, so it gets a mock first.
+- **Status stream.** A new long-lived API request that the TV answers whenever playback changes (play, pause, seek, new episode, stop), so the phone's now-playing notification follows the TV without polling.
 - **No new playback commands.** `status`, `playback.play`, pause, resume, seek, next, stop and subtitle selection
   already cover the functions above.
 - **Android TV (the TCL), later.** Google TV boxes ignore Wake-on-LAN in deep standby and have no Samsung port 8001.
@@ -224,6 +226,7 @@ The TV is the brain: it learns from what you watch, and the phone learns from th
   Everything else, including title matching and what each function does, stays in C#.
 - **Screens** are touch-native Android views written in C#: scrolling rows, bottom sheets, swipe back. The 10-foot
   focus layout doesn't fit a phone.
+- **Now-playing notification.** While the TV plays, the phone runs a media session (`MediaSessionService`, a foreground service for media playback, the same kind cast apps use). Its notification is the remote, and its buttons call the TV API (`playback.pause`, `resume`, `seek`, next). To stay in sync without draining the battery, the TV app gets a status stream (one long-lived request that the TV answers whenever playback changes: play, pause, seek, new episode, stop) instead of the phone polling. The session starts when the phone sees playback (after its own Play on TV, on opening the app, or from the stream), and ends when playback stops or the phone leaves the home Wi-Fi.
 - **Schedule.** Two daily WorkManager jobs, each needing the network: sync from the TV if reachable, check Stremio,
   work out the new episodes, skip ones already announced, post the notifications.
 - **Home network.** Pairing records the Wi-Fi network: its name and router ID, which needs the location permission
@@ -249,8 +252,16 @@ Mocks (2026-11-28, awaiting approval): `docs/design/phone/01-home.html`, `02-tit
   watched).
 
 
-- **Home:** Continue watching, New episodes, Your shows, For you. A slim TV bar at the top shows the TV's state (off,
-  on, or playing "Invincible S3:E3 · 17:50") with play/pause. A mic and search field open the assistant.
+- **Home:**
+  - **The TV bar at the top** shows the TV's live state: off, on, or playing "Silo S2:E3 · 17:50", with its picture, pause and progress. It is the in-app twin of the now-playing notification.
+  - **The big card under it is picked by rules,** using the same code and data as the TV, not a fixed choice. The first rule that matches wins:
+    1. a new episode of a show you are following (watched within 30 days before the episode came out, as in Continue watching), newest first;
+    2. otherwise, the show you watched most recently, with an episode you haven't finished or the next one up;
+    3. otherwise, a "coming up" episode out today from your shows;
+    4. otherwise, the top title in your recommendations.
+
+    Its badge says why ("New Episode", "New Season", "Continue", "For you"), and the button matches: Play on TV, or Resume on TV with the time left. Whatever the TV is playing right now goes in the TV bar, never in the big card.
+  - **Below:** Continue watching, New episodes of your shows, Your shows: new and coming up, For you.
 - **Title page:** the backdrop, Play on TV / Resume on TV, and the episode list with watched ticks and progress.
 - **Assistant sheet:** live transcript, the understood request, what happens next, and the Stop chip.
 - **Remote sheet** (from the TV bar): play/pause, back and forward 10 s, next episode, subtitles.
