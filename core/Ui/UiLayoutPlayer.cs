@@ -579,6 +579,12 @@ namespace Ru7100.Core.Ui
         /// The single app-drawn subtitle layer: every cue (external or embedded) gets the user's style.
         public static void Subtitles(UiFrame f, PlayerViewModel vm)
         {
+            var styled = vm.Snapshot.StyledSubtitles;
+            if (styled != null && styled.Count > 0)
+            {
+                StyledSubtitles(f, vm, styled);
+                return;
+            }
             var text = vm.SubtitleText;
             if (string.IsNullOrEmpty(text))
                 return;
@@ -605,6 +611,36 @@ namespace Ru7100.Core.Ui
             node.Outline = style.Outline;
             node.Fill = style.BoxColor;
             node.TextDir = UiTextDir.PerLine;   // each cue line reads in its own direction
+        }
+
+        /// A styled (ASS) track as authored: each line where and how its script places it, in screen pixels, never
+        /// mirrored. Bottom dialogue still moves up with the overlay so the transport doesn't cover it; signs stay put.
+        private static void StyledSubtitles(UiFrame f, PlayerViewModel vm, IReadOnlyList<AssLine> lines)
+        {
+            var raise = vm.SubtitleBottom - vm.Settings.SubtitleStyle.BottomOffset;
+            var start = f.Nodes.Count;
+            foreach (var l in lines)
+            {
+                var y = l.Y - (l.RaisesWithOverlay ? raise : 0);
+                UiNode node;
+                if (l.IsBox)
+                    node = f.Box(l.Key, l.X, y, l.W, l.H, l.Fill);
+                else
+                {
+                    var first = l.Runs[0];
+                    node = f.Text(l.Key, l.X, y, l.W, l.H, l.Text, first.FontSize, first.Color, first.Bold, l.Align, wrap: true);
+                    node.Runs = l.Runs;
+                    node.LineHeight = l.LineHeight;
+                    node.Fill = l.Fill;
+                    node.TextDir = UiTextDir.PerLine;
+                }
+                node.Opacity = l.Opacity;
+                node.Enter = UiEnter.None;
+                node.EnterMs = 0;
+                node.ExitMs = 0;
+                node.MoveMs = l.Animated ? 100 : 0;   // between 100 ms ticks; static lines jump
+            }
+            UiDirection.Rigid(f, start, "subtitles");
         }
     }
 }

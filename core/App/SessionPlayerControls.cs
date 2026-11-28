@@ -21,6 +21,7 @@ namespace Ru7100.Core.App
         private readonly Func<DateTimeOffset> now;
         private readonly Action<string> log;
         private readonly object gate = new object();
+        private readonly StyledSubtitleView styled = new StyledSubtitleView();
         private string cueText;
         private DateTimeOffset cueAt;
         private long cueDurationMs;
@@ -91,6 +92,25 @@ namespace Ru7100.Core.App
                     snapshot.Subtitles = menu.Select(e => new SubtitleOption { Id = e.Id, Label = e.Label, Language = e.Language, External = e.External }).ToList();
                     snapshot.SelectedSubtitleId = PlaybackMapping.SelectedSubtitleId(tracks?.Subtitle);
                     snapshot.SubtitleText = snapshot.SelectedSubtitleId == null ? null : CurrentCue(current?.VideoId, at);
+                    var chosen = tracks?.Subtitle;
+                    if (snapshot.SelectedSubtitleId != null && chosen?.Kind == SubtitleKind.Embedded && chosen.EmbeddedIndex.HasValue)
+                    {
+                        // A styled track is drawn from the file's own ASS data; the player's cue for it is a stripped copy.
+                        var lines = styled.Lines(session.EmbeddedSubtitles, chosen.EmbeddedIndex.Value, chosen.Language,
+                            current?.PositionMs ?? 0, status.Tracks?.SubtitleOffsetMs ?? 0);
+                        if (lines != null)
+                        {
+                            snapshot.StyledSubtitles = lines;
+                            snapshot.StyledSignature = AssLayout.Signature(lines);
+                            snapshot.SubtitleText = null;
+                        }
+                        else if (!string.IsNullOrEmpty(snapshot.SubtitleText))
+                        {
+                            // No file data for this track (not Matroska, or not read yet): the player's own cue, without
+                            // the styling codes and CR line ends it keeps from ASS tracks.
+                            snapshot.SubtitleText = Ru7100.Core.Playback.SubtitleText.CleanCue(snapshot.SubtitleText);
+                        }
+                    }
                     snapshot.SourceLabel = PlaybackMapping.SourceLabel(session.CurrentCandidate, status.Source?.SizeBytes ?? 0);
                 }
                 return snapshot;
