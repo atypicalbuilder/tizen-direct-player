@@ -272,11 +272,8 @@ namespace Direct.Phone.Ui
             // Home re-renders on every link change; reloading the same art would blink it.
             var urls = Artwork.Wide(tile);
             var key = string.Join("\n", urls);
-            if (key != artKey)
-            {
-                artKey = key;
-                Images.Load(art, urls, c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272));
-            }
+            // The key is kept only once the art is up, so a failed load (no network yet) is tried again next time.
+            if (key != artKey) Images.Load(art, urls, c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272), _ => artKey = key);
             ShowLogo(tile.Logo);
         }
 

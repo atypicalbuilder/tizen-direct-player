@@ -44,7 +44,8 @@ namespace Direct.Phone
         {
             if (intent?.GetStringExtra(Media.PlayNotifier.OpenExtra) != Media.PlayNotifier.OpenRemote) return;
             intent.RemoveExtra(Media.PlayNotifier.OpenExtra);
-            home.OpenRemote();
+            // After the first layout pass, so the sheet is padded for the real navigation bar (insets arrive then).
+            home.View.Post(home.OpenRemote);
         }
 
         protected override void OnStart()
