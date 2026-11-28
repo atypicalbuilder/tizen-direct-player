@@ -136,7 +136,7 @@ namespace Ru7100Probe
     /// ISourceOpener for the TV: one shared MonoTorrent engine, a loopback HTTP server per opened file, and
     /// per-hash leases so a torrent shared by several candidates or sessions is never torn down under a stream.
     /// Direct HTTP URLs pass straight through to the player.
-    public sealed class TorrentSourceOpener : IReportingSourceOpener, IPrefetchingSourceOpener, IDisposable
+    public sealed partial class TorrentSourceOpener : IReportingSourceOpener, IPrefetchingSourceOpener, IDisposable
     {
         private static readonly string[] VideoExtensions = { ".mp4", ".mkv", ".m4v", ".mov", ".ts", ".webm", ".avi" };
         private readonly TorrentSourceSettings settings;
@@ -147,7 +147,10 @@ namespace Ru7100Probe
         {
             var waitStart = DateTime.UtcNow;
             var holder = gateHolder;
-            await engineGate.WaitAsync(token).ConfigureAwait(false);
+            gateWaiter = who;
+            Interlocked.Increment(ref gateWaiters);
+            try { await engineGate.WaitAsync(token).ConfigureAwait(false); }
+            finally { Interlocked.Decrement(ref gateWaiters); }
             var waited = (DateTime.UtcNow - waitStart).TotalMilliseconds;
             if (waited > 1000)
                 Log($"gate: {who} waited {waited / 1000:0.0} s (held by {holder})");
@@ -799,6 +802,9 @@ namespace Ru7100Probe
             public Task Removal;
             public bool Removing;
             public readonly SemaphoreSlim ThrottleGate = new SemaphoreSlim(1, 1);
+            /// Stall watch: when ThrottleGate was taken (0 while free) and what its holder is doing.
+            public long ThrottleHeldSinceMs;
+            public volatile string ThrottleStep = "";
             public readonly SemaphoreSlim StreamGate = new SemaphoreSlim(1, 1);
             public readonly SemaphoreSlim PrioritiesGate = new SemaphoreSlim(1, 1);
             public readonly Dictionary<string, int> Wanted = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -871,7 +877,9 @@ namespace Ru7100Probe
                     }
                     else
                     {
+                        gateHolder = "acquire " + hash + ": evict idle";
                         await EvictIdleAsync().ConfigureAwait(false);
+                        gateHolder = "acquire " + hash + ": create entry";
                         var created = await CreateEntryAsync(hash, trackers).ConfigureAwait(false);
                         lock (entries)
                             entries[hash] = created;
@@ -897,6 +905,7 @@ namespace Ru7100Probe
             var directory = Path.Combine(TorrentsDirectory, hash);
             Directory.CreateDirectory(directory);
             var capacity = CacheCapacityFor(hash);
+            gateHolder = "acquire " + hash + ": AddStreamingAsync";
             var manager = await current.AddStreamingAsync(Magnet(hash), directory).ConfigureAwait(false);
             var added = timer.ElapsedMilliseconds;
             connections.Watch(manager);
@@ -1387,7 +1396,7 @@ namespace Ru7100Probe
                 .WithPeerConnectionListenerCreator(endPoint => endPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
                     ? new Utp.DualPeerConnectionListener(connections.CreateListener(endPoint), transport, connections)
                     : (IPeerConnectionListener)connections.CreateListener(endPoint))
-                .WithStreamingPieceRequesterCreator(() => new EdgeStreamingPieceRequester { FullPipeline = settings.StreamFullPipeline, LimitDuplicates = settings.LimitDuplicateRequests })
+                .WithStreamingPieceRequesterCreator(() => new EdgeStreamingPieceRequester { FullPipeline = settings.StreamFullPipeline, LimitDuplicates = settings.LimitDuplicateRequests, Log = line => { Log(line); PlaybackTimeline.Shared.Add("watch", line); } })
                 .WithPortForwarderCreator(() => forwarder = new SafePortForwarder(() => Factories.Default.CreatePortForwarder(), Log));
             if (transport != null)
                 factories = factories.WithDhtListenerCreator(endPoint => transport.CreateDhtListener());
@@ -1612,6 +1621,9 @@ namespace Ru7100Probe
 
         private sealed class OpenedTorrent : IOpenedSource, IPreemptibleSource, IPlayheadSource, IFileEnds
         {
+            /// Stall watch: when the cache monitor last started a tick, and the step it is in.
+            public long MonitorBeatMs;
+            public volatile string MonitorStep = "";
             private readonly TorrentSourceOpener owner;
             private readonly TorrentMediaServer server;
             private readonly Stream stream;
@@ -1638,31 +1650,48 @@ namespace Ru7100Probe
             {
                 var cache = Entry.Cache;
                 var ticks = 0;
-                while (!token.IsCancellationRequested)
+                Volatile.Write(ref MonitorBeatMs, NowMs);
+                owner.Watch(this);
+                try
                 {
-                    try { await Task.Delay(1000, token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { break; }
-                    try
+                    while (!token.IsCancellationRequested)
                     {
-                        if (!Throttled)
-                            owner.net.Sample(Entry.Manager.Monitor.DownloadRate);
-                        cache.ReadPosition = File.OffsetInTorrent + stream.Position;
-                        var (_, ahead, _) = cache.Occupancy();
-                        var limit = cache.AheadSlots;
-                        var playhead = Playhead();
-                        long pieceLength = Entry.Manager.Torrent?.PieceLength ?? 0;
-                        // The window is full, so peers only have the prefetched pieces left to send.
-                        var want = CacheThrottle.Decide(Throttled, ahead, limit, playhead.Contiguous, pieceLength)
-                            && !Entry.PrefetchingBesidePlayback;
-                        if (want != Throttled)
-                            await SetThrottleAsync(want, playhead).ConfigureAwait(false);
-                        // The aggregate RAM cap, checked while this cache fills (at linger start it is still nearly empty).
-                        if (++ticks % 5 == 0)
-                            owner.ReclaimIdleMemory("playing " + Entry.Hash);
+                        MonitorStep = "sleeping";
+                        Volatile.Write(ref MonitorBeatMs, NowMs);
+                        try { await Task.Delay(1000, token).ConfigureAwait(false); }
+                        catch (OperationCanceledException) { break; }
+                        try
+                        {
+                            MonitorStep = "rate sample";
+                            if (!Throttled)
+                                owner.net.Sample(Entry.Manager.Monitor.DownloadRate);
+                            MonitorStep = "cache occupancy";
+                            cache.ReadPosition = File.OffsetInTorrent + stream.Position;
+                            var (_, ahead, _) = cache.Occupancy();
+                            var limit = cache.AheadSlots;
+                            MonitorStep = "playhead";
+                            var playhead = Playhead();
+                            long pieceLength = Entry.Manager.Torrent?.PieceLength ?? 0;
+                            // The window is full, so peers only have the prefetched pieces left to send.
+                            var want = CacheThrottle.Decide(Throttled, ahead, limit, playhead.Contiguous, pieceLength)
+                                && !Entry.PrefetchingBesidePlayback;
+                            if (want != Throttled)
+                            {
+                                MonitorStep = want ? "throttle on" : "throttle off";
+                                await SetThrottleAsync(want, playhead).ConfigureAwait(false);
+                            }
+                            // The aggregate RAM cap, checked while this cache fills (at linger start it is still nearly empty).
+                            if (++ticks % 5 == 0)
+                            {
+                                MonitorStep = "reclaim idle memory";
+                                owner.ReclaimIdleMemory("playing " + Entry.Hash);
+                            }
+                        }
+                        catch (ObjectDisposedException) { break; }
+                        catch (Exception error) { owner.Log("cache monitor: " + error.Message); }
                     }
-                    catch (ObjectDisposedException) { break; }
-                    catch (Exception error) { owner.Log("cache monitor: " + error.Message); }
                 }
+                finally { owner.Unwatch(this); }
                 if (Throttled)
                 {
                     try { await SetThrottleAsync(false).ConfigureAwait(false); } catch (Exception) { }
@@ -1674,19 +1703,26 @@ namespace Ru7100Probe
                 // All streams for this torrent change the same manager setting. A late continuation from an
                 // older update must never leave an uncached range believing an installed cap has been lifted.
                 await Entry.ThrottleGate.WaitAsync().ConfigureAwait(false);
+                Volatile.Write(ref Entry.ThrottleHeldSinceMs, NowMs);
+                Entry.ThrottleStep = on ? "pausing" : "resuming";
                 try
                 {
                     if (Throttled == on || (on && Preempted))
                         return;
                     var manager = Entry.Manager;
                     var builder = new TorrentSettingsBuilder(manager.Settings) { MaximumDownloadRate = on ? 1024 : 0 };
+                    Entry.ThrottleStep = (on ? "pausing" : "resuming") + ": UpdateSettingsAsync";
                     await manager.UpdateSettingsAsync(builder.ToSettings()).ConfigureAwait(false);
                     var where = playhead.HasValue ? $" (contiguous {playhead.Value.Contiguous / 1024} KiB, first missing piece {playhead.Value.FirstMissing})" : "";
                     owner.Log((on ? "buffer full, download paused" : "buffer draining, download resumed") + " for " + Entry.Hash + where);
                     PlaybackTimeline.Shared.Add("throttle", (on ? "on " : "off ") + Entry.Hash + where);
                 }
                 catch (Exception error) { owner.Log("throttle: " + error.Message); }
-                finally { Entry.ThrottleGate.Release(); }
+                finally
+                {
+                    Volatile.Write(ref Entry.ThrottleHeldSinceMs, 0);
+                    Entry.ThrottleGate.Release();
+                }
             }
 
             /// A range started (media server): move the cache's playhead now, and lift the throttle at once when the

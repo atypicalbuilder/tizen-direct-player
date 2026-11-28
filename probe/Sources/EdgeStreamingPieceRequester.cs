@@ -140,6 +140,42 @@ namespace Ru7100Probe
 
         private bool IsBenched(IRequester peer) => benched.Count > 0 && benched.TryGetValue(peer, out var until) && Clock() < until;
 
+        /// Diagnostics sink ("torrent: ..." on the TV); null in tests.
+        public Action<string> Log { get; set; }
+        private int stalledPiece = -1;
+        private long stalledSince, stalledReported;
+
+        /// Every engine tick: once the next missing piece has waited 10 s, and every 10 s after, logs who could send it
+        /// and what the rules above are doing about it, so a starved playhead can be told apart from a slow swarm.
+        private void ReportStalledPiece(ReadOnlySpan<(IRequester Peer, ReadOnlyBitField Available)> peers)
+        {
+            if (Log == null || torrentData == null)
+                return;
+            var piece = FirstMissing(HighPriorityPieceIndex, HighPriorityPieceIndex + 1);
+            var now = Clock();
+            if (piece != stalledPiece)
+            {
+                stalledPiece = piece;
+                stalledSince = stalledReported = now;
+                return;
+            }
+            if (piece < 0 || now - stalledSince < 10_000 || now - stalledReported < 10_000)
+                return;
+            stalledReported = now;
+            int have = 0, haveChoking = 0, requesting = 0, requestingChoking = 0, benchedNow = 0, cantCancel = 0;
+            for (int i = 0; i < peers.Length; i++)
+            {
+                var peer = peers[i].Peer;
+                var hasIt = piece < peers[i].Available.Length && peers[i].Available[piece];
+                if (hasIt) { have++; if (peer.IsChoking) haveChoking++; }
+                if (peer.AmRequestingPiecesCount > 0) { requesting++; if (peer.IsChoking) requestingChoking++; if (!peer.CanCancelRequests) cantCancel++; }
+                if (IsBenched(peer)) benchedNow++;
+            }
+            Log($"piece stall: piece {piece} missing {(now - stalledSince) / 1000} s (playhead piece {HighPriorityPieceIndex}, hedge {hedgePiece}); "
+                + $"peers {peers.Length}, have it {have} ({haveChoking} choking us), with requests {requesting} ({requestingChoking} choking, {cantCancel} can't cancel), "
+                + $"benched {benchedNow}, last block {(now - lastDelivery) / 1000.0:0.0} s ago");
+        }
+
         /// Every engine tick: takes back what stuck peers hold of the playhead window.
         private void BenchStuckPeers(ReadOnlySpan<(IRequester Peer, ReadOnlyBitField Available)> peers)
         {
@@ -268,6 +304,7 @@ namespace Ru7100Probe
             if (torrentData == null || enqueuer == null)
                 return;
             BenchStuckPeers(peers);
+            ReportStalledPiece(peers);
             if (!refreshAfterSeeking)
             {
                 AskIdlePeers(peers);
@@ -362,10 +399,11 @@ namespace Ru7100Probe
             if (LimitDuplicates && peer.AmRequestingPiecesCount == 0)
                 delivered[peer] = Clock();
             hedgePiece = LimitDuplicates ? HedgePiece() : -1;
-            // The piece the player waits for (or the next one, when it is stuck) is requested from several peers.
+            // The playhead's piece and the next one (a read that reaches a piece's end waits for both) come before the
+            // edges; the piece the player waits for (or the next one, when it is stuck) is requested from several peers.
             var pipeline = FullPipeline ? Math.Max(4, peer.MaxPendingRequests / 2) : 4;
             for (int i = HighPriorityPieceIndex; i < pieceCount && i <= HighPriorityPieceIndex + 1; i++)
-                AddRequests(peer, available, allPeers, HighPriorityPieceIndex, HighPriorityPieceIndex, Duplicates(HighPriorityPieceIndex, 2), pipeline);
+                AddRequests(peer, available, allPeers, i, i, Duplicates(i, 2), pipeline);
             if (hedgePiece > HighPriorityPieceIndex)
                 AddRequests(peer, available, allPeers, hedgePiece, hedgePiece, 2, pipeline);
 
