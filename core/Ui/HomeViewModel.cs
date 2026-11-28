@@ -490,7 +490,8 @@ namespace Ru7100.Core.Ui
             }, _ => { });
         }
 
-        private static Tile FeedTile(RecommendationItem i) => new Tile
+        /// A recommendation card (also the phone snapshot's For you and Your shows tiles, core/App/SyncSnapshot.cs).
+        public static Tile FeedTile(RecommendationItem i) => new Tile
         {
             Id = i.Meta.Id, Type = i.Meta.Type, Title = i.Meta.Name, Subtitle = i.Reason, Poster = i.Meta.Poster,
             Image = UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id)
@@ -524,7 +525,7 @@ namespace Ru7100.Core.Ui
 
         /// The "Your shows" row's reasons are short status labels ("New Season", "Season 3 · Jan 14"): shown as the
         /// card's corner badge, like the New episodes row.
-        private static List<Tile> RowTiles(RecommendationRowView row) => row.Items.Where(i => i?.Meta != null).Select(i =>
+        public static List<Tile> RowTiles(RecommendationRowView row) => row.Items.Where(i => i?.Meta != null).Select(i =>
         {
             var tile = FeedTile(i);
             if (row.Id == "your-shows") tile.Badge = i.Reason;
@@ -557,19 +558,34 @@ namespace Ru7100.Core.Ui
         public static IReadOnlyList<Tile> ContinueTiles(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
         {
             fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
-            DateTimeOffset SortKey(LibraryEntry e)
-            {
-                var active = e.State.LastWatched > e.Modified ? e.State.LastWatched.Value : e.Modified;
-                var released = fresh.TryGetValue(e.Id, out var f) ? f.Latest?.Released : null;
-                return released > active && released.Value - active <= FollowingWindow ? released.Value : active;
-            }
-            return entries.Where(IsContinue).OrderByDescending(SortKey).Select(e =>
+            return ContinueOrder(entries, fresh).Select(e =>
             {
                 var tile = ContinueTile(e);
                 if (fresh.TryGetValue(e.Id, out var f))
                     tile.Badge = f.Badge;
                 return tile;
             }).ToList();
+        }
+
+        /// The entries of Continue watching in its order (see ContinueTiles).
+        public static IReadOnlyList<LibraryEntry> ContinueOrder(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
+        {
+            fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
+            DateTimeOffset SortKey(LibraryEntry e) =>
+                fresh.TryGetValue(e.Id, out var f) && Following(e, f) ? f.Latest.Released.Value : LastActive(e);
+            return entries.Where(IsContinue).OrderByDescending(SortKey).ToList();
+        }
+
+        /// The viewer's latest activity on a title: the library item's modified time, or lastWatched when later.
+        public static DateTimeOffset LastActive(LibraryEntry e) =>
+            e.State?.LastWatched > e.Modified ? e.State.LastWatched.Value : e.Modified;
+
+        /// The viewer was following the show: active on it within FollowingWindow before its newest new episode came out.
+        public static bool Following(LibraryEntry e, FreshEpisodes fresh)
+        {
+            var released = fresh?.Latest?.Released;
+            var active = LastActive(e);
+            return released > active && released.Value - active <= FollowingWindow;
         }
 
         /// Stopped part-way (over a second in), or a series whose next episode is up.
