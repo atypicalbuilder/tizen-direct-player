@@ -17,6 +17,7 @@ namespace Direct.Phone.Ui
         private readonly Activity activity;
         private readonly FrameLayout root;
         private readonly List<Layer> layers = new List<Layer>();
+        private readonly List<Layer> closing = new List<Layer>();
         private Android.Window.IOnBackInvokedCallback backCallback;
 
         public SheetHost(Activity activity, FrameLayout root)
@@ -64,6 +65,10 @@ namespace Direct.Phone.Ui
         public void Show(View panel, Action closed = null)
         {
             var c = activity;
+            // A sheet that keeps its panel (the remote) can come back while its last close is still animating.
+            FinishClosing(panel);
+            (panel.Parent as ViewGroup)?.RemoveView(panel);
+            panel.Animate().Cancel();
             // The bottom padding follows the gesture bar as it is now (the panel may have been built before insets).
             panel.SetPadding(panel.PaddingLeft, panel.PaddingTop, panel.PaddingRight, Theme.Dp(c, 18) + BottomInset);
             var frame = new SheetFrame(c, this);
@@ -117,15 +122,35 @@ namespace Direct.Phone.Ui
         {
             if (!layers.Remove(layer)) return;
             UpdateBack();
+            closing.Add(layer);
+            // Touches pass through a sheet on its way out, so a quick tap after Back reaches the page.
+            ((SheetFrame)layer.Frame).Closing = true;
             Action remove = () =>
             {
+                if (!closing.Remove(layer)) return;
+                // Free the panel too: a sheet that is built once (the remote) adds the same panel to its next frame,
+                // and Android throws if it still has a parent (the crash on the second tap on the TV bar).
+                layer.Frame.RemoveView(layer.Panel);
                 root.RemoveView(layer.Frame);
                 layer.Closed?.Invoke();
             };
+            layer.Remove = remove;
             if (!animate) { remove(); return; }
             layer.Scrim.Animate().Alpha(0).SetDuration(180).SetInterpolator(Theme.FadeOut).Start();
             layer.Panel.Animate().TranslationY(Math.Max(layer.Panel.Height, 1)).SetDuration(200).SetInterpolator(Theme.FadeOut)
                 .WithEndAction(new Java.Lang.Runnable(remove)).Start();
+        }
+
+        /// Ends a close animation of this panel at once, so the panel can be shown again.
+        private void FinishClosing(View panel)
+        {
+            foreach (var layer in closing.ToArray())
+                if (layer.Panel == panel)
+                {
+                    layer.Scrim.Animate().Cancel();
+                    layer.Panel.Animate().Cancel();
+                    layer.Remove?.Invoke();
+                }
         }
 
         internal void DragRelease(View panel, float dragged, float velocity)
@@ -169,6 +194,7 @@ namespace Direct.Phone.Ui
             public View Scrim;
             public View Panel;
             public Action Closed;
+            public Action Remove;
         }
 
         private sealed class BackCallback : Java.Lang.Object, Android.Window.IOnBackInvokedCallback
@@ -202,6 +228,9 @@ namespace Direct.Phone.Ui
             }
 
             public View Panel { get; set; }
+            public bool Closing { get; set; }
+
+            public override bool DispatchTouchEvent(MotionEvent e) => !Closing && base.DispatchTouchEvent(e);
 
             public override bool OnInterceptTouchEvent(MotionEvent e)
             {
