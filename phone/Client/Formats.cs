@@ -120,13 +120,28 @@ namespace Direct.Phone.Client
         public static string Track(TvTrack track)
         {
             if (track == null) return "Off";
-            if (!string.IsNullOrWhiteSpace(track.Label)) return track.Label.Trim();
-            if (!string.IsNullOrWhiteSpace(track.Language))
-            {
-                try { return CultureInfo.GetCultureInfo(track.Language.Trim()).EnglishName; }
-                catch (CultureNotFoundException) { return track.Language.Trim(); }
-            }
+            var label = track.Label?.Trim();
+            var language = track.Language?.Trim();
+            // A label that is only a language code ("jp", "eng") reads better as the language's name.
+            if (!string.IsNullOrEmpty(label) && !(label.Length <= 3 && string.Equals(label, language, StringComparison.OrdinalIgnoreCase)))
+                return label;
+            if (!string.IsNullOrEmpty(language)) return LanguageName(language);
             return "Track " + (track.Index + 1).ToString(En);
+        }
+
+        /// "Japanese" for "ja", "jp" or "jpn"; the code itself when it isn't a language.
+        public static string LanguageName(string code)
+        {
+            var c = code.ToLowerInvariant();
+            if (c == "jp") c = "ja";   // a common non-standard tag in release files
+            if (c.Length == 2)
+            {
+                try { return CultureInfo.GetCultureInfo(c).EnglishName; }
+                catch (CultureNotFoundException) { return code; }
+            }
+            foreach (var culture in CultureInfo.GetCultures(CultureTypes.NeutralCultures))
+                if (culture.ThreeLetterISOLanguageName == c) return culture.EnglishName;
+            return code;
         }
     }
 

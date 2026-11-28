@@ -451,4 +451,17 @@ namespace Ru7100.Tests.Phone
             Assert.Equal(new string[] { null, null, "p" }, Artwork.Wide(new Tile { Id = "kitsu:1", Poster = "p" }));
         }
     }
+
+    public sealed class TrackNameTests
+    {
+        [Fact]
+        public void A_label_that_is_only_a_language_code_shows_the_language_name()
+        {
+            Assert.Equal("Japanese", Formats.Track(new TvTrack { Index = 0, Language = "jp", Label = "jp" }));
+            Assert.Equal("Japanese", Formats.Track(new TvTrack { Index = 0, Language = "jpn" }));
+            Assert.Equal("English", Formats.Track(new TvTrack { Index = 0, Language = "en", Label = "English" }));
+            Assert.Equal("English (external)", Formats.Track(new TvTrack { Index = 3, Language = "eng", Label = "English (external)" }));
+            Assert.Equal("Track 2", Formats.Track(new TvTrack { Index = 1 }));
+        }
+    }
 }
