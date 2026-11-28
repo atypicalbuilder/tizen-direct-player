@@ -2,6 +2,7 @@ package org.dudi.direct.ui;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BlurMaskFilter;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Outline;
@@ -20,6 +21,10 @@ import android.text.TextDirectionHeuristic;
 import android.text.TextDirectionHeuristics;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.text.style.AbsoluteSizeSpan;
+import android.text.style.CharacterStyle;
+import android.text.style.StyleSpan;
+import android.text.style.UpdateAppearance;
 import android.view.View;
 import android.view.ViewOutlineProvider;
 
@@ -28,6 +33,14 @@ import android.view.ViewOutlineProvider;
  * vertically centred and ellipsised (never when stroked); wrapped text sits at the top with a 1.45 line height and is
  * clamped to the whole lines that fit. Outline draws a black outline and drop shadow (subtitles), Stroke an outline in
  * its colour under the fill (Top 10 numerals), Fill a backing box per line.
+ *
+ * Rich text (UiNode.Runs, FLAG_RUNS; the runs arrive through setRuns right after bind): one span per run for size and
+ * bold/italic, and a pass-aware RunStyle for colour, underline, strike, outline, shadow and blur. The layout is drawn in
+ * passes: one shadow pass per distinct shadow depth (shifted down and right by it, shadow colour over the glyph and its
+ * outline), one outline pass (a stroke twice the outline width), then the fill. Blur softens the outline and shadow
+ * (the glyphs when there is no outline) with a BlurMaskFilter, which hardware rendering ignores before Android 9. The
+ * first run's size is the base (backing box, metrics); lines are 1.45 times their largest run; never cut; wrapped runs
+ * sit at the top, unwrapped ones are centred. Run.Font is not used, as on the TV.
  */
 final class TextNodeView extends NodeView {
     static int layouts;
@@ -44,6 +57,15 @@ final class TextNodeView extends NodeView {
     boolean wrap;
     private int fontSize = 32, color = 0xFFFFFFFF, strokeColor, fillColor, textDir;
     private boolean bold, outline, stroke, fill, rtl, clamp;
+
+    // Rich text (setRuns).
+    static final int PASS_FILL = 0, PASS_OUTLINE = 1, PASS_SHADOW = 2;
+    private boolean rich, richOutline;
+    private CharSequence runText;
+    private float[] shadowDepths = new float[0];
+    /** The pass being drawn (RunStyle reads it), and the shadow depth of a shadow pass. */
+    int pass;
+    float passDepth;
 
     private StaticLayout layout;
     private int layoutW = -1, layoutH = -1;
@@ -69,9 +91,121 @@ final class TextNodeView extends NodeView {
         fontSize = ints[at + 6];
         align = ints[at + 7];
         textDir = ints[at + 9];
+        rich = (flags & MotionStage.FLAG_RUNS) != 0;
+        if (!rich)
+            clearRuns();
         overlapping = outline || stroke || fill;
         layout = null;
         invalidate();
+    }
+
+    /** The runs of a rich node (MotionStage.bindRuns): `count` records from `at` / `fat`, texts from `pos` in `texts`. */
+    void setRuns(int count, int[] ints, int at, float[] floats, int fat, String texts, int pos) {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        float[] depths = new float[count];
+        int depthCount = 0;
+        boolean anyOutline = false;
+        for (int i = 0; i < count; i++) {
+            int ri = at + i * MotionStage.RUN_INTS, rf = fat + i * MotionStage.RUN_FLOATS;
+            int length = ints[ri], flags = ints[ri + 5];
+            int start = b.length();
+            b.append(texts, pos, pos + length);
+            pos += length;
+            RunStyle style = new RunStyle(this, ints[ri + 2], ints[ri + 3], floats[rf], ints[ri + 4], floats[rf + 1], floats[rf + 2],
+                    (flags & MotionStage.RUN_UNDERLINE) != 0, (flags & MotionStage.RUN_STRIKE) != 0);
+            if (length > 0) {
+                int end = b.length();
+                b.setSpan(new AbsoluteSizeSpan(Math.max(1, ints[ri + 1])), start, end, SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE);
+                int face = ((flags & MotionStage.RUN_BOLD) != 0 ? Typeface.BOLD : 0) | ((flags & MotionStage.RUN_ITALIC) != 0 ? Typeface.ITALIC : 0);
+                if (face != 0)
+                    b.setSpan(new StyleSpan(face), start, end, SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE);
+                b.setSpan(style, start, end, SpannableStringBuilder.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            anyOutline |= style.outline > 0;
+            if (style.shadow > 0) {
+                boolean known = false;
+                for (int d = 0; d < depthCount; d++)
+                    known |= depths[d] == style.shadow;
+                if (!known)
+                    depths[depthCount++] = style.shadow;
+            }
+        }
+        runText = b;
+        richOutline = anyOutline;
+        shadowDepths = depthCount == depths.length ? depths : java.util.Arrays.copyOf(depths, depthCount);
+        overlapping = fill || anyOutline || depthCount > 0;
+        layout = null;
+        invalidate();
+    }
+
+    private void clearRuns() {
+        runText = null;
+        richOutline = false;
+        shadowDepths = new float[0];
+    }
+
+    private boolean empty() { return rich ? runText == null || runText.length() == 0 : text.isEmpty(); }
+
+    /**
+     * Colour, underline, strike, outline, shadow and blur of one run, by pass: the shadow pass draws runs of that depth in
+     * their shadow colour (glyph and outline), the outline pass draws outlined runs as a stroke, the fill pass draws the
+     * glyphs. Runs with nothing to draw in a pass are transparent there.
+     */
+    private static final class RunStyle extends CharacterStyle implements UpdateAppearance {
+        private final TextNodeView owner;
+        private final int color, outlineColor, shadowColor;
+        final float outline, shadow;
+        private final boolean underline, strike;
+        private final BlurMaskFilter blur;
+
+        RunStyle(TextNodeView owner, int color, int outlineColor, float outline, int shadowColor, float shadow, float blur,
+                 boolean underline, boolean strike) {
+            this.owner = owner;
+            this.color = color;
+            this.outlineColor = outlineColor;
+            this.outline = outline > 0 && (outlineColor >>> 24) != 0 ? outline : 0;
+            this.shadowColor = shadowColor;
+            this.shadow = shadow > 0 && (shadowColor >>> 24) != 0 ? shadow : 0;
+            this.blur = blur > 0 ? new BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL) : null;
+            this.underline = underline;
+            this.strike = strike;
+        }
+
+        @Override
+        public void updateDrawState(TextPaint tp) {
+            tp.setUnderlineText(underline);
+            tp.setStrikeThruText(strike);
+            switch (owner.pass) {
+                case PASS_SHADOW:
+                    if (shadow <= 0 || shadow != owner.passDepth) {
+                        tp.setColor(0);
+                        return;
+                    }
+                    tp.setColor(shadowColor);
+                    if (outline > 0) {
+                        tp.setStyle(Paint.Style.FILL_AND_STROKE);
+                        tp.setStrokeJoin(Paint.Join.ROUND);
+                        tp.setStrokeWidth(2 * outline);
+                    }
+                    tp.setMaskFilter(blur);
+                    return;
+                case PASS_OUTLINE:
+                    if (outline <= 0) {
+                        tp.setColor(0);
+                        return;
+                    }
+                    tp.setColor(outlineColor);
+                    tp.setStyle(Paint.Style.STROKE);
+                    tp.setStrokeJoin(Paint.Join.ROUND);
+                    tp.setStrokeWidth(2 * outline);
+                    tp.setMaskFilter(blur);
+                    return;
+                default:
+                    tp.setColor(color);
+                    tp.setStyle(Paint.Style.FILL);
+                    tp.setMaskFilter(outline > 0 ? null : blur);   // blur softens the outline, or the glyphs without one
+            }
+        }
     }
 
     @Override
@@ -79,6 +213,8 @@ final class TextNodeView extends NodeView {
         super.reset();
         layout = null;
         text = "";
+        rich = false;
+        clearRuns();
         clipped = false;
     }
 
@@ -116,6 +252,10 @@ final class TextNodeView extends NodeView {
         layoutW = w;
         layoutH = h;
         layouts++;
+        if (rich) {
+            ensureRichLayout(w, h);
+            return;
+        }
         paint.setTextSize(fontSize);
         paint.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         paint.setColor(color);
@@ -157,10 +297,38 @@ final class TextNodeView extends NodeView {
         }
     }
 
+    /** Rich text: base size from the first run, lines 1.45 times their largest run, never cut or ellipsised. */
+    private void ensureRichLayout(int w, int h) {
+        paint.setTextSize(fontSize);
+        paint.setTypeface(Typeface.DEFAULT);
+        paint.setColor(0xFFFFFFFF);
+        paint.setStyle(Paint.Style.FILL);
+        Paint.FontMetricsInt fm = paint.getFontMetricsInt();
+        int natural = Math.max(1, fm.descent - fm.ascent);
+        float mult = LINE_HEIGHT * fontSize / natural;
+        CharSequence source = runText;
+        int width = Math.max(1, w), lw = width;
+        if (!wrap) {
+            naturalW = Layout.getDesiredWidth(source, paint);
+            if (naturalW > width)
+                lw = (int) Math.ceil(naturalW) + 2;
+        }
+        layout = StaticLayout.Builder.obtain(source, 0, source.length(), paint, lw)
+                .setAlignment(alignment()).setTextDirection(direction()).setIncludePad(false).setLineSpacing(0, mult).build();
+        if (wrap) {
+            naturalW = 0;
+            for (int i = 0; i < layout.getLineCount(); i++)
+                naturalW = Math.max(naturalW, layout.getLineWidth(i));
+        }
+        dx = lw == width ? 0 : align == 1 ? (width - lw) / 2f : align == 2 ? width - lw : 0;
+        // CSS line-height: half the leading above the first line; an unwrapped block is centred in the box.
+        dy = wrap ? natural * (mult - 1) / 2f : (h - layout.getHeight()) / 2f;
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         int w = getWidth(), h = getHeight();
-        if (w <= 0 || h <= 0 || text.isEmpty())
+        if (w <= 0 || h <= 0 || empty())
             return;
         ensureLayout(w, h);
         int save = canvas.save();
@@ -176,7 +344,20 @@ final class TextNodeView extends NodeView {
                 canvas.drawRect(line, backing);
             }
         }
-        if (stroke || outline) {
+        if (rich) {
+            for (float depth : shadowDepths) {
+                pass = PASS_SHADOW;
+                passDepth = depth;
+                canvas.translate(depth, depth);
+                layout.draw(canvas);
+                canvas.translate(-depth, -depth);
+            }
+            if (richOutline) {
+                pass = PASS_OUTLINE;
+                layout.draw(canvas);
+            }
+            pass = PASS_FILL;
+        } else if (stroke || outline) {
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeJoin(Paint.Join.ROUND);
             paint.setStrokeWidth(4);
@@ -195,7 +376,7 @@ final class TextNodeView extends NodeView {
     /** "tooWide \t tooTall \t native \t box \t size \t bold \t text", or null when it fits. */
     String overflow() {
         int w = getWidth(), h = getHeight();
-        if (text.isEmpty() || w <= 0)
+        if (empty() || w <= 0)
             return null;
         ensureLayout(w, h);
         boolean tooWide = !wrap && naturalW > w + 1;

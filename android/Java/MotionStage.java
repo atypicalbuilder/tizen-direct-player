@@ -46,7 +46,14 @@ public final class MotionStage extends ViewGroup {
     public static final int CONTENT_FLOATS = 2;
 
     public static final int FLAG_FILL = 1, FLAG_STROKE = 2, FLAG_BOLD = 4, FLAG_WRAP = 8, FLAG_OUTLINE = 16, FLAG_CONTAIN = 32,
-            FLAG_ANCHOR_BOTTOM = 64, FLAG_ANCHOR_RIGHT = 128, FLAG_VERTICAL = 256, FLAG_RTL = 512, FLAG_CLAMP = 1024, FLAG_FRAME_RTL = 2048;
+            FLAG_ANCHOR_BOTTOM = 64, FLAG_ANCHOR_RIGHT = 128, FLAG_VERTICAL = 256, FLAG_RTL = 512, FLAG_CLAMP = 1024, FLAG_FRAME_RTL = 2048,
+            FLAG_RUNS = 4096;
+
+    /** Rich text run record (bindRuns): text length, font size, colour, outline colour, shadow colour, run flags. */
+    public static final int RUN_INTS = 6;
+    /** Rich text run floats: outline width, shadow depth, blur. */
+    public static final int RUN_FLOATS = 3;
+    public static final int RUN_BOLD = 1, RUN_ITALIC = 2, RUN_UNDERLINE = 4, RUN_STRIKE = 8;
 
     /** applyTarget flags. */
     public static final int FRAME_BACKGROUND = 1, FRAME_RTL = 2, FRAME_REDUCED_MOTION = 4;
@@ -303,6 +310,26 @@ public final class MotionStage extends ViewGroup {
             contentBinds++;
             if (view.kind == KIND_TRAILER && track.key == watchedTrailer)
                 videoRadius = ((TrailerSlotView) view).radius;
+        }
+    }
+
+    /**
+     * Rich text runs (UiNode.Runs) for text nodes bound with FLAG_RUNS in the same turn, right after bindContent. Per node
+     * `heads` holds its key and run count; per run, RUN_INTS ints and RUN_FLOATS floats; `texts` is every run's text back
+     * to back (lengths in the int records).
+     */
+    public void bindRuns(int count, int[] heads, int[] ints, float[] floats, String texts) {
+        int run = 0, pos = 0;
+        for (int r = 0; r < count; r++) {
+            int key = heads[r * 2], runs = heads[r * 2 + 1];
+            int length = 0;
+            for (int i = 0; i < runs; i++)
+                length += ints[(run + i) * RUN_INTS];
+            MotionCore.Track track = core.track(key);
+            if (track != null && track.view instanceof TextNodeView)
+                ((TextNodeView) track.view).setRuns(runs, ints, run * RUN_INTS, floats, run * RUN_FLOATS, texts, pos);
+            run += runs;
+            pos += length;
         }
     }
 

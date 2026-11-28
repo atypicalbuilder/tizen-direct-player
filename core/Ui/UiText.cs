@@ -328,6 +328,11 @@ function ruLogoError(img) {
                         b.Append("\"></div>");
                         break;
                     default:
+                        if (UiRichText.Has(n))
+                        {
+                            AppendRichText(b, n);
+                            break;
+                        }
                         var align = n.Align == UiAlign.Center ? "center" : n.Align == UiAlign.End ? "right" : "left";
                         b.Append("font-size:").Append(n.FontSize).Append("px;color:").Append(Css(n.Color)).Append(";font-weight:").Append(n.Bold ? "700" : "400")
                             .Append(n.Stroke == null ? "" : ";-webkit-text-stroke:4px " + Css(n.Stroke) + ";paint-order:stroke fill")
@@ -365,6 +370,80 @@ function ruLogoError(img) {
             b.Append("</div>");
             return b.ToString();
         }
+
+        /// Rich text (UiNode.Runs; rules in UiRichText), as the preview page paints it: the first run's size as the base,
+        /// a 1.45 line height, wrapped nodes at the top of the box and unwrapped ones centred, never cut. Continues the
+        /// node's open style attribute and closes the element.
+        private static void AppendRichText(StringBuilder b, UiNode n)
+        {
+            var align = n.Align == UiAlign.Center ? "center" : n.Align == UiAlign.End ? "right" : "left";
+            b.Append("font-size:").Append(UiRichText.BaseSize(n)).Append("px;text-align:").Append(align).Append(";line-height:1.45;");
+            if (n.Rtl)
+                b.Append("direction:rtl;");
+            if (n.TextDir == UiTextDir.PerLine)
+                b.Append("unicode-bidi:plaintext;");
+            b.Append(n.Wrap ? "white-space:pre-wrap;overflow:hidden;\">" : "white-space:pre;overflow:hidden;display:flex;flex-direction:column;justify-content:center;\"><div style=\"width:100%\">");
+            b.Append(RunsHtml(n));
+            b.Append(n.Wrap ? "</div>" : "</div></div>");
+        }
+
+        /// The runs as HTML: one span per visual line (its direction when lines read on their own, the node's backing),
+        /// holding one span per run piece.
+        public static string RunsHtml(UiNode n)
+        {
+            var b = new StringBuilder();
+            var pieces = UiRichText.Pieces(n.Runs);
+            var line = -1;
+            var lineOpen = n.TextDir == UiTextDir.PerLine ? "<span dir=\"auto\"" : "<span";
+            if (n.Fill != null)
+                lineOpen += " style=\"background:" + Css(n.Fill) + ";padding:2px 12px;box-decoration-break:clone;-webkit-box-decoration-break:clone;\"";
+            lineOpen += ">";
+            foreach (var p in pieces)
+            {
+                while (line < p.Line)
+                {
+                    if (line >= 0)
+                        b.Append("</span><br>");
+                    b.Append(lineOpen);
+                    line++;
+                }
+                if (p.Empty)
+                    continue;
+                var run = n.Runs[p.Run];
+                b.Append("<span style=\"").Append(RunCss(run)).Append("\">").Append(Enc(run.Text.Substring(p.Start, p.End - p.Start))).Append("</span>");
+            }
+            if (line >= 0)
+                b.Append("</span>");
+            return b.ToString();
+        }
+
+        /// One run's CSS: size, colour (none: white, as on the TV), weight, italic, underline and strike; the outline as a
+        /// stroke twice its width painted under the fill; the shadow, and blur, as text-shadow (a blurred outline adds a
+        /// soft halo in the outline colour). Run.Font is not used, as on the TV.
+        public static string RunCss(UiTextRun r)
+        {
+            var b = new StringBuilder();
+            b.Append("font-size:").Append(r.FontSize).Append("px;color:").Append(Css(r.Color ?? "#FFFFFFFF"))
+                .Append(";font-weight:").Append(r.Bold ? "700" : "400").Append(";font-style:").Append(r.Italic ? "italic" : "normal").Append(';');
+            if (r.Underline || r.Strike)
+                b.Append("text-decoration:").Append(r.Underline && r.Strike ? "underline line-through" : r.Underline ? "underline" : "line-through").Append(';');
+            var outline = UiRichText.HasOutline(r);
+            if (outline)
+                b.Append("-webkit-text-stroke:").Append(Px(2 * r.OutlineWidth)).Append(' ').Append(Css(r.OutlineColor)).Append(";paint-order:stroke fill;");
+            var shadow = UiRichText.HasShadow(r);
+            if (shadow || outline && r.Blur > 0)
+            {
+                b.Append("text-shadow:");
+                if (shadow)
+                    b.Append(Px(r.ShadowDepth)).Append(' ').Append(Px(r.ShadowDepth)).Append(' ').Append(Px(r.Blur)).Append(' ').Append(Css(r.ShadowColor));
+                if (outline && r.Blur > 0)
+                    b.Append(shadow ? "," : "").Append("0 0 ").Append(Px(r.Blur)).Append(' ').Append(Css(r.OutlineColor));
+                b.Append(';');
+            }
+            return b.ToString();
+        }
+
+        private static string Px(double value) => value.ToString("0.##", CultureInfo.InvariantCulture) + "px";
 
         /// "#RRGGBBAA" → rgba(); "#RRGGBB" unchanged.
         public static string Css(string color)

@@ -17,7 +17,12 @@ namespace Ru7100.Droid.Ui
         public const int KindBox = 0, KindText = 1, KindImage = 2, KindTrailer = 3, KindGradient = 4, KindGlyph = 5, KindShadow = 6;
         private const int MotionInts = 8, ContentInts = 10, ContentFloats = 2;
         private const int FlagFill = 1, FlagStroke = 2, FlagBold = 4, FlagWrap = 8, FlagOutline = 16, FlagContain = 32,
-            FlagAnchorBottom = 64, FlagAnchorRight = 128, FlagVertical = 256, FlagRtl = 512, FlagClamp = 1024, FlagFrameRtl = 2048;
+            FlagAnchorBottom = 64, FlagAnchorRight = 128, FlagVertical = 256, FlagRtl = 512, FlagClamp = 1024, FlagFrameRtl = 2048,
+            FlagRuns = 4096;
+        // Rich text runs (MotionStage.bindRuns): per run text length, font size, colour, outline colour, shadow colour and
+        // flags; outline width, shadow depth and blur.
+        private const int RunInts = 6, RunFloats = 3;
+        private const int RunBold = 1, RunItalic = 2, RunUnderline = 4, RunStrike = 8;
         private const int FrameBackground = 1, FrameRtlFlag = 2, FrameReducedMotion = 4;
 
         private readonly MotionStage stage;
@@ -50,6 +55,9 @@ namespace Ru7100.Droid.Ui
         private float[] contentFloats = new float[64 * ContentFloats];
         private long[] contentHashes = new long[64];
         private readonly StringBuilder contentStrings = new StringBuilder();
+        private int[] runHeads = new int[16], runInts = new int[32 * RunInts];
+        private float[] runFloats = new float[32 * RunFloats];
+        private readonly StringBuilder runTexts = new StringBuilder();
 
         public bool FrameRtl { get; private set; }
         public int TextBinds { get; private set; }
@@ -206,10 +214,12 @@ namespace Ru7100.Droid.Ui
                 {
                     // What the TV shows: wrapped text cut to the lines that fit with "…" (UiFormat.ClampLines), except
                     // explicit line breaks and outlined subtitles, which are never cut (the preview's rule for those).
+                    // Rich text is never cut (UiRichText); its plain Text only names it in diagnostics.
                     shown = n.Text ?? "";
-                    if (n.Wrap && !n.Outline && shown.IndexOf('\n') < 0)
+                    var rich = UiRichText.Has(n);
+                    if (n.Wrap && !n.Outline && !rich && shown.IndexOf('\n') < 0)
                         shown = UiFormat.ClampLines(shown, n.W, n.FontSize, UiFormat.LinesIn(n.H, n.FontSize));
-                    clamp = n.Wrap && n.Fill == null && !n.Outline;
+                    clamp = n.Wrap && n.Fill == null && !n.Outline && !rich;
                 }
                 shownText.Add(shown);
                 clamps.Add(clamp);
@@ -241,11 +251,14 @@ namespace Ru7100.Droid.Ui
                 contentHashes = new long[size];
             }
             contentStrings.Clear();
+            runTexts.Clear();
+            int richNodes = 0, runCount = 0;
             for (var r = 0; r < count; r++)
             {
                 var i = need[r];
                 var n = Nodes[i];
                 var kind = nodeKinds[i];
+                var rich = kind == KindText && UiRichText.Has(n);
                 var at = r * ContentInts;
                 var fill = Argb(n.Fill, out var hasFill);
                 var color = Argb(n.Color, out var hasColor);
@@ -255,14 +268,14 @@ namespace Ru7100.Droid.Ui
                 var flags = (hasFill ? FlagFill : 0) | (hasStroke ? FlagStroke : 0) | (n.Bold ? FlagBold : 0) | (n.Wrap ? FlagWrap : 0)
                     | (n.Outline ? FlagOutline : 0) | (n.Contain ? FlagContain : 0) | (n.AnchorBottom ? FlagAnchorBottom : 0)
                     | (n.AnchorRight ? FlagAnchorRight : 0) | (n.Vertical ? FlagVertical : 0) | (n.Rtl ? FlagRtl : 0)
-                    | (clamps[i] ? FlagClamp : 0);
+                    | (clamps[i] ? FlagClamp : 0) | (rich ? FlagRuns : 0);
                 contentInts[at] = keys[i];
                 contentInts[at + 1] = kind;
                 contentInts[at + 2] = fill;
                 contentInts[at + 3] = color;
                 contentInts[at + 4] = stroke;
                 contentInts[at + 5] = flags;
-                contentInts[at + 6] = n.FontSize;
+                contentInts[at + 6] = rich ? UiRichText.BaseSize(n) : n.FontSize;
                 contentInts[at + 7] = (int)n.Align;
                 contentInts[at + 8] = n.Radius;
                 contentInts[at + 9] = (int)n.TextDir;
@@ -290,9 +303,53 @@ namespace Ru7100.Droid.Ui
                         break;
                 }
                 contentStrings.Append((text ?? "").Replace('\0', ' '));
+                if (rich)
+                    PackRuns(keys[i], n.Runs, ref richNodes, ref runCount);
                 bound.Add(i);
             }
             stage.BindContent(count, contentInts, contentFloats, contentHashes, contentStrings.ToString());
+            if (richNodes > 0)
+                stage.BindRuns(richNodes, runHeads, runInts, runFloats, runTexts.ToString());
+        }
+
+        /// Appends one rich node's runs to the run buffers (bound right after the content, in the same turn).
+        private void PackRuns(int key, IReadOnlyList<UiTextRun> runs, ref int richNodes, ref int runCount)
+        {
+            if (runHeads.Length < (richNodes + 1) * 2)
+                Array.Resize(ref runHeads, Math.Max((richNodes + 1) * 2, runHeads.Length * 2));
+            var total = runCount + runs.Count;
+            if (runInts.Length < total * RunInts)
+            {
+                var size = Math.Max(total, runInts.Length / RunInts * 2);
+                Array.Resize(ref runInts, size * RunInts);
+                Array.Resize(ref runFloats, size * RunFloats);
+            }
+            runHeads[richNodes * 2] = key;
+            runHeads[richNodes * 2 + 1] = runs.Count;
+            richNodes++;
+            for (var k = 0; k < runs.Count; k++)
+            {
+                var run = runs[k];
+                var text = run.Text ?? "";
+                if (text.IndexOf('\r') >= 0)
+                    text = text.Replace("\r\n", "\n");
+                var outline = UiRichText.HasOutline(run);
+                var shadow = UiRichText.HasShadow(run);
+                var color = Argb(run.Color, out var hasColor);
+                var at = runCount * RunInts;
+                runInts[at] = text.Length;
+                runInts[at + 1] = run.FontSize;
+                runInts[at + 2] = hasColor ? color : unchecked((int)0xFFFFFFFF);   // as the TV's textblock: no colour is white
+                runInts[at + 3] = outline ? Argb(run.OutlineColor, out _) : 0;
+                runInts[at + 4] = shadow ? Argb(run.ShadowColor, out _) : 0;
+                runInts[at + 5] = (run.Bold ? RunBold : 0) | (run.Italic ? RunItalic : 0) | (run.Underline ? RunUnderline : 0) | (run.Strike ? RunStrike : 0);
+                var fat = runCount * RunFloats;
+                runFloats[fat] = outline ? (float)run.OutlineWidth : 0;
+                runFloats[fat + 1] = shadow ? (float)run.ShadowDepth : 0;
+                runFloats[fat + 2] = (float)Math.Max(0, run.Blur);
+                runTexts.Append(text);
+                runCount++;
+            }
         }
 
         public int KindAt(int i) => nodeKinds[i];
@@ -339,6 +396,8 @@ namespace Ru7100.Droid.Ui
                     Mix(ref h, (n.Bold ? 1 : 0) | (n.Wrap ? 2 : 0) | (n.Outline ? 4 : 0) | (n.Rtl ? 8 : 0) | (clamp ? 16 : 0));
                     Mix(ref h, (int)n.Align);
                     Mix(ref h, (int)n.TextDir);
+                    if (UiRichText.Has(n))
+                        MixRuns(ref h, n.Runs);
                     break;
                 case KindImage:
                     Mix(ref h, n.ImageUrl);
@@ -370,6 +429,25 @@ namespace Ru7100.Droid.Ui
             }
             var value = (long)h;
             return value == 0 ? 1 : value;
+        }
+
+        /// Every field a rich text node draws from (indexed loop: no enumerator per frame).
+        private static void MixRuns(ref ulong h, IReadOnlyList<UiTextRun> runs)
+        {
+            Mix(ref h, runs.Count);
+            for (var i = 0; i < runs.Count; i++)
+            {
+                var r = runs[i];
+                Mix(ref h, r.Text);
+                Mix(ref h, r.FontSize);
+                Mix(ref h, r.Color);
+                Mix(ref h, (r.Bold ? 1 : 0) | (r.Italic ? 2 : 0) | (r.Underline ? 4 : 0) | (r.Strike ? 8 : 0));
+                Mix(ref h, r.OutlineColor);
+                Mix(ref h, BitConverter.DoubleToInt64Bits(r.OutlineWidth));
+                Mix(ref h, r.ShadowColor);
+                Mix(ref h, BitConverter.DoubleToInt64Bits(r.ShadowDepth));
+                Mix(ref h, BitConverter.DoubleToInt64Bits(r.Blur));
+            }
         }
 
         private static void Mix(ref ulong h, long value)
