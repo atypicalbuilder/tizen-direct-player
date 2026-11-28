@@ -49,18 +49,26 @@ now, because Wake-on-LAN works.
 
 ### One set of functions, three callers
 
-The app defines its abilities once, as Kotlin functions with clear descriptions:
+The app defines its abilities once, as functions with clear descriptions. Each maps to a command the TV app's API
+already has; the right-hand column names it. Examples are what you might say.
 
-| Function | What it does |
-|---|---|
-| `playOnTv(title?, season?, episode?, mode)` | Runs Play on TV. `mode` is resume, episode, latest, next or restart. |
-| `resumeLast()` | Resumes the last thing watched. |
-| `searchShows(query)` | Searches the library first, then the catalogs. Returns candidates. |
-| `newEpisodes()` | Lists the new episodes of your shows. |
-| `continueWatching()` | Lists Continue watching. |
-| `controlPlayback(action, seconds?)` | Pause, resume, stop, next episode, skip forward or back. |
-| `setSubtitles(state)` | Subtitles on, off, or a language. |
-| `tvStatus()` | Says whether the TV is off, on or playing, and what. |
+| Function | Examples | TV API behind it |
+|---|---|---|
+| `resume(title?)` | "resume", "resume Invincible" (picks up at the exact point you stopped, from Stremio's progress) | `playback.play` with resume |
+| `playEpisode(title?, season?, episode?, which?)` | "play season 3 episode 4", "episode 5", "the latest episode", "the next one", "the previous episode", "from the first episode", "start it over" | `playback.play` |
+| `binge(title?, on)` | "binge Invincible", "keep going", "stop after this episode" | `playback.play` in binge mode, `playback.enable_binge` / `disable_binge`, `playback.stop_after_current` |
+| `queue(items)` | "play episodes 2 and 3 of Invincible, then stop" | `queue.start`, `queue.status`, `queue.skip`, `queue.clear` |
+| `seek(to or by)` | "go to 20 minutes", "skip 30 seconds", "back 10 seconds" | `playback.seek` |
+| `controlPlayback(action)` | "pause", "continue", "stop", "next episode" | `playback.pause` / `resume` / `stop`, next |
+| `audioAndSubtitles(...)` | "Japanese audio", "subtitles off", "Hebrew subtitles", "bigger subtitles", "subtitles are late by a second" | `playback.select_audio`, `select_subtitle`, `subtitle_size`, `subtitle_offset` |
+| `newEpisodes(title?)` | "did anything new come out?", "is there a new Invincible?", "when is the next Dexter?" | `library.new_episodes`, the "Your shows: new and coming up" data |
+| `whatToWatch(mood?)` | "something light tonight", "what's new for me?" | the TV's recommendation feed |
+| `continueWatching()` / `whatsPlaying()` | "what was I watching?", "where am I in this episode?" | Continue watching, `status` |
+| `library(action, title)` | "add Severance to my list", "mark episode 3 as watched", "stop notifying me about The Kardashians" | `library.add` / `remove`, `library.mark_watched`, `library.set_notifications` |
+| `rate(title, verdict)` | "I loved it", "not interested" | recommendation feedback |
+| `tv(action)` | "turn on the TV", "turn it off", "volume down" | Wake-on-LAN, Samsung's remote-control API |
+
+The list grows with the TV app. Any new TV API command can become a function.
 
 Inside each function, title matching is ordinary code, not the model. Your library comes first, ranked by recent
 activity, then catalog search. Matching combines words, sound-alike and spelling-distance scores, so mis-heard
@@ -71,11 +79,12 @@ Three callers use the same functions:
 1. **Inside the app, on the phone: Gemini Nano** through the ML Kit GenAI Prompt API.
    - The model is part of Android's AICore system service, not our app. Google lists the S26 series as supported, and
      our app adds only the ML Kit library.
-   - Direct function calling needs Gemini Nano 4. Google currently lists that for newer foldables, not for the S26. On
-     the S26 we therefore ask Nano for a typed request object (ML Kit structured output), check it against the
-     function list and run it.
-   - Phase 0 confirms what the phone actually has. ML Kit reports feature status, the base model name and whether
-     structured output is available.
+   - Direct function calling needs Gemini Nano 4. Google's device page names newer foldables for it, but the phone
+     updates Nano through AICore, so the list may lag. The app therefore checks at runtime: ML Kit reports the base
+     model name, whether function calling is available, and whether structured output is. With Nano 4 the app uses
+     direct function calling; otherwise it asks Nano for a typed request object (structured output), checks it
+     against the function list and runs it.
+   - Phase 0 starts with a small check app on your S26 that prints exactly what it has.
 2. **Inside the app, in the cloud: Gemini** through Firebase AI Logic, with real function calling over the same list.
    It handles:
    - anything Nano can't parse or isn't confident about;
@@ -137,32 +146,55 @@ Hebrew-specific strings, such as Hebrew prompts or labels, would follow the publ
   The Android TV Remote protocol (pairing with a code) can turn the TV on and open an app by link. It is unverified,
   so it gets its own spike once the Samsung path works.
 
+## Staying in sync with the TV
+
+The TV is the brain: it learns from what you watch, and the phone learns from the TV.
+
+| What | Source of truth | How the phone gets it |
+|---|---|---|
+| Library, progress, watched episodes | Your Stremio account (the TV writes to it as you watch) | Read directly, so it works while the TV is off |
+| Taste profile, in-app feedback (plays, completions, abandons, thumbs, "not interested") | The TV app | Synced from the TV |
+| Recommendation rows, "Your shows: new and coming up" | The TV app (discovery runs there) | Synced from the TV |
+| Per-show audio and subtitle choices, settings | The TV app | Synced from the TV |
+| Now playing, position, binge and queue state | The TV app | Live, from `status` |
+
+- **Pull.** Whenever the phone reaches the TV app on the home Wi-Fi (on opening the app, before each notification
+  run, after each Play on TV), it pulls a snapshot of the TV's state since its last version. That needs one new TV
+  command, `sync.snapshot`. Recommendations and feedback already have API commands (`recommendations.get`,
+  `recommendations.feedback.list`).
+- **Push.** What you do on the phone (thumbs, "not interested", My list, watched marks) goes to the TV right away, or
+  is queued until the TV is reachable. The TV folds it into the same profile, so a "not interested" on the phone
+  drops the title on the TV too.
+- **TV off.** The phone works from its last snapshot plus Stremio. Because it runs the same code as the TV (below),
+  the 09:00 new-episode check and the Continue watching order give the same answers the TV would.
+
 ## Phone app architecture
 
-- **Kotlin with Jetpack Compose,** in `phone/` (a Gradle project). The earlier choice was a .NET app reusing `core/`.
-  AI from day one changes that, because the pieces it needs are Kotlin-first:
-  - AppFunctions needs Kotlin source and its KSP compiler;
-  - ML Kit's structured output is also generated from annotated Kotlin classes;
-  - Firebase AI Logic and Compose are Kotlin libraries.
+- **A .NET Android app sharing the TV's code,** in `phone/` next to `android/`. It reuses `core/` unchanged: the
+  Stremio link and library, the new-episode rules, the Continue watching order, title matching, catalog search, the
+  discovery and taste logic, strings, the API contract and the design tokens. One copy of the logic means the phone
+  and the TV can't drift apart. It also reuses the drawing pieces from `android/Java` (glyphs, gradients, shadows,
+  text nodes), so cards look exactly as they do on the TV.
+- **A small Kotlin module for the Kotlin-only parts.** AppFunctions needs Kotlin and its KSP compiler, ML Kit's
+  structured output is generated from Kotlin classes, and Firebase AI Logic is a Kotlin library. These live in one
+  Gradle module inside the app. .NET for Android builds it with the `AndroidGradleProject` item (.NET 9+) and binds
+  its small API: Microsoft's "native library interop" pattern. The module holds:
+  - the `@AppFunction` declarations, each a one-line call into the C# function set through a Java interface that the
+    C# side registers at start-up. If Gemini calls a function while the app is closed, Android starts the app process
+    first, so the registration is always in place;
+  - the Gemini Nano client (ML Kit) and the cloud Gemini client (Firebase AI Logic), each returning a request object
+    to C#.
 
-  Gluing those into a .NET app would mean a separate Kotlin library, a binding layer and calls back into C#.
-- **What is ported from `core/`.** The phone only reads Stremio; watching, and with it every watch-state write,
-  happens on the TV. So the port is a small read-only subset:
-  - the Stremio link-code sign-in and library read;
-  - the new-episode rule behind the TV's "New episodes of your shows" row;
-  - the Continue watching order;
-  - catalog search on Cinemeta and the installed add-ons.
-
-  Shared test fixtures run against both the C# core and the Kotlin port, so the two can't drift apart unnoticed.
-- **Look and feel.** A Kotlin theme file is generated from `UiTheme`/`UiScale`, so there is one source for colours and
-  type. The glyph PNGs in `probe/shared/res/ui` are reused as they are.
-- **Schedule.** Two daily WorkManager jobs, each needing the network. Each job checks the library, works out the new
-  episodes, skips ones already announced and posts the notifications.
+  Everything else, including title matching and what each function does, stays in C#.
+- **Screens** are touch-native Android views written in C#: scrolling rows, bottom sheets, swipe back. The 10-foot
+  focus layout doesn't fit a phone.
+- **Schedule.** Two daily WorkManager jobs, each needing the network: sync from the TV if reachable, check Stremio,
+  work out the new episodes, skip ones already announced, post the notifications.
 - **Home network.** Pairing records the Wi-Fi network: its name and router ID, which needs the location permission
   once, "while using the app". The TV's address is refreshed from Samsung's 8001 answer, and its MAC is stored for
   Wake-on-LAN.
-- **Merge gate.** `scripts/check-all.sh` gains a phone build and test step when the Android SDK is present. The Tizen
-  build is untouched.
+- **Merge gate.** `scripts/check-all.sh` gains the phone build when the Android SDK is present. The phone never
+  touches the Tizen build, and shared code keeps the Tizen 5.0 limits as before.
 
 ## Screens (mocks first, for your approval)
 
@@ -179,13 +211,15 @@ Hebrew-specific strings, such as Hebrew prompts or labels, would follow the publ
    - Wake-on-LAN from the phone, then the Samsung launch of our sideloaded app ID on the RU7100, timing standby to
      app ready.
    - The TV API on the LAN with a phone key.
-   - On the S26: the offline speech recognizer, and what ML Kit reports (Prompt API status, the Nano version,
-     structured output, function calling).
+   - On the S26, a small check app reporting the offline speech recognizer and what ML Kit reports (Prompt API
+     status, the Nano version, structured output, function calling).
    - A hello-world AppFunction listed and executed through adb.
    - A cloud Gemini call with function calling, once your Firebase project exists.
-1. **TV side:** the LAN listener, the pairing screen (mock first), and the wake-and-launch handshake.
-2. **Phone core:** the Kotlin project, the Stremio read and its fixtures, new episodes, the twice-daily job,
-   notifications with Play on TV, the full Play on TV sequence, and the function set (exposed as AppFunctions too).
+1. **TV side:** the LAN listener, the pairing screen (mock first), the wake-and-launch handshake, and
+   `sync.snapshot`.
+2. **Phone core:** the .NET project with its Kotlin module, the Stremio link, TV sync (`sync.snapshot` on the TV,
+   pull and push on the phone), new episodes, the twice-daily job, notifications with Play on TV, the full Play on TV
+   sequence, and the function set (exposed as AppFunctions too).
 3. **Assistant:** the Nano and cloud router, speech, the assistant sheet, and a list of about 100 recorded requests
    (exact commands and open ones). Targets: 95% or more of exact commands right; open ones judged by hand.
 4. **Phone UI** from the approved mocks.
@@ -206,5 +240,6 @@ Hebrew-specific strings, such as Hebrew prompts or labels, would follow the publ
 - AppFunctions: [overview](https://developer.android.com/ai/appfunctions), [adding AppFunctions](https://developer.android.com/ai/appfunctions/add-appfunctions), [adb testing](https://developer.android.com/agents/skills/device-ai/appfunctions/references/adb-interaction-testing), [release page](https://developer.android.com/jetpack/androidx/releases/appfunctions), [9to5Google on Gemini and AppFunctions](https://9to5google.com/2026/02/25/android-appfunctions-gemini/), [Android Authority on Gemini controlling apps on the S26](https://www.androidauthority.com/gemini-galaxy-s26-pixel-10-control-other-apps-3643939/)
 - Gemini Nano: [ML Kit GenAI overview and devices](https://developers.google.com/ml-kit/genai), [function calling (Nano 4)](https://developers.google.com/ml-kit/genai/prompt/android/function-calling), [structured output](https://developers.google.com/ml-kit/genai/prompt/android/structured-output)
 - Cloud and hybrid: [Firebase AI Logic hybrid inference](https://firebase.google.com/docs/ai-logic/hybrid), [Android hybrid inference](https://developer.android.com/ai/hybrid)
+- .NET with a Kotlin module: [AndroidGradleProject build item](https://learn.microsoft.com/dotnet/android/building-apps/build-items), [native library interop](https://learn.microsoft.com/en-us/dotnet/android/binding-libs/advanced-concepts/native-library-interop)
 - Speech: [SpeechRecognizer reference](https://developer.android.com/reference/android/speech/SpeechRecognizer)
 - Samsung launch endpoint (field reports, verify on the RU7100): [Samsung developer forum](https://forum.developer.samsung.com/t/does-samsung-tv-actually-support-dial/7478), [SmartThings community](https://community.smartthings.com/t/samsung-smart-tv-control-with-smartthings-webcore/166506/12)
