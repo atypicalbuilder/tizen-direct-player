@@ -26,6 +26,8 @@
             </intent-filter>
         </activity>
 
+        <activity android:name=".MockActivity" android:exported="true" />
+
         <!-- AppFunctions: KSP generates CheckAppFunctionService and the XML it points to. -->
         <service
             android:name=".CheckAppFunctionService"

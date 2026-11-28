@@ -234,6 +234,21 @@ The TV is the brain: it learns from what you watch, and the phone learns from th
 
 ## Screens (mocks first, for your approval)
 
+Mocks (2026-11-28, awaiting approval): `docs/design/phone/01-home.html`, `02-title.html`, `03-assistant.html`,
+`04-remote.html` and `05-notification.html`.
+- **Size:** drawn in dp for the owner's phone (384 × 832 dp) at its 115% text size.
+- **How to view them:** they were checked on a phone emulator matched to it (1080 × 2340, 450 dpi). Serve
+  `docs/design` and open a page with
+  `adb shell am start -n org.dudi.direct.check/.MockActivity -e url http://10.0.2.2:8765/phone/01-home.html`; the
+  check app shows the page full screen under the real system bars.
+- **Proposed design-system additions:**
+  - a phone type ramp: Title 24, Head 18, Prose 15, Meta 13, Label 11 sp, Display 30, scaled by the phone's font
+    setting;
+  - phone radii: card 10, panel 14, sheet 22.
+- **Same as the TV:** the colours and their meanings (white for press, amber only for the viewer's state, green for
+  watched).
+
+
 - **Home:** Continue watching, New episodes, Your shows, For you. A slim TV bar at the top shows the TV's state (off,
   on, or playing "Invincible S3:E3 · 17:50") with play/pause. A mic and search field open the assistant.
 - **Title page:** the backdrop, Play on TV / Resume on TV, and the episode list with watched ticks and progress.

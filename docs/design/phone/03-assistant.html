@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phone 03 Assistant</title>
+<link rel="stylesheet" href="phone.css">
+<style>
+  .under { position: fixed; inset: 0; overflow: hidden; }
+  .said { font-size: var(--t-title); line-height: 1.25; font-weight: 700; letter-spacing: -.01em; margin-top: 6px; }
+  .said .tail { color: var(--dim); }
+  .hdr { display: flex; align-items: center; gap: 8px; }
+  .hdr .head { flex: 1; }
+  .card { display: flex; gap: 12px; margin-top: 16px; padding: 12px; border-radius: var(--r-panel); background: var(--panel); }
+  .card .pst { flex: none; width: 64px; height: 96px; border-radius: 8px; overflow: hidden; }
+  .card .pst img { width: 100%; height: 100%; object-fit: cover; }
+  .card .info { flex: 1; min-width: 0; }
+  .sugg { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  .mic-row { display: flex; align-items: center; justify-content: center; gap: 22px; margin-top: 18px; }
+  .bigmic { width: 72px; height: 72px; border-radius: 36px; background: #fff; color: var(--ink); display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 0 8px rgba(255,255,255,.12), 0 0 0 18px rgba(255,255,255,.05); }
+  .bigmic svg.i { width: 32px; height: 32px; }
+</style></head>
+<body>
+<!-- Home underneath, dimmed -->
+<div class="under"><iframe src="01-home.html" style="border:0;width:100%;height:100%" tabindex="-1"></iframe></div>
+<div class="scrim"></div>
+
+<div class="sheet">
+  <div class="handle"></div>
+  <div class="hdr">
+    <svg class="i" style="color:var(--meta)"><use href="#i-spark"/></svg>
+    <div class="head">Ask Direct</div>
+    <span class="chip" style="height:28px;font-size:var(--t-label)">On this phone</span>
+  </div>
+
+  <div class="said">“Play Breaking Bad season two episode four”</div>
+
+  <div class="card">
+    <div class="pst"><img src="../assets/bb-poster.jpg" alt=""></div>
+    <div class="info">
+      <div class="head clip1">Breaking Bad</div>
+      <div class="meta">S2:E4 · Down · 47m</div>
+      <div style="margin-top:8px">
+        <div class="step"><svg class="i ok" style="width:18px;height:18px"><use href="#i-check"/></svg>TV is on</div>
+        <div class="step"><span class="spin"></span>Opening Direct…</div>
+        <div class="step dim"><span class="dot"></span>Playing</div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;gap:10px;margin-top:12px">
+    <div class="pill sm" style="flex:1"><svg class="i"><use href="#i-close"/></svg>Stop</div>
+    <div class="pill sm" style="flex:1">From the start</div>
+  </div>
+
+  <div class="sugg">
+    <span class="chip">Resume Silo</span><span class="chip">Anything new?</span><span class="chip">Something light tonight</span>
+  </div>
+  <div class="mic-row">
+    <div class="bigmic"><svg class="i"><use href="#i-mic"/></svg></div>
+  </div>
+  <div class="meta" style="text-align:center;margin-top:12px">Tap to speak, or type</div>
+</div>
+<script src="../mock.js"></script>
+<script src="phone.js"></script>
+</body></html>

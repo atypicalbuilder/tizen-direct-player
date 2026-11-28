@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phone 02 Title page</title>
+<link rel="stylesheet" href="phone.css">
+<style>
+  .page { padding-top: 0; }
+  .backdrop { position: relative; height: calc(232px + var(--top)); }
+  .backdrop > img.bg { width: 100%; height: 100%; object-fit: cover; object-position: center 30%; }
+  .backdrop .shade { position: absolute; inset: 0; background: linear-gradient(rgba(11,14,20,.55), rgba(11,14,20,0) 30%, rgba(11,14,20,0) 55%, var(--ink)); }
+  .backdrop .tl { position: absolute; left: 10px; top: calc(var(--top) + 6px); }
+  .backdrop .tr { position: absolute; right: 10px; top: calc(var(--top) + 6px); }
+  .backdrop .logo-fit { left: var(--g); bottom: 6px; max-width: 58%; max-height: 34%; }
+  .facts { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 0 4px; align-items: center; }
+  .star { width: 13px; height: 13px; color: #fff; vertical-align: -1px; margin-right: 3px; }
+  .sec { display: flex; gap: 8px; margin-top: 10px; }
+  .sec .pill { flex: 1; padding: 0 8px; }
+  .season { display: flex; align-items: center; justify-content: space-between; margin-top: 22px; }
+</style></head>
+<body>
+<div class="sbar"></div>
+<div class="page">
+  <div class="backdrop">
+    <img class="bg" src="../assets/bb-bg.jpg" alt="">
+    <div class="shade"></div>
+    <div class="ib glass tl"><svg class="i"><use href="#i-back"/></svg></div>
+    <div class="ib glass tr"><svg class="i"><use href="#i-tv"/></svg></div>
+    <img class="logo-fit" src="../assets/bb-logo.png" alt="Breaking Bad">
+  </div>
+
+  <div class="gut">
+    <div class="facts meta"><span>2008</span><span class="sep">TV-MA</span><span class="sep">5 seasons</span>
+      <span class="sep"><svg class="i star"><use href="#i-star"/></svg>9.5</span></div>
+
+    <div class="pill play full" style="margin-top:14px"><svg class="i"><use href="#i-play"/></svg>Resume on TV · S2:E4 · 21m left</div>
+    <div class="sec">
+      <div class="pill sm"><svg class="i"><use href="#i-check"/></svg>My list</div>
+      <div class="pill sm"><svg class="i"><use href="#i-thumb"/></svg>Rate</div>
+      <div class="pill sm"><svg class="i"><use href="#i-film"/></svg>Trailer</div>
+    </div>
+
+    <p class="prose clip3" style="color:var(--meta);margin:14px 0 0">A high school chemistry teacher diagnosed with inoperable lung cancer turns to manufacturing and selling methamphetamine with a former student to secure his family's future.</p>
+
+    <div class="season">
+      <div class="chip">Season 2 <svg class="i" style="width:18px;height:18px"><use href="#i-down"/></svg></div>
+      <div class="meta">13 episodes</div>
+    </div>
+
+    <div style="margin-top:8px">
+      <div class="ep"><div class="still"><img src="../assets/bb-s2e1.jpg" alt=""></div>
+        <div class="body"><div class="et"><svg class="i tick"><use href="#i-check"/></svg><span class="clip1">1. Seven Thirty-Seven</span></div><div class="meta">47m</div></div></div>
+      <div class="ep"><div class="still"><img src="../assets/bb-s2e2.jpg" alt=""></div>
+        <div class="body"><div class="et"><svg class="i tick"><use href="#i-check"/></svg><span class="clip1">2. Grilled</span></div><div class="meta">46m</div></div></div>
+      <div class="ep"><div class="still"><img src="../assets/bb-s2e3.jpg" alt=""></div>
+        <div class="body"><div class="et"><svg class="i tick"><use href="#i-check"/></svg><span class="clip1">3. Bit by a Dead Bee</span></div><div class="meta">47m</div></div></div>
+      <div class="ep"><div class="still"><img src="../assets/bb-s2e4.jpg" alt=""><div class="prog"><i style="width:55%"></i></div></div>
+        <div class="body"><div class="et"><span class="clip1">4. Down</span></div><div class="meta" style="color:var(--accent)">Resume · 21m left</div>
+          <div class="meta clip2" style="margin-top:2px">Skyler keeps her distance while Walt tries to reconnect, and Jesse hits rock bottom.</div></div></div>
+      <div class="ep"><div class="still"><img src="../assets/bb-s2e5.jpg" alt=""></div>
+        <div class="body"><div class="et"><span class="clip1">5. Breakage</span></div><div class="meta">47m</div></div></div>
+      <div class="ep"><div class="still"><img src="../assets/bb-s2e6.jpg" alt=""></div>
+        <div class="body"><div class="et"><span class="clip1">6. Peekaboo</span></div><div class="meta">47m</div></div></div>
+    </div>
+  </div>
+</div>
+<div class="mic"><svg class="i"><use href="#i-mic"/></svg></div>
+<nav class="nav">
+  <a class="on"><svg class="i"><use href="#i-home"/></svg>Home</a>
+  <a><svg class="i"><use href="#i-search"/></svg>Search</a>
+  <a><svg class="i"><use href="#i-list"/></svg>My list</a>
+  <a><svg class="i"><use href="#i-tv"/></svg>TV</a>
+</nav>
+<script src="../mock.js"></script>
+<script src="phone.js"></script>
+</body></html>
