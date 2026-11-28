@@ -8,21 +8,31 @@
      still as the big picture, the text and the two actions. */
   body { background: #101216; }
   .shade { padding: calc(var(--top) + 8px) 12px 24px; }
-  .clock { font-size: calc(40px * var(--fs)); font-weight: 300; color: #fff; margin: 4px 6px 2px; }
-  .date { font-size: var(--t-meta); color: #b8bcc4; margin: 0 6px 14px; }
-  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
-  .tiles div { height: 52px; border-radius: 26px; background: #262a31; }
-  .n { background: #23272e; border-radius: 22px; padding: 14px 14px 12px; margin-bottom: 8px; color: #fff; }
+  .clock { font-size: calc(40px * var(--fs)); line-height: 1.1; font-weight: 300; color: #fff; margin: 4px 8px 2px; }
+  .date { font-size: var(--t-meta); color: #b8bcc4; margin: 0 8px 16px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+  .tiles div { height: 52px; border-radius: 26px; background: #23272e; }
+  .n { background: #23272e; border-radius: 24px; padding: 14px 16px; margin-bottom: 8px; color: #fff; }
   .n .top { display: flex; align-items: center; gap: 8px; font-size: var(--t-label); color: #b8bcc4; font-weight: 600; }
+  .n .top .grow { flex: 1; }
+  .n .top .chev { width: 18px; height: 18px; color: #8d929b; }
   .n .app { width: 22px; height: 22px; border-radius: 11px; background: var(--accent); color: var(--ink); display: flex; align-items: center; justify-content: center; }
   .n .app svg.i { width: 14px; height: 14px; }
+  .n .row2 { display: flex; align-items: center; gap: 12px; }
+  .n .row2 .tx { flex: 1; min-width: 0; }
   .n .h { font-size: var(--t-prose); font-weight: 700; margin-top: 8px; }
   .n .b { font-size: var(--t-meta); color: #c9ccd2; margin-top: 2px; }
-  .n .pic { margin-top: 10px; border-radius: 12px; overflow: hidden; height: 168px; }
-  .n .pic img { width: 100%; height: 100%; object-fit: cover; }
-  .n .acts { display: flex; gap: 6px; margin-top: 8px; }
-  .n .acts span { font-size: var(--t-meta); font-weight: 700; color: var(--accent); padding: 8px 10px; }
-  .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.18); margin-top: 10px; overflow: hidden; position: relative; }
+  .n .pic { margin-top: 12px; border-radius: 14px; overflow: hidden; height: 164px; position: relative; }
+  .n .pic img { width: 100%; height: 100%; object-fit: cover; object-position: 60% 0; }
+  .n .thumb { flex: none; width: 44px; height: 44px; border-radius: 10px; overflow: hidden; margin-top: 8px; }
+  .n .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  /* The two actions, each a 44 dp target. Play on TV carries the app's amber; Later stays neutral. */
+  .n .acts { display: flex; gap: 8px; margin: 10px -4px -2px; }
+  .n .acts span { flex: 1; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: var(--t-meta); font-weight: 700; color: #e3e5e9; background: rgba(255,255,255,.07); }
+  .n .acts span.go { color: var(--accent); }
+  .n .acts svg.i { width: 16px; height: 16px; }
+  .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); margin: 12px 0 4px; overflow: hidden; position: relative; }
   .bar i { position: absolute; left: 20%; width: 34%; top: 0; bottom: 0; background: #fff; border-radius: 2px; }
 </style></head>
 <body>
@@ -32,24 +42,27 @@
   <div class="tiles"><div></div><div></div><div></div><div></div></div>
 
   <div class="n">
-    <div class="top"><span class="app"><svg class="i"><use href="#i-mark"/></svg></span>Direct · now</div>
+    <div class="top"><span class="app"><svg class="i"><use href="#i-mark"/></svg></span><span class="grow">Direct · now</span><svg class="i chev"><use href="#i-down"/></svg></div>
     <div class="h">New episode of Severance</div>
     <div class="b">S2:E4 · Woe's Hollow is out</div>
     <div class="pic"><img src="../assets/severance-bg.jpg" alt=""></div>
-    <div class="acts"><span>Play on TV</span><span>Later</span></div>
+    <div class="acts"><span class="go"><svg class="i"><use href="#i-play"/></svg>Play on TV</span><span>Later</span></div>
   </div>
 
   <div class="n">
-    <div class="top"><span class="app"><svg class="i"><use href="#i-mark"/></svg></span>Direct · now</div>
+    <div class="top"><span class="app"><svg class="i"><use href="#i-mark"/></svg></span><span class="grow">Direct · now</span><svg class="i chev"><use href="#i-down"/></svg></div>
     <div class="h">Starting Severance on the TV</div>
     <div class="b">Waking the TV…</div>
     <div class="bar"><i></i></div>
   </div>
 
   <div class="n">
-    <div class="top"><span class="app"><svg class="i"><use href="#i-mark"/></svg></span>Direct · 09:00</div>
-    <div class="h">2 new episodes</div>
-    <div class="b">Slow Horses S5:E3 · Pluribus S2:E1</div>
+    <div class="top"><span class="app"><svg class="i"><use href="#i-mark"/></svg></span><span class="grow">Direct · 09:00</span><svg class="i chev"><use href="#i-down"/></svg></div>
+    <div class="row2">
+      <div class="tx"><div class="h">2 new episodes</div>
+        <div class="b clip1">Slow Horses S5:E3 · Pluribus S2:E1</div></div>
+      <div class="thumb"><img src="../assets/slowhorses-bg.jpg" alt=""></div>
+    </div>
   </div>
 </div>
 <script src="../mock.js"></script>

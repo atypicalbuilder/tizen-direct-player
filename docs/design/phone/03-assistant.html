@@ -4,24 +4,33 @@
 <title>Phone 03 Assistant</title>
 <link rel="stylesheet" href="phone.css">
 <style>
-  .under { position: fixed; inset: 0; overflow: hidden; }
-  .said { font-size: var(--t-title); line-height: 1.25; font-weight: 700; letter-spacing: -.01em; margin-top: 6px; }
-  .said .tail { color: var(--dim); }
   .hdr { display: flex; align-items: center; gap: 8px; }
   .hdr .head { flex: 1; }
-  .card { display: flex; gap: 12px; margin-top: 16px; padding: 12px; border-radius: var(--r-panel); background: var(--panel); }
-  .card .pst { flex: none; width: 64px; height: 96px; border-radius: 8px; overflow: hidden; }
+  .said { font-size: var(--t-title); line-height: 1.25; font-weight: 700; letter-spacing: -.01em; margin-top: 12px; }
+  .card { display: flex; gap: 14px; margin-top: 16px; padding: 12px; border-radius: var(--r-panel); background: var(--panel);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); }
+  .card .pst { flex: none; width: 84px; height: 126px; border-radius: 8px; overflow: hidden; box-shadow: 0 6px 16px rgba(0,0,0,.45); }
   .card .pst img { width: 100%; height: 100%; object-fit: cover; }
   .card .info { flex: 1; min-width: 0; }
-  .sugg { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
-  .mic-row { display: flex; align-items: center; justify-content: center; gap: 22px; margin-top: 18px; }
-  .bigmic { width: 72px; height: 72px; border-radius: 36px; background: #fff; color: var(--ink); display: flex; align-items: center; justify-content: center;
-    box-shadow: 0 0 0 8px rgba(255,255,255,.12), 0 0 0 18px rgba(255,255,255,.05); }
-  .bigmic svg.i { width: 32px; height: 32px; }
+  /* What happens next: done (green tick), in progress (spinner), still to come (dim), joined by a line. */
+  .steps { margin-top: 10px; position: relative; }
+  .steps::before { content: ''; position: absolute; left: 8.5px; top: 14px; bottom: 14px; width: 1px; background: rgba(255,255,255,.16); }
+  .steps .step { position: relative; }
+  .steps .step > :first-child { background: var(--panel); border-radius: 9px; box-shadow: 0 0 0 3px var(--panel); }
+  .steps .step.now { font-weight: 700; }
+  .acts { display: flex; gap: 10px; margin-top: 12px; }
+  .acts .pill { flex: 1; }
+  .sugg { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .mic-row { display: flex; flex-direction: column; align-items: center; gap: 22px; margin-top: 32px; }
+  /* Listening: two soft neutral rings around the mic. */
+  .bigmic { width: 68px; height: 68px; border-radius: 34px; background: #fff; color: var(--ink); display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 0 7px rgba(255,255,255,.12), 0 0 0 16px rgba(255,255,255,.05), 0 10px 28px rgba(0,0,0,.5); }
+  .bigmic svg.i { width: 30px; height: 30px; }
 </style></head>
 <body>
-<!-- Home underneath, dimmed -->
-<div class="under"><iframe src="01-home.html" style="border:0;width:100%;height:100%" tabindex="-1"></iframe></div>
+<!-- Home underneath, dimmed (it gets the same system-bar insets as this page) -->
+<div class="under"><iframe id="under" tabindex="-1"></iframe></div>
+<script>document.getElementById('under').src = '01-home.html' + location.search;</script>
 <div class="scrim"></div>
 
 <div class="sheet">
@@ -29,7 +38,7 @@
   <div class="hdr">
     <svg class="i" style="color:var(--meta)"><use href="#i-spark"/></svg>
     <div class="head">Ask Direct</div>
-    <span class="chip" style="height:28px;font-size:var(--t-label)">On this phone</span>
+    <span class="tag">On this phone</span>
   </div>
 
   <div class="said">“Play Breaking Bad season two episode four”</div>
@@ -39,16 +48,16 @@
     <div class="info">
       <div class="head clip1">Breaking Bad</div>
       <div class="meta">S2:E4 · Down · 47m</div>
-      <div style="margin-top:8px">
+      <div class="steps">
         <div class="step"><svg class="i ok" style="width:18px;height:18px"><use href="#i-check"/></svg>TV is on</div>
-        <div class="step"><span class="spin"></span>Opening Direct…</div>
+        <div class="step now"><span class="spin"></span>Opening Direct…</div>
         <div class="step dim"><span class="dot"></span>Playing</div>
       </div>
     </div>
   </div>
-  <div style="display:flex;gap:10px;margin-top:12px">
-    <div class="pill sm" style="flex:1"><svg class="i"><use href="#i-close"/></svg>Stop</div>
-    <div class="pill sm" style="flex:1">From the start</div>
+  <div class="acts">
+    <div class="pill sm"><svg class="i"><use href="#i-close"/></svg>Stop</div>
+    <div class="pill sm">From the start</div>
   </div>
 
   <div class="sugg">
@@ -56,8 +65,8 @@
   </div>
   <div class="mic-row">
     <div class="bigmic"><svg class="i"><use href="#i-mic"/></svg></div>
+    <div class="meta">Tap to speak, or type</div>
   </div>
-  <div class="meta" style="text-align:center;margin-top:12px">Tap to speak, or type</div>
 </div>
 <script src="../mock.js"></script>
 <script src="phone.js"></script>

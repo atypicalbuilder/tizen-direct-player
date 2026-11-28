@@ -5,17 +5,25 @@
 <link rel="stylesheet" href="phone.css">
 <style>
   .page { padding-top: 0; }
-  .backdrop { position: relative; height: calc(232px + var(--top)); }
-  .backdrop > img.bg { width: 100%; height: 100%; object-fit: cover; object-position: center 30%; }
-  .backdrop .shade { position: absolute; inset: 0; background: linear-gradient(rgba(11,14,20,.55), rgba(11,14,20,0) 30%, rgba(11,14,20,0) 55%, var(--ink)); }
+  .backdrop { position: relative; height: calc(264px + var(--top)); }
+  .backdrop > img.bg { width: 100%; height: 100%; object-fit: cover; object-position: 58% 30%; }
+  .backdrop .shade { position: absolute; inset: 0; background: linear-gradient(rgba(11,14,20,.5), rgba(11,14,20,0) 34%, rgba(11,14,20,0) 48%, rgba(11,14,20,.7) 82%, var(--ink)); }
   .backdrop .tl { position: absolute; left: 10px; top: calc(var(--top) + 6px); }
   .backdrop .tr { position: absolute; right: 10px; top: calc(var(--top) + 6px); }
-  .backdrop .logo-fit { left: var(--g); bottom: 6px; max-width: 58%; max-height: 34%; }
-  .facts { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 0 4px; align-items: center; }
-  .star { width: 13px; height: 13px; color: #fff; vertical-align: -1px; margin-right: 3px; }
-  .sec { display: flex; gap: 8px; margin-top: 10px; }
-  .sec .pill { flex: 1; padding: 0 8px; }
-  .season { display: flex; align-items: center; justify-content: space-between; margin-top: 22px; }
+  .backdrop .logo-fit { left: var(--g); bottom: 4px; max-width: 46%; max-height: 36%; filter: drop-shadow(0 4px 14px rgba(0,0,0,.6)); }
+  .facts { margin-top: 12px; display: flex; align-items: center; gap: 8px; }
+  .facts .d { color: var(--dim); }
+  .facts .rate { display: inline-flex; align-items: center; gap: 4px; color: #fff; font-weight: 700; }
+  .star { width: 14px; height: 14px; }
+  /* Where the viewer is: amber progress and what is left, under the one Play button. */
+  .where { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .where .prog { position: relative; flex: 1; }
+  /* Secondary actions: icon over label, each a 56 dp target. */
+  .sec { display: flex; margin-top: 8px; }
+  .act { flex: 1; height: 56px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    font-size: var(--t-label); font-weight: 600; color: var(--meta); }
+  .act svg.i { width: 24px; height: 24px; color: #fff; }
+  .season { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; }
 </style></head>
 <body>
 <div class="sbar"></div>
@@ -29,44 +37,56 @@
   </div>
 
   <div class="gut">
-    <div class="facts meta"><span>2008</span><span class="sep">TV-MA</span><span class="sep">5 seasons</span>
-      <span class="sep"><svg class="i star"><use href="#i-star"/></svg>9.5</span></div>
+    <div class="facts meta"><span>2008</span><span class="tag">TV-MA</span><span>5 seasons</span><span class="d">·</span>
+      <span class="rate"><svg class="i star"><use href="#i-star"/></svg>9.5</span></div>
 
-    <div class="pill play full" style="margin-top:14px"><svg class="i"><use href="#i-play"/></svg>Resume on TV · S2:E4 · 21m left</div>
+    <div class="pill play full" style="margin-top:14px"><svg class="i"><use href="#i-play"/></svg>Resume on TV</div>
+    <div class="where"><div class="prog"><i style="width:55%"></i></div><div class="meta">S2:E4 · 21m left</div></div>
     <div class="sec">
-      <div class="pill sm"><svg class="i"><use href="#i-check"/></svg>My list</div>
-      <div class="pill sm"><svg class="i"><use href="#i-thumb"/></svg>Rate</div>
-      <div class="pill sm"><svg class="i"><use href="#i-film"/></svg>Trailer</div>
+      <div class="act"><svg class="i"><use href="#i-check"/></svg>My list</div>
+      <div class="act"><svg class="i"><use href="#i-thumb"/></svg>Rate</div>
+      <div class="act"><svg class="i"><use href="#i-film"/></svg>Trailer</div>
     </div>
 
-    <p class="prose clip3" style="color:var(--meta);margin:14px 0 0">A high school chemistry teacher diagnosed with inoperable lung cancer turns to manufacturing and selling methamphetamine with a former student to secure his family's future.</p>
+    <p class="prose" style="color:var(--meta);margin:8px 0 0">A chemistry teacher with terminal lung cancer starts making meth with a former student to provide for his family.</p>
 
     <div class="season">
-      <div class="chip">Season 2 <svg class="i" style="width:18px;height:18px"><use href="#i-down"/></svg></div>
+      <div class="chip">Season 2 <svg class="i"><use href="#i-down"/></svg></div>
       <div class="meta">13 episodes</div>
     </div>
 
     <div style="margin-top:8px">
-      <div class="ep"><div class="still"><img src="../assets/bb-s2e1.jpg" alt=""></div>
-        <div class="body"><div class="et"><svg class="i tick"><use href="#i-check"/></svg><span class="clip1">1. Seven Thirty-Seven</span></div><div class="meta">47m</div></div></div>
-      <div class="ep"><div class="still"><img src="../assets/bb-s2e2.jpg" alt=""></div>
-        <div class="body"><div class="et"><svg class="i tick"><use href="#i-check"/></svg><span class="clip1">2. Grilled</span></div><div class="meta">46m</div></div></div>
-      <div class="ep"><div class="still"><img src="../assets/bb-s2e3.jpg" alt=""></div>
-        <div class="body"><div class="et"><svg class="i tick"><use href="#i-check"/></svg><span class="clip1">3. Bit by a Dead Bee</span></div><div class="meta">47m</div></div></div>
-      <div class="ep"><div class="still"><img src="../assets/bb-s2e4.jpg" alt=""><div class="prog"><i style="width:55%"></i></div></div>
-        <div class="body"><div class="et"><span class="clip1">4. Down</span></div><div class="meta" style="color:var(--accent)">Resume · 21m left</div>
-          <div class="meta clip2" style="margin-top:2px">Skyler keeps her distance while Walt tries to reconnect, and Jesse hits rock bottom.</div></div></div>
+      <div class="ep seen"><div class="still"><img src="../assets/bb-s2e1.jpg" alt=""></div>
+        <div class="body"><div class="et clip1">1. Seven Thirty-Seven</div>
+          <div class="es seen"><svg class="i tick"><use href="#i-check"/></svg>Watched<span class="dim">· 47m</span></div>
+          <div class="ed">Walt and Jesse fear Tuco is tying up loose ends.</div></div></div>
+      <div class="ep seen"><div class="still"><img src="../assets/bb-s2e2.jpg" alt=""></div>
+        <div class="body"><div class="et clip1">2. Grilled</div>
+          <div class="es seen"><svg class="i tick"><use href="#i-check"/></svg>Watched<span class="dim">· 46m</span></div>
+          <div class="ed">Held in the desert, the two look for a way out.</div></div></div>
+      <div class="ep seen"><div class="still"><img src="../assets/bb-s2e3.jpg" alt=""></div>
+        <div class="body"><div class="et clip1">3. Bit by a Dead Bee</div>
+          <div class="es seen"><svg class="i tick"><use href="#i-check"/></svg>Watched<span class="dim">· 47m</span></div>
+          <div class="ed">Both need a story for where they have been.</div></div></div>
+      <div class="ep cur"><div class="still"><img src="../assets/bb-s2e4.jpg" alt=""><div class="prog"><i style="width:55%"></i></div></div>
+        <div class="body"><div class="et clip1">4. Down</div>
+          <div class="es res">Resume · 21m left</div>
+          <div class="ed">Skyler keeps her distance, and Jesse hits rock bottom.</div></div></div>
       <div class="ep"><div class="still"><img src="../assets/bb-s2e5.jpg" alt=""></div>
-        <div class="body"><div class="et"><span class="clip1">5. Breakage</span></div><div class="meta">47m</div></div></div>
+        <div class="body"><div class="et clip1">5. Breakage</div>
+          <div class="es">47m</div>
+          <div class="ed">Hank is promoted, and Jesse puts a crew together.</div></div></div>
       <div class="ep"><div class="still"><img src="../assets/bb-s2e6.jpg" alt=""></div>
-        <div class="body"><div class="et"><span class="clip1">6. Peekaboo</span></div><div class="meta">47m</div></div></div>
+        <div class="body"><div class="et clip1">6. Peekaboo</div>
+          <div class="es">47m</div>
+          <div class="ed">Jesse goes to collect a debt and finds a child.</div></div></div>
     </div>
   </div>
 </div>
-<div class="mic"><svg class="i"><use href="#i-mic"/></svg></div>
 <nav class="nav">
   <a class="on"><svg class="i"><use href="#i-home"/></svg>Home</a>
   <a><svg class="i"><use href="#i-search"/></svg>Search</a>
+  <a class="mic-slot"><span class="mic"><svg class="i"><use href="#i-mic"/></svg></span></a>
   <a><svg class="i"><use href="#i-list"/></svg>My list</a>
   <a><svg class="i"><use href="#i-tv"/></svg>TV</a>
 </nav>
