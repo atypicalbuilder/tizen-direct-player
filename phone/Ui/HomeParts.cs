@@ -303,7 +303,7 @@ namespace Direct.Phone.Ui
             title.Text = row.Title;
             title.SetPadding(Theme.Dp(c, Theme.Gutter), 0, Theme.Dp(c, Theme.Gutter), 0);
             box.AddView(title, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, 0, 0, Theme.Dp(c, 14)));
-            var scroll = new HorizontalScrollView(c) { HorizontalScrollBarEnabled = false };
+            var scroll = new RailScrollView(c);
             scroll.SetClipToPadding(false);
             var rail = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             rail.SetPadding(Theme.Dp(c, Theme.Gutter), 0, Theme.Dp(c, Theme.Gutter - 10), Theme.Dp(c, 8));

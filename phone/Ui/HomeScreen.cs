@@ -59,7 +59,7 @@ namespace Direct.Phone.Ui
             rows = new LinearLayout(c) { Orientation = Orientation.Vertical };
             content.AddView(rows, Lp.Linear(Lp.Match, Lp.Wrap));
 
-            scroll = new ScrollView(c) { VerticalScrollBarEnabled = false, FillViewport = true };
+            scroll = new PageScrollView(c) { FillViewport = true };
             scroll.AddView(content, new ViewGroup.LayoutParams(Lp.Match, Lp.Wrap));
             refresh = new SwipeRefreshLayout(c);
             refresh.SetColorSchemeColors(Theme.Text);
