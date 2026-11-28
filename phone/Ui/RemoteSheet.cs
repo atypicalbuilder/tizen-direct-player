@@ -36,8 +36,12 @@ namespace Direct.Phone.Ui
         private readonly TextView audioValue;
         private readonly LinearLayout keep;
         private readonly LinearLayout stopAfter;
+        private readonly View segThumb;
         private string artKey;
         private string logoUrl;
+        private bool? shownPlaying;
+        private bool thumbPlaced;
+        private Android.Animation.ValueAnimator thumbAnimator;
 
         public RemoteSheet(Activity c, SheetHost sheets, TvLink link, Action<string> say)
         {
@@ -134,14 +138,19 @@ namespace Direct.Phone.Ui
             panel.AddView(opts, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 18), g));
 
             // Keep playing / stop after this episode: the selected one is amber (the viewer's state).
+            // The amber thumb sits behind the segments and slides to the selected one.
+            var segFrame = new FrameLayout(c);
+            segFrame.SetPadding(Theme.Dp(c, 4), Theme.Dp(c, 4), Theme.Dp(c, 4), Theme.Dp(c, 4));
+            segFrame.Background = Theme.Rounded(Theme.Panel, Theme.Dp(c, 26), Theme.White(0.07), Theme.Dp(c, 1));
+            segThumb = new View(c) { Background = Theme.Rounded(Theme.Accent, Theme.Dp(c, 22)), Visibility = ViewStates.Invisible };
+            segFrame.AddView(segThumb, Lp.Frame(0, Theme.Dp(c, 44)));
             var seg = new LinearLayout(c) { Orientation = Orientation.Horizontal };
-            seg.SetPadding(Theme.Dp(c, 4), Theme.Dp(c, 4), Theme.Dp(c, 4), Theme.Dp(c, 4));
-            seg.Background = Theme.Rounded(Theme.Panel, Theme.Dp(c, 26), Theme.White(0.07), Theme.Dp(c, 1));
-            keep = Segment("Keep playing", () => link.SetStopAfterCurrent(false));
-            stopAfter = Segment("Stop after this episode", () => link.SetStopAfterCurrent(true));
+            keep = Segment("Keep playing", false);
+            stopAfter = Segment("Stop after this episode", true);
             seg.AddView(keep, Lp.Linear(0, Theme.Dp(c, 44), 0.42f));
             seg.AddView(stopAfter, Lp.Linear(0, Theme.Dp(c, 44), 0.58f));
-            panel.AddView(seg, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 10), g));
+            segFrame.AddView(seg, Lp.Frame(Lp.Match, Lp.Wrap));
+            panel.AddView(segFrame, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 10), g));
 
             // Power and volume: placeholders until the TV's API has them.
             var foot = new LinearLayout(c) { Orientation = Orientation.Horizontal };
@@ -196,13 +205,17 @@ namespace Direct.Phone.Ui
             var length = s.DurationMs > 0 ? Formats.Duration(s.DurationMs) : null;
             meta.Text = string.Join(Formats.Sep, new[] { episode, length }.Where(x => x != null));
             var icon = (ImageView)playPause.GetChildAt(0);
-            icon.SetImageResource(s.IsPlaying ? Resource.Drawable.ic_pause : Resource.Drawable.ic_play);
+            var image = s.IsPlaying ? Resource.Drawable.ic_pause : Resource.Drawable.ic_play;
+            if (shownPlaying != null && shownPlaying != s.IsPlaying && IsOpen) Motion.Swap(icon, () => icon.SetImageResource(image));
+            else icon.SetImageResource(image);
+            shownPlaying = s.IsPlaying;
             playPause.ContentDescription = s.IsPlaying ? "Pause" : "Play";
             next.Visibility = s.IsSeries ? ViewStates.Visible : ViewStates.Invisible;
             subtitleValue.Text = s.SelectedSubtitle < 0 ? "Off" : Formats.Track(s.SubtitleTracks.FirstOrDefault(t => t.Index == s.SelectedSubtitle));
             audioValue.Text = s.AudioTracks.Count == 0 ? "Default" : Formats.Track(s.AudioTracks.FirstOrDefault(t => t.Index == s.SelectedAudio));
             Select(keep, !s.StopAfterCurrent);
             Select(stopAfter, s.StopAfterCurrent);
+            MoveThumb(s.StopAfterCurrent ? stopAfter : keep);
             Tick();
         }
 
@@ -273,7 +286,7 @@ namespace Direct.Phone.Ui
             return opt;
         }
 
-        private LinearLayout Segment(string text, Action tap)
+        private LinearLayout Segment(string text, bool stop)
         {
             var seg = new LinearLayout(c) { Orientation = Orientation.Horizontal, Clickable = true, Focusable = true, ContentDescription = text };
             seg.SetGravity(GravityFlags.Center);
@@ -283,17 +296,56 @@ namespace Direct.Phone.Ui
             var label = Theme.NewText(c, Theme.MetaSize, 700, Theme.Meta);
             label.Text = text;
             seg.AddView(label, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, Theme.Dp(c, 6)));
-            seg.Click += (s, e) => tap();
+            seg.Click += (s, e) =>
+            {
+                if (link.Now == null || link.Now.StopAfterCurrent == stop) return;
+                Haptics.Segment(seg);
+                link.SetStopAfterCurrent(stop);
+            };
+            Motion.Press(seg, 0.97f);
             return seg;
         }
 
         private void Select(LinearLayout seg, bool selected)
         {
             var radius = Theme.Dp(c, 22);
-            seg.Background = selected ? Theme.Rounded(Theme.Accent, radius) : Theme.Pressable(new ColorDrawable(Color.Transparent), Theme.Rounded(Theme.White(0.15), radius));
+            seg.Background = selected ? null : Theme.Pressable(new ColorDrawable(Color.Transparent), Theme.Rounded(Theme.White(0.15), radius));
             seg.GetChildAt(0).Visibility = selected ? ViewStates.Visible : ViewStates.Gone;
             ((TextView)seg.GetChildAt(1)).SetTextColor(selected ? Theme.OnAccent : Theme.Meta);
             seg.Selected = selected;
+        }
+
+        /// Slides the amber thumb under the selected segment (travel on the move curve); placed directly the first time.
+        private void MoveThumb(View target)
+        {
+            if (target.Width == 0) { target.Post(() => MoveThumb(target)); return; }
+            var lp = segThumb.LayoutParameters;
+            if (!thumbPlaced || !IsOpen)
+            {
+                thumbAnimator?.Cancel();
+                segThumb.TranslationX = target.Left;
+                lp.Width = target.Width;
+                segThumb.LayoutParameters = lp;
+                segThumb.Visibility = ViewStates.Visible;
+                thumbPlaced = true;
+                return;
+            }
+            if (Math.Abs(segThumb.TranslationX - target.Left) < 1 && lp.Width == target.Width) return;
+            thumbAnimator?.Cancel();
+            float fromX = segThumb.TranslationX, toX = target.Left;
+            int fromW = lp.Width, toW = target.Width;
+            thumbAnimator = Android.Animation.ValueAnimator.OfFloat(0f, 1f);
+            thumbAnimator.SetDuration(260);
+            thumbAnimator.SetInterpolator(Theme.Move);
+            thumbAnimator.Update += (o, e) =>
+            {
+                var f = (float)e.Animation.AnimatedValue;
+                segThumb.TranslationX = fromX + (toX - fromX) * f;
+                var p = segThumb.LayoutParameters;
+                p.Width = (int)Math.Round(fromW + (toW - fromW) * f);
+                segThumb.LayoutParameters = p;
+            };
+            thumbAnimator.Start();
         }
 
         /// A list of the TV's tracks; the selected one is amber with a tick.

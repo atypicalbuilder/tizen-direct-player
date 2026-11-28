@@ -27,7 +27,10 @@ namespace Direct.Phone.Ui
         private readonly FrameLayout button;
         private readonly View spinner;
         private readonly ProgressLine progress;
+        private readonly LinearLayout text;
         private string thumbUrl;
+        private bool? shownPlaying;
+        private int shownMode = -1;
 
         public TvBar(Context c)
         {
@@ -55,7 +58,7 @@ namespace Direct.Phone.Ui
             thumbFrame.AddView(thumbIcon, Lp.Frame(Theme.Dp(c, 22), Theme.Dp(c, 22), GravityFlags.Center));
             row.AddView(thumbFrame, Lp.Linear(Theme.Dp(c, 78), Theme.Dp(c, 44)));
 
-            var text = new LinearLayout(c) { Orientation = Orientation.Vertical };
+            text = new LinearLayout(c) { Orientation = Orientation.Vertical };
             var nameRow = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             nameRow.SetGravity(GravityFlags.CenterVertical);
             dot = Widgets.LiveDot(c, false);
@@ -98,6 +101,8 @@ namespace Direct.Phone.Ui
             view.ContentDescription = null;
             if (play != null && play.Step != PlayStep.Playing && play.Step != PlayStep.Failed)
             {
+                Mode(0);
+                shownPlaying = null;
                 now.SetTextColor(Theme.Text);
                 now.Text = play.Text;
                 spinner.Visibility = ViewStates.Visible;
@@ -106,15 +111,22 @@ namespace Direct.Phone.Ui
             }
             if (session != null)
             {
+                Mode(1);
                 SetThumb(Artwork.Backgrounds(session, link.Snapshot));
                 button.Visibility = ViewStates.Visible;
-                Widgets.SetIcon(button, session.IsPlaying ? Resource.Drawable.ic_pause : Resource.Drawable.ic_play);
+                var playing = session.IsPlaying;
+                var icon = playing ? Resource.Drawable.ic_pause : Resource.Drawable.ic_play;
+                if (shownPlaying != null && shownPlaying != playing) Motion.Swap(button.GetChildAt(0), () => Widgets.SetIcon(button, icon));
+                else Widgets.SetIcon(button, icon);
+                shownPlaying = playing;
                 button.ContentDescription = session.IsPlaying ? "Pause" : "Play";
                 progress.Visibility = ViewStates.Visible;
                 view.ContentDescription = "Open the remote";
                 Tick(link);
                 return;
             }
+            Mode(2 + (int)link.State);
+            shownPlaying = null;
             SetThumb(null);
             now.SetTextColor(Theme.Text);
             switch (link.State)
@@ -139,6 +151,19 @@ namespace Direct.Phone.Ui
                     now.Text = "This phone's key was refused";
                     break;
             }
+        }
+
+        /// A new kind of content (starting, playing, a link state) fades in rather than snapping.
+        private void Mode(int mode)
+        {
+            if (mode == shownMode) return;
+            var first = shownMode < 0;
+            shownMode = mode;
+            if (first) return;
+            text.Animate().Cancel();
+            text.Alpha = 0;
+            text.TranslationX = Theme.Dp(c, 6);
+            text.Animate().Alpha(1).TranslationX(0).SetDuration(220).SetInterpolator(Theme.Move).Start();
         }
 
         /// Moves the time and the progress line on between status answers.
