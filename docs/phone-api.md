@@ -17,7 +17,8 @@ the same time. If either side needs a change, edit this document first, then bot
 | Unsigned | `GET /hello` on the LAN API only (see 3); everything else is signed |
 
 The LAN listener is a second `ApiHttpServer` (its own `MiniHttpServer`, its own connection limit), built from
-`MiniHttpServer.FromPrefix("http://+:45552/")`. Never `HttpListener` (see `AGENTS.md`).
+`MiniHttpServer.FromPrefix("http://+:45552/")` by `ApiHttpServer.ForLan`. Never `HttpListener` (see `AGENTS.md`). The
+TV opens it only when its embedded key file has at least one `lan` key, so public builds keep port 45552 closed.
 
 ## 2. Keys and signing
 
@@ -34,7 +35,9 @@ The LAN listener is a second `ApiHttpServer` (its own `MiniHttpServer`, its own 
   - The loopback listener keeps accepting every key, as today.
 - **The owner's built-in key** (no pairing, see `docs/phone-companion.md`):
   - `scripts/phone-key.sh` adds a `phone-owner` entry with `lan: true` and a fresh 32-byte secret to the untracked
-    `artifacts/ru7100-api-keys.json` (mode 600), unless one exists.
+    `artifacts/ru7100-api-keys.json` (mode 600), unless one exists. It finds `artifacts/` as `scripts/tv-dev.sh`
+    does (`RU7100_ARTIFACTS`, else the main checkout's), keeps the other keys, prints no secret, and stops when the
+    key file does not exist yet (the TV build scripts create it with the agent keys).
   - The TV package already embeds that file (`scripts/package-probe.sh`, `-p:ApiKeysPath`).
   - The phone build embeds the same entry: its id and secret only, through `-p:PhoneKeyPath`. A build without it has
     no key and shows "Not paired".
@@ -50,9 +53,14 @@ The answer must be cheap and reveal nothing private:
 ```
 
 - `platform` is `tizen` or `android`.
-- `name` is the TV's own name when the platform gives one, else "TV".
-- `mac` is optional (null when the platform doesn't expose it). The phone also reads it from Samsung's
-  `GET http://<tv>:8001/api/v2/` (`device.wifiMac`).
+- `version` is the installed package's version, or null when it cannot be read.
+- `name` is the TV's own name when the platform gives one, else "TV". Tizen needs a platform-level privilege for the
+  device name, so the Samsung answers "TV"; the phone can take `device.name` from Samsung's 8001 answer instead.
+  Android TV gives the name from its settings.
+- `mac` is always present and may be null when the platform doesn't expose it. Tizen reports the MAC of the interface
+  that carries the LAN (read through .NET's `NetworkInterface`; not yet checked on the RU7100); Android hides it from
+  apps, so it is null there. The phone also reads it from Samsung's `GET http://<tv>:8001/api/v2/`
+  (`device.wifiMac`).
 - The phone looks for the TV in this order:
   1. the cached address;
   2. probing every host of its own /24 subnet on port 45552 with a 400 ms timeout, up to 64 at once;
@@ -80,7 +88,7 @@ The phone key's scopes are `playback` and `library`.
 
 A long poll that drives the now-playing notification and the TV bar without the phone polling.
 
-- **Args:** `{"sinceSeq": <int, optional>, "timeoutMs": <int, default 20000, 1000-25000>}`.
+- **Args:** `{"sinceSeq": <int >= 0, optional>, "timeoutMs": <int, default 20000, 1000-25000>}`.
 - **Result:** `{"seq": <int>, "playback": <the same object as status.playback>}`.
 - **Behaviour:**
   - it returns at once when `sinceSeq` is missing or differs from the current `seq`;
@@ -89,12 +97,15 @@ A long poll that drives the now-playing notification and the TV bar without the 
   - a session starts or ends;
   - a player state change (playing, paused, buffering, ended, error);
   - a change of video or episode;
-  - a seek (a position jump of more than 5 s);
+  - a seek (a position jump of more than 5 s): the position is more than 5 s away from where steady playback since
+    the last status would have put it, so a stall the player did not report counts too, and the phone's estimate is
+    corrected;
   - an audio or subtitle change;
   - a binge, stop-after or queue change.
 
   Plain position progress does not count. The phone moves the position forward itself from `positionMs` and the
-  time it received the answer, while `state` is playing.
+  time it received the answer, while `state` is playing. Several changes close together may show as one step, or as
+  more than one; the phone only compares `seq` for equality (it restarts with each app run).
 - The phone keeps one `status.wait` open while it shows the now-playing notification or the app is open. On an error
   it waits 2 s and retries; after 3 failures it treats the TV as unreachable.
 
@@ -129,25 +140,45 @@ What the phone learns from the TV: the Home it should show, and what is playing.
   - `action` says what the phone's main button does.
   - Absent fields are omitted.
   - Image URLs are the TV's own (Cinemeta and friends), with no rewriting.
-- **Rows** follow the TV's Home rules: Continue watching ordered by latest activity, the `FollowingWindow` rule for
-  new episodes, and so on. Empty rows are omitted.
+- **Rows** follow the TV's Home rules, in this order; empty rows are omitted:
+  - `continue`: Continue watching in the TV's order (latest activity, with the `FollowingWindow` rule for new
+    episodes), with its labels;
+  - `new`: shows with new episodes that are not in Continue watching (those carry their label there), then shows
+    with an episode due within a week;
+  - `your-shows`: the TV's "Your shows: new and coming up" row, its reasons as badges;
+  - `foryou`: the TV's other recommendation rows, in their order, hidden titles left out, up to 40 titles.
+- **`action` by row:** `continue` is `resume` (stopped part-way) or `play` (the next episode is up); `new` is `play`
+  for an episode that is out and `open` for one still to come; `your-shows` is `open`; `foryou` is `play`.
+  `episodeTitle` and `released` (ISO UTC, `2026-11-28T08:00:00Z`) come with `new` and episode hero tiles, where the TV
+  has the episode's metadata; `progress` and `remainingMs` with titles stopped part-way.
 - **`hero` is picked by the first rule that matches** (`docs/phone-companion.md`, Screens):
   1. `new-episode`: a new episode of a followed show, newest first;
   2. `continue`: the most recent Continue watching title;
   3. `out-today`: an episode of the viewer's shows out today;
   4. `for-you`: the top recommendation.
 
-  The title playing on the TV right now is never the hero (it is in `nowPlaying`). The rule lives in a pure, unit
-  tested `core/` function (`HomeHero.Pick`), so the phone can run the same code later when the TV is off.
-- **`version`** is a stable hash of everything above except `generatedAt` and `nowPlaying`.
+  A `new-episode` hero points at the first new episode (`play`), as the TV's New episodes card does, even when the
+  viewer stopped part-way through an earlier one; that show's `continue` card still resumes it. A `continue` hero is
+  that title's Continue watching card.
+
+  The title playing on the TV right now is never the hero (it is in `nowPlaying`): a rule whose best title is
+  playing moves to its next title before the next rule. "Today" is the calendar day in the TV's time zone, and "the
+  top recommendation" is the first title of `foryou`. The hero tile's `badge` says why it was picked ("New Episode" or
+  "New Season", "Continue", "Next episode · today", "For you"). `hero` is null when no rule matches. The rule lives
+  in a pure, unit tested `core/` function (`HomeHero.Pick`), so the phone can run the same code later when the TV is
+  off.
+- **`nowPlaying`** is `status.playback` while a session is active (`active: true`), and null when nothing plays.
+- **`version`** is a stable hash (32 hex characters) of everything above except `generatedAt` and `nowPlaying`.
 
 ### 4.3 `feedback.record` (new; scope library)
 
 What the viewer does on the phone feeds the same taste profile as on the TV.
 
 - **Args:** `{"titleId": "tt…", "type": "series"|"movie", "kind": "thumbs_up"|"thumbs_down"|"not_interested"}`.
+  `titleId` and `kind` are required; `type` is optional and checked when present. A bad value is a 400.
 - **Result:** `{"recorded": true}`.
-- It is written through the TV's existing `IFeedbackSink`, just as the TV's Rate dialog does. My list stays
+- It is written through the TV's existing `IFeedbackSink`, just as the TV's Rate dialog does, and the TV's Home then
+  reloads its recommendation rows, so a title hidden on the phone leaves the TV at once. My list stays
   `library.add` / `library.remove`.
 
 ## 5. Waking the TV and opening the app (phone side, Samsung's own API)

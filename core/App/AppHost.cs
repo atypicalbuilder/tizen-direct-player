@@ -215,6 +215,13 @@ namespace Ru7100.Core.App
                     return Task.FromResult<object>(new { total = timeline.Count, entries = timeline.Lines(max, kind) });
                 }));
             Session.StatusChanged += OnStatus;
+
+            // ---- phone companion (docs/phone-api.md): status.wait, sync.snapshot, feedback.record ----
+            PlaybackChanges = new PlaybackSequence(Session, platform.Clock, platform.Player);
+            owned.Add(PlaybackChanges);
+            SyncSnapshot = new SyncSnapshotBuilder(Library, Catalog, Ui.Recommendations as IRecommendationRowsFeed, PlaybackCommands, now,
+                () => Ru7100.Core.Ui.Tr.Code);
+            PhoneApi.Register(Router, PlaybackCommands, PlaybackChanges, SyncSnapshot, Feedback, () => Ui.NotifyRecommendationsChanged());
         }
 
         public IKeyValueStore Store { get; }
@@ -241,6 +248,10 @@ namespace Ru7100.Core.App
         public UiServices Ui { get; }
         public ApiRouter Router { get; }
         public IFeedbackSink FeedbackSink => Feedback;
+        /// The playback change counter behind status.wait.
+        public PlaybackSequence PlaybackChanges { get; }
+        /// The phone's Home (sync.snapshot).
+        public SyncSnapshotBuilder SyncSnapshot { get; }
 
         /// Loads persisted state (settings, Stremio sign-in, library cache and outbox, unfinished session).
         /// Each step is independent: a failure is logged and the app starts with what it has.

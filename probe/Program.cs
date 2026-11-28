@@ -41,6 +41,8 @@ namespace Ru7100Probe
         private TvUiHost ui;
         private Ru7100Probe.Trailer.TizenTrailerPlayer trailers;
         private ApiHttpServer api;
+        /// The phone companion's listener on the LAN (port 45552, lan keys only); null without a lan key.
+        private ApiHttpServer lan;
 
         private static string tracePath;
 
@@ -510,6 +512,7 @@ namespace Ru7100Probe
             lifetime.Cancel();
             try { soakTimer?.Dispose(); } catch (Exception) { }
             try { api?.Dispose(); } catch (Exception) { }
+            try { lan?.Dispose(); } catch (Exception) { }
             if (app != null)
             {
                 // Save the session (it stays restorable) and flush pending writes. Bounded: a start in progress may hold
@@ -735,12 +738,48 @@ namespace Ru7100Probe
                 api.Log += line => Tizen.Log.Info(LogTag, "api: " + line);
                 api.Start();
                 Trace("agent API on " + ApiPrefix + " (" + keys.Count + " keys)");
+                if (keys.Any(k => k.Lan))
+                    StartLan(keys);
             }
             catch (Exception error)
             {
                 api = null;
                 Trace("agent API unavailable: " + error);
             }
+        }
+
+        /// The phone's listener (docs/phone-api.md): the same router on every interface, lan keys only, plus the unsigned
+        /// GET /hello. Its own try: a port it cannot bind never takes the loopback API down. The device name needs a
+        /// platform-level privilege on Tizen, so /hello says "TV"; the MAC comes from the runtime's NetworkInterface.
+        private void StartLan(System.Collections.Generic.IReadOnlyList<ApiKey> keys)
+        {
+            try
+            {
+                var hello = LanHello.Create(LanHello.Tizen, ReadManifestVersion(), null, LanHello.ReadMac());
+                var server = ApiHttpServer.ForLan(app.Router, keys, () => hello);
+                server.Log += line => Tizen.Log.Info(LogTag, "lan: " + line);
+                server.Start();
+                lan = server;
+                Trace("phone API on " + ApiHttpServer.LanPrefix + " (" + keys.Count(k => k.Lan) + " lan keys, mac " + (hello.Mac == null ? "unknown" : "known") + ")");
+            }
+            catch (Exception error)
+            {
+                lan = null;
+                Trace("phone API unavailable: " + error.Message);
+            }
+        }
+
+        /// The package version from the installed tizen-manifest.xml (in the package root, the parent of res/), or null.
+        private string ReadManifestVersion()
+        {
+            try
+            {
+                var root = Path.GetDirectoryName(DirectoryInfo.Resource.TrimEnd('/'));
+                var text = File.ReadAllText(Path.Combine(root, "tizen-manifest.xml"));
+                var match = System.Text.RegularExpressions.Regex.Match(text, "<manifest\\b[^>]*?\\sversion=\"([^\"]+)\"");
+                return match.Success ? match.Groups[1].Value : null;
+            }
+            catch (Exception) { return null; }
         }
 
         /// The Sintel probe kept its runs and position here; the app does not use them.

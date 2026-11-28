@@ -21,22 +21,28 @@ namespace Ru7100.Core.Api
 
     public sealed class ApiKey
     {
-        public ApiKey(string id, byte[] secret, IEnumerable<string> scopes)
+        /// lan: the key also works on the LAN listener (phone keys, docs/phone-api.md). A lan key never has admin.
+        public ApiKey(string id, byte[] secret, IEnumerable<string> scopes, bool lan = false)
         {
             if (string.IsNullOrEmpty(id)) throw new ArgumentException("Key id is required", nameof(id));
             if (secret == null || secret.Length < 32) throw new ArgumentException("Key secret must be at least 32 bytes", nameof(secret));
             var list = (scopes ?? Enumerable.Empty<string>()).Distinct().ToList();
             if (list.Count == 0 || list.Any(s => !ApiScopes.IsKnown(s))) throw new ArgumentException("Key scopes must be known scope names", nameof(scopes));
+            if (lan && list.Contains(ApiScopes.Admin)) throw new ArgumentException("A lan key must not have the admin scope", nameof(scopes));
             Id = id;
             Secret = (byte[])secret.Clone();
             Scopes = list;
+            Lan = lan;
         }
 
         public string Id { get; }
         public byte[] Secret { get; }
         public IReadOnlyCollection<string> Scopes { get; }
+        /// Accepted by the LAN listener too. The loopback listener accepts every key, lan or not.
+        public bool Lan { get; }
 
         /// {"keys":[{"id":"agent","secret":"<base64, >=32 bytes>","scopes":["playback","library"]}]}
+        /// A phone key adds "lan": true (absent means false); a lan key that lists admin fails the whole file.
         public static IReadOnlyList<ApiKey> ParseKeyFile(string json)
         {
             var root = ApiJson.Parse(json) as JObject;
@@ -45,7 +51,11 @@ namespace Ru7100.Core.Api
             foreach (var entry in keys.OfType<JObject>())
             {
                 var scopes = (entry["scopes"] as JArray)?.Select(s => (string)s) ?? Enumerable.Empty<string>();
-                result.Add(new ApiKey((string)entry["id"], Convert.FromBase64String((string)entry["secret"] ?? ""), scopes));
+                var lan = entry["lan"];
+                if (lan != null && lan.Type != JTokenType.Boolean && lan.Type != JTokenType.Null)
+                    throw new FormatException("Key field lan must be true or false");
+                var isLan = lan != null && lan.Type == JTokenType.Boolean && (bool)lan;
+                result.Add(new ApiKey((string)entry["id"], Convert.FromBase64String((string)entry["secret"] ?? ""), scopes, isLan));
             }
             if (result.Select(k => k.Id).Distinct(StringComparer.Ordinal).Count() != result.Count)
                 throw new FormatException("Key ids must be unique");

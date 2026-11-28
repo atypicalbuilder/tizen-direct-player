@@ -10,6 +10,7 @@
 // Ports this process opens (all but the torrent ports on loopback only):
 //   45550       torrent media endpoint for the player (TorrentMediaServer on MiniHttpServer; 127.0.0.1 and ::1)
 //   45551       agent API (only when the package embeds API keys)
+//   45552       the phone companion's API on every interface (only when an embedded key is a lan key; docs/phone-api.md)
 //   27492, 29317 or 31846 (the first free; IPv6 TCP may take the next port up): torrent TCP/uTP/DHT listen ports,
 //               mapped on the router with UPnP / NAT-PMP when one answers
 using System;
@@ -62,6 +63,8 @@ namespace Ru7100.Droid.App
         private static AppHost app;
         private static AndroidDispatcher dispatcher;
         private static ApiHttpServer api;
+        /// The phone companion's listener on the LAN (port 45552, lan keys only); null without a lan key.
+        private static ApiHttpServer lan;
         private static LaunchSoundPlayer launchSound;
         private static WifiManager.MulticastLock multicast;
         private static readonly UiDevToolsProxy devTools = new UiDevToolsProxy();
@@ -471,12 +474,53 @@ namespace Ru7100.Droid.App
                 server.Start();
                 api = server;
                 Trace("agent API on " + ApiPrefix + " (" + keys.Count + " keys)");
+                if (keys.Any(k => k.Lan))
+                    StartLan(keys);
             }
             catch (Exception error)
             {
                 api = null;
                 Trace("agent API unavailable: " + error);
             }
+        }
+
+        /// The phone's listener (docs/phone-api.md): the same router on every interface, lan keys only, plus the unsigned
+        /// GET /hello. Its own try: a port it cannot bind never takes the loopback API down. Android hides the MAC from
+        /// apps (null in /hello); the name is the device name from Settings.
+        private static void StartLan(IReadOnlyList<ApiKey> keys)
+        {
+            try
+            {
+                var hello = LanHello.Create(LanHello.Android, PackageVersion(), DeviceName(), LanHello.ReadMac());
+                var server = ApiHttpServer.ForLan(app.Router, keys, () => hello);
+                server.Log += line => AppLog.Write("lan: " + line);
+                server.Start();
+                lan = server;
+                Trace("phone API on " + ApiHttpServer.LanPrefix + " (" + keys.Count(k => k.Lan) + " lan keys)");
+            }
+            catch (Exception error)
+            {
+                lan = null;
+                Trace("phone API unavailable: " + error.Message);
+            }
+        }
+
+        private static string PackageVersion()
+        {
+            try
+            {
+#pragma warning disable CA1422, CS0618   // GetPackageInfo(string, int): the flags overload replaces it only on API 33+
+                return appContext.PackageManager?.GetPackageInfo(appContext.PackageName, 0)?.VersionName;
+#pragma warning restore CA1422, CS0618
+            }
+            catch (Exception) { return null; }
+        }
+
+        /// The name the viewer gave the TV (Settings > Device > About), when the system keeps one.
+        private static string DeviceName()
+        {
+            try { return Android.Provider.Settings.Global.GetString(appContext.ContentResolver, "device_name"); }
+            catch (Exception) { return null; }
         }
 
         // ---------------- multicast (UPnP / NAT-PMP discovery on Wi-Fi) ----------------
