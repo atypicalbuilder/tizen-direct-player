@@ -257,6 +257,11 @@ function textHtml(n) {
     return '<span dir=auto style=' + JSON.stringify(st) + '>' + esc(l) + '</span>';
   }).join('<br>');
 }
+// A picture that failed to load: the server checks it, and a not-found answer makes layouts use the next picture
+// (UiMissingImages), as the TV's image cache does.
+const ruReported = new Set();
+window.ruReportMissing = url => { if (!url || ruReported.has(url)) return; ruReported.add(url); fetch('/missing-image', { method: 'POST', body: url }).catch(() => {}); };
+
 // Rich text (UiNode.Runs, styled subtitles; rules in UiRichText): one span per visual line (its own direction for
 // per-line nodes, the node's backing) holding one span per run piece. Same CSS as UiHtml.RunCss. Fields left out of the
 // JSON are 0, false or none.

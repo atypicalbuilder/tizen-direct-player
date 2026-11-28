@@ -517,7 +517,11 @@ namespace Ru7100.Core.Ui
         /// "small"). The TV prefetches exactly this URL, and a popped card grows the same file before its sharper
         /// art fades in over it.
         internal static string HomeCardArt(TileStyle style, Tile tile) =>
-            style == TileStyle.Landscape ? UiFormat.ArtAtWidth(tile.Image ?? tile.Poster, LandCardArtW) : UiFormat.CardPoster(tile.Poster);
+            style == TileStyle.Landscape ? UiFormat.ArtAtWidth(LandscapeArt(tile), LandCardArtW) : UiFormat.CardPoster(tile.Poster);
+
+        /// A landscape card's picture: the tile's own (an episode still or the show's art), else the show's art, else its
+        /// poster, skipping pictures the host said don't exist (a new episode often has no still yet).
+        internal static string LandscapeArt(Tile tile) => UiMissingImages.FirstAvailable(tile.Image, UiFormat.CardArtFor(tile.Id), tile.Poster);
 
         /// Landscape card: episode still or background art, the title logo over a bottom scrim, labels and progress.
         private static void Landscape(UiFrame f, string key, int x, int y, Tile tile, bool focused)
@@ -534,7 +538,11 @@ namespace Ru7100.Core.Ui
                 FocusDecor(f, key, x, y, w, h);
             }
             f.Box(key + ":ph", x, y, w, h, UiTheme.Placeholder).R(UiTheme.RadiusCard);
-            Line(f, key + ":alt", x + 20, y + h - UiScale.LineH(UiScale.Secondary) - 16, w - 40, tile.Title, UiScale.Secondary, UiTheme.Text, true);
+            // The card names its title once: with the logo when there is one, else in text under the art (seen while the
+            // art loads or when there is none). Never both, which overlapped when a still was missing.
+            var logoShown = tile.Logo != null && !tile.ArtHasTitle && !UiMissingImages.IsMissing(tile.Logo);
+            if (!logoShown)
+                Line(f, key + ":alt", x + 20, y + h - UiScale.LineH(UiScale.Secondary) - 16, w - 40, tile.Title, UiScale.Secondary, UiTheme.Text, true);
             var art = f.Image(key + ":art", x, y, w, h, HomeCardArt(TileStyle.Landscape, tile));
             if (art != null)
             {
@@ -543,7 +551,7 @@ namespace Ru7100.Core.Ui
             }
             if (tile.ServiceCard?.Service != null)
                 ServiceCardFace(f, key, x, y, w, h, tile);
-            if (tile.Logo != null && art != null && !tile.ArtHasTitle)   // over art only: without art the card names its title in text
+            if (logoShown)
             {
                 f.VerticalGradient(key + ":scrim", x, y + h / 2, w, h - h / 2, "#000000", 0, 200).R(UiTheme.RadiusCard);
                 var logo = f.Image(key + ":logo", x + 20, y + h - 112, (int)(w * 0.55), 80, tile.Logo);   // clear of the progress bar
@@ -984,7 +992,7 @@ namespace Ru7100.Core.Ui
             var extras = vm.ExtrasFor(e.Video);
             // One width for the compact thumbnail and the expanded still (the same object grows; a second URL would
             // reload it on every focus move): w500 covers the 400 px expanded still instead of a 780 px file.
-            var still = UiFormat.ArtAtWidth(extras?.Thumbnail ?? UiFormat.EpisodeStill(vm.Id, e.Video.Season, e.Video.Episode), StillW);
+            var still = UiFormat.ArtAtWidth(UiMissingImages.FirstAvailable(extras?.Thumbnail ?? UiFormat.EpisodeStill(vm.Id, e.Video.Season, e.Video.Episode), UiFormat.CardArtFor(vm.Id)), StillW);
             int imageW = expanded ? StillW : ThumbW, imageH = expanded ? StillH : ThumbH;
             var imageY = expanded ? y + 20 : y + (h - ThumbH) / 2;
             f.Image(key + ":still", x, imageY, imageW, imageH, still, UiTheme.Placeholder);

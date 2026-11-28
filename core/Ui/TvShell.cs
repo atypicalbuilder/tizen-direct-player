@@ -440,6 +440,7 @@ namespace Ru7100.Core.Ui
         public static RemoteKey Logical(RemoteKey key) => key == RemoteKey.Left ? RemoteKey.Right : key == RemoteKey.Right ? RemoteKey.Left : key;
 
         private int languageVersion = Tr.Version;
+        private long missingImagesVersion = UiMissingImages.Version;
 
         public void Tick()
         {
@@ -447,6 +448,11 @@ namespace Ru7100.Core.Ui
             if (languageVersion != Tr.Version)
             {
                 languageVersion = Tr.Version;   // the language changed (possibly from a worker at start-up): repaint
+                MarkChanged();
+            }
+            if (missingImagesVersion != UiMissingImages.Version)
+            {
+                missingImagesVersion = UiMissingImages.Version;   // a picture turned out not to exist: lay out with the next one
                 MarkChanged();
             }
             if (Toast != null && now >= toastUntilMs)

@@ -76,7 +76,12 @@ namespace Ru7100.Core.Ui
 
             f.Shadow(key + ":shadow", c.X, c.Y, c.W, c.H, UiTheme.RadiusCard);   // soft lift, mostly below
             f.Box(key + ":ph", c.X, c.Y, c.W, c.H, CardPanel).R(UiTheme.RadiusCard);
-            Line(f, key + ":alt", c.X + CardPad, c.Y + c.VideoH - UiScale.LineH(UiScale.Heading) - 20, c.W - 2 * CardPad, tile.Title, UiScale.Heading, UiTheme.Text, true);
+            // The title once: its logo when there is one, else text (seen while the art loads or when there is none).
+            var logoUrl = landscape ? tile.Logo : extras?.Logo ?? UiFormat.LogoFor(tile.Id);
+            if (UiMissingImages.IsMissing(logoUrl))
+                logoUrl = null;
+            if (logoUrl == null)
+                Line(f, key + ":alt", c.X + CardPad, c.Y + c.VideoH - UiScale.LineH(UiScale.Heading) - 20, c.W - 2 * CardPad, tile.Title, UiScale.Heading, UiTheme.Text, true);
             if (landscape)
             {
                 var cardArt = HomeCardArt(TileStyle.Landscape, tile);
@@ -84,7 +89,8 @@ namespace Ru7100.Core.Ui
                 // The row card's art is card-sized (480x270 art, a w500 still); grown to the popped size it would be
                 // soft, so sharper art fades in over it once focus has rested: the title's full backdrop (the
                 // billboard shows the same file, so it is already decoded) or the full-size still.
-                var sharpUrl = UiFormat.IsCardArt(tile.Image) ? UiFormat.BackgroundFor(tile.Id) : cardArt != (tile.Image ?? tile.Poster) ? tile.Image ?? tile.Poster : null;
+                var source = LandscapeArt(tile);
+                var sharpUrl = UiFormat.IsCardArt(source) ? UiFormat.BackgroundFor(tile.Id) : cardArt != source ? source : null;
                 if (sharpUrl != null)
                 {
                     var sharp = CardStill(f, key + ":card-art", c, sharpUrl, 0.5);
@@ -122,7 +128,6 @@ namespace Ru7100.Core.Ui
 
             var over = f.Nodes.Count;
             f.VerticalGradient(key + ":scrim", c.X, c.Y + c.VideoH / 2, c.W, c.VideoH - c.VideoH / 2, "#000000", 0, 200);
-            var logoUrl = landscape ? tile.Logo : extras?.Logo ?? UiFormat.LogoFor(tile.Id);
             var logo = f.Image(key + (landscape ? ":logo" : ":card-logo"), c.X + CardPad, c.Y + c.VideoH - 24 - 96, (int)(c.W * 0.5), 96, logoUrl);
             if (logo != null)
             {

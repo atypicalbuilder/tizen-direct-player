@@ -344,7 +344,7 @@ namespace Ru7100.Core.Ui
             var h = NextCardH;
             f.Shadow(key + ":shadow", x, y, w, h, UiTheme.RadiusPanel);
             f.Box(key + ":bg", x, y, w, h, UiTheme.Panel + "F5").R(UiTheme.RadiusPanel);
-            f.Image(key + ":still", x + pad, y + pad, w - 2 * pad, NextStillH, extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, next.Season, next.Episode), UiTheme.Placeholder);
+            f.Image(key + ":still", x + pad, y + pad, w - 2 * pad, NextStillH, UiMissingImages.FirstAvailable(extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, next.Season, next.Episode), UiFormat.CardArtFor(meta?.Summary?.Id)), UiTheme.Placeholder);
             var ty = y + pad + NextStillH + 12;
             Line(f, key + ":heading", x + pad, ty, w - 2 * pad, heading ?? Tr.T("player.row.next-episode", "Next episode"), UiScale.Meta, UiTheme.TextDim);
             Line(f, key + ":title", x + pad, ty + UiScale.LineH(UiScale.Meta), w - 2 * pad, UiFormat.EpisodeColon(next) + " · " + (next.Title ?? Tr.F("details.episode-n", "Episode {0}", next.Episode)), UiScale.Prose, bold: true);
@@ -427,7 +427,7 @@ namespace Ru7100.Core.Ui
                 var extras = vm.ExtrasFor(v);
                 f.Box(key + ":bg", x, ry, w, rowH - SheetRowGap, focused ? UiTheme.FocusRow : "#FFFFFF00").R(UiTheme.RadiusRow).MoveMs = 150;
                 var sy = ry + (rowH - SheetRowGap - stillH) / 2;
-                f.Image(key + ":still", x + 12, sy, stillW, stillH, UiFormat.ArtAtWidth(extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, v.Season, v.Episode), stillW), UiTheme.Placeholder);
+                f.Image(key + ":still", x + 12, sy, stillW, stillH, UiFormat.ArtAtWidth(UiMissingImages.FirstAvailable(extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, v.Season, v.Episode), UiFormat.CardArtFor(meta?.Summary?.Id)), stillW), UiTheme.Placeholder);
                 // Watch state as on the title page: amber progress along the still's foot, a tick before a watched title.
                 var progress = vm.EpisodeProgress(v);
                 if (progress > 0)

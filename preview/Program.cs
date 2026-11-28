@@ -175,6 +175,14 @@ namespace Ru7100.Preview
                         await Task.Delay(15).ConfigureAwait(false);
                     Write(response, "application/json", State());
                 }
+                else if (request.HttpMethod == "POST" && path == "/missing-image")
+                {
+                    string url;
+                    using (var reader = new System.IO.StreamReader(request.InputStream))
+                        url = await reader.ReadToEndAsync().ConfigureAwait(false);
+                    Write(response, "text/plain", "ok");
+                    _ = CheckMissingImageAsync(url);
+                }
                 else if (request.HttpMethod == "POST" && path == "/video-report")
                 {
                     string body;
@@ -321,6 +329,26 @@ namespace Ru7100.Preview
                 {
                 }
             }
+        }
+
+        private static readonly System.Net.Http.HttpClient ImageCheck = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+
+        /// A picture the page could not load: a "not found" from its host makes layouts use the next picture
+        /// (UiMissingImages), as the TV's image cache does. Network trouble is not reported.
+        private static async Task CheckMissingImageAsync(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.Ordinal))
+                return;
+            try
+            {
+                using (var answer = await ImageCheck.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                {
+                    var code = (int)answer.StatusCode;
+                    if (code == 404 || code == 410)
+                        UiMissingImages.Report(url);
+                }
+            }
+            catch (Exception) { }
         }
 
         /// Same-origin proxy for the torrent engine's loopback stream (range requests pass through).

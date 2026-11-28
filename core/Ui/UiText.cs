@@ -281,7 +281,10 @@ function ruFitLogo(img) {
 }
 function ruLogoError(img) {
   if (img.crossOrigin) { const src = img.getAttribute('src'); img.removeAttribute('crossorigin'); img.src = ''; img.src = src; }
-  else img.style.visibility = 'hidden';
+  else {
+    img.style.visibility = 'hidden';
+    if (window.ruReportMissing) ruReportMissing(img.getAttribute('src'));   // the live preview asks its server to check it
+  }
 }
 </script>";
 
