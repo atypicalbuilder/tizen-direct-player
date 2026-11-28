@@ -62,6 +62,34 @@ abstract class BaseCheckAppFunctionService : AppFunctionService() {
      */
     @AppFunctionDeclaration(isDescribedByKDoc = true)
     suspend fun functionCallingTest(): CheckReport = CheckReport(Checks.functionCalling().joinToString("\n"))
+
+    /**
+     * Reads the TV's name, model, MAC and power state from Samsung's own API on the home network.
+     *
+     * @return The TV's details, or why it didn't answer.
+     */
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    suspend fun tvInfo(): CheckReport = CheckReport(Checks.tvInfo(BuildConfig.TV_HOST).joinToString("\n"))
+
+    /**
+     * Wakes the TV with Wake-on-LAN and reports how long its network took to come up.
+     *
+     * @return What happened, with timings.
+     */
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    suspend fun wakeTv(): CheckReport {
+        val lines = mutableListOf<String>()
+        Checks.wakeTv(BuildConfig.TV_HOST, BuildConfig.TV_MAC) { lines += it }
+        return CheckReport(lines.joinToString("\n"))
+    }
+
+    /**
+     * Asks the TV to open the Direct app and reports the TV's answer.
+     *
+     * @return What happened, with timings.
+     */
+    @AppFunctionDeclaration(isDescribedByKDoc = true)
+    suspend fun openDirect(): CheckReport = CheckReport(Checks.openApp(BuildConfig.TV_HOST, BuildConfig.TV_APP_ID).joinToString("\n"))
 }
 
 /** A download that outlives the call that started it (it runs in the app's process). */
