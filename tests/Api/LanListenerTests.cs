@@ -148,7 +148,7 @@ namespace Ru7100.Tests.Api
         [Fact]
         public void MacIsFormattedOrNull()
         {
-            Assert.Equal("D0:D0:03:6B:24:18", LanHello.FormatMac(new byte[] { 0xD0, 0xD0, 0x03, 0x6B, 0x24, 0x18 }));
+            Assert.Equal("AA:BB:CC:00:11:22", LanHello.FormatMac(new byte[] { 0xAA, 0xBB, 0xCC, 0x00, 0x11, 0x22 }));
             Assert.Null(LanHello.FormatMac(new byte[6]));
             Assert.Null(LanHello.FormatMac(new byte[] { 0x02, 0, 0, 0, 0, 0 }));   // Android's placeholder
             Assert.Null(LanHello.FormatMac(new byte[] { 1, 2, 3 }));

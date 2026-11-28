@@ -26,7 +26,7 @@ namespace Ru7100.Core.Api
         public string Platform { get; set; }
         /// The TV's own name when the platform gives one cheaply, else "TV".
         public string Name { get; set; } = DefaultName;
-        /// "D0:D0:03:6B:24:18", or null when it cannot be read.
+        /// "AA:BB:CC:00:11:22", or null when it cannot be read.
         public string Mac { get; set; }
 
         public static LanHello Create(string platform, string version, string name, string mac) => new LanHello
