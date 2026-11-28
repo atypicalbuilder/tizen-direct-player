@@ -313,6 +313,28 @@ namespace Ru7100.Tests.App
         }
 
         [Fact]
+        public async Task SteadyPlaybackThroughTheSessionKeepsSeqAndASeekMovesIt()
+        {
+            using (var rig = new Rig())
+            {
+                await rig.Api("playback.play", new { query = Followed, season = 1, episode = 3, confirmed = true });
+                rig.Player.DurationMs = 2_400_000;
+                rig.Player.PositionMs = 10_000;
+                await rig.App.Session.TickAsync();
+                var seq = rig.App.PlaybackChanges.Current;
+                for (var i = 0; i < 4; i++)
+                {
+                    await rig.Clock.AdvanceAsync(TimeSpan.FromSeconds(5));
+                    rig.Player.PositionMs += 5000;
+                    await rig.App.Session.TickAsync();   // the monitor tick raises a status every 5 s
+                }
+                Assert.Equal(seq, rig.App.PlaybackChanges.Current);
+                await rig.Api("playback.seek", new { positionSeconds = 600 });
+                Assert.Equal(seq + 1, rig.App.PlaybackChanges.Current);
+            }
+        }
+
+        [Fact]
         public async Task StatusWaitArgumentsAreChecked()
         {
             using (var rig = new Rig())

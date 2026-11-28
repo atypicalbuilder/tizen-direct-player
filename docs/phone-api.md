@@ -157,6 +157,10 @@ What the phone learns from the TV: the Home it should show, and what is playing.
   3. `out-today`: an episode of the viewer's shows out today;
   4. `for-you`: the top recommendation.
 
+  A `new-episode` hero points at the first new episode (`play`), as the TV's New episodes card does, even when the
+  viewer stopped part-way through an earlier one; that show's `continue` card still resumes it. A `continue` hero is
+  that title's Continue watching card.
+
   The title playing on the TV right now is never the hero (it is in `nowPlaying`): a rule whose best title is
   playing moves to its next title before the next rule. "Today" is the calendar day in the TV's time zone, and "the
   top recommendation" is the first title of `foryou`. The hero tile's `badge` says why it was picked ("New Episode" or
