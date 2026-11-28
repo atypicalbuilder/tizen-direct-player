@@ -18,6 +18,9 @@ namespace Ru7100.Core.Ui
         /// The node's base font size: the first run's.
         public static int BaseSize(UiNode n) => Has(n) ? n.Runs[0].FontSize : n.FontSize;
 
+        /// Line advance of a rich node as a multiple of its base size.
+        public static double LineHeight(UiNode n) => n.LineHeight > 0 ? n.LineHeight : UiFormat.LineHeight;
+
         /// One stretch of one run on one visual line: Text[Start, End) of run Run.
         public struct Piece
         {

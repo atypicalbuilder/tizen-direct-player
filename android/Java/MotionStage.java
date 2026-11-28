@@ -52,7 +52,7 @@ public final class MotionStage extends ViewGroup {
     /** Rich text run record (bindRuns): text length, font size, colour, outline colour, shadow colour, run flags. */
     public static final int RUN_INTS = 6;
     /** Rich text run floats: outline width, shadow depth, blur. */
-    public static final int RUN_FLOATS = 3;
+    public static final int RUN_FLOATS = 4;
     public static final int RUN_BOLD = 1, RUN_ITALIC = 2, RUN_UNDERLINE = 4, RUN_STRIKE = 8;
 
     /** applyTarget flags. */

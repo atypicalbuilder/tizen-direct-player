@@ -523,7 +523,7 @@ namespace Ru7100.TvUi
         private static bool SameText(UiNode a, UiNode b) =>
             a.Text == b.Text && a.FontSize == b.FontSize && a.Color == b.Color && a.Bold == b.Bold && a.Align == b.Align && a.Wrap == b.Wrap
             && a.Outline == b.Outline && a.Stroke == b.Stroke && a.Fill == b.Fill && a.Rtl == b.Rtl && a.TextDir == b.TextDir
-            && UiTextRun.SameRuns(a.Runs, b.Runs);
+            && UiTextRun.SameRuns(a.Runs, b.Runs) && a.LineHeight.Equals(b.LineHeight);
 
         /// Applies a node to its object, touching only what differs from the node applied last: a glide moves the
         /// object, a fade recolours it, and text markup is rebuilt only when the text or its style changes.

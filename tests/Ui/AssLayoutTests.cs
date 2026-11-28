@@ -70,7 +70,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             Assert.Equal(3.6, run.OutlineWidth);
             Assert.Equal("#0000005F", run.ShadowColor);
             Assert.True(run.Bold);
-            Assert.Equal(60, run.FontSize);   // 69 / 1.15
+            Assert.Equal(52, run.FontSize);   // 69 / Roboto's 1.319 ems
         }
 
         [Fact]
@@ -89,7 +89,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             Assert.Equal("#DFFFFCFF", run.Color);        // \t reached &HFCFFDF& (BGR)
             Assert.Equal("#7FFEFAFF", run.OutlineColor);
             Assert.Equal(3, run.OutlineWidth);
-            Assert.Equal(45, run.FontSize);
+            Assert.Equal(47, run.FontSize);   // 52 / Arial's 1.117 ems
         }
 
         [Fact]
@@ -194,7 +194,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             var line = AssLayout.Render(script, new[] { Block("1,0,Sign,,0,0,0,,{\\an7\\pos(100,50)}Scaled") }, 1500).Single();
             Assert.Equal(300, line.X);
             Assert.Equal(150, line.Y);
-            Assert.Equal(104, line.Runs.Single().FontSize);   // 40 x 3 / 1.15
+            Assert.Equal(107, line.Runs.Single().FontSize);   // 40 x 3 / Arial's 1.117 ems
             Assert.Equal(6, line.Runs.Single().OutlineWidth);
         }
 

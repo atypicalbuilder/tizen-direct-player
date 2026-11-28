@@ -26,6 +26,10 @@ namespace Ru7100.Core.Ui
         public int ReadOrder { get; set; }
         /// Fading, moving, karaoke or \t: the line changes between frames.
         public bool Animated { get; set; }
+        /// Unpositioned bottom dialogue: moves up with the player's overlay, as plain subtitles do.
+        public bool RaisesWithOverlay { get; set; }
+        /// Line advance as a multiple of the first run's font size: ASS lines step by the authored font's full height.
+        public double LineHeight { get; set; } = UiFormat.LineHeight;
     }
 
     /// Lays out the ASS events showing at one moment as positioned, styled text for the subtitle layer. What it draws:
@@ -33,13 +37,43 @@ namespace Ru7100.Core.Ui
     /// \alpha \1a-\4a), \fs \fscx \fscy \fn \b \i \u \s \bord \shad \blur \be \r, \fad and \fade, \t (sizes, colours,
     /// widths), karaoke (\k \kf \ko), \N \n \h, \q, rectangle \clip (a line clipped away is hidden) and rectangular \p
     /// drawings (as boxes). What it can't draw on a TV text painter: rotation (\frz and friends draw unrotated),
-    /// shearing, vector clips, curved drawings (skipped), per-glyph spacing and embedded fonts (the device's font is used).
+    /// shearing (a rightward \fax is drawn italic), vector clips, curved drawings (skipped), per-glyph spacing and embedded fonts (the device's font is used).
     public static class AssLayout
     {
         /// More lines than this in one frame (typesetting built from many slices): positioned ones beyond it are dropped.
         public const int MaxLines = 64;
-        /// ASS sizes are a line's full height; a font's em is about 1/1.15 of that.
-        public const double FontEm = 1.15;
+        /// ASS sizes are a font's full Windows height (ascent + descent), which is this many ems for that font. The
+        /// painter draws in the device's font, so the em size is taken from the font the author chose: the glyphs then
+        /// come out about the size libass draws them.
+        public static double EmFactor(string font)
+        {
+            var name = (font ?? "").Trim().TrimStart('@').ToLowerInvariant();
+            foreach (var entry in FontHeights)
+                if (name.StartsWith(entry.Key, StringComparison.Ordinal))
+                    return entry.Value;
+            return 1.2;
+        }
+
+        // Most specific first (Arial Black before Arial). Values: (usWinAscent + usWinDescent) / unitsPerEm.
+        private static readonly KeyValuePair<string, double>[] FontHeights =
+        {
+            new KeyValuePair<string, double>("arial black", 1.41),
+            new KeyValuePair<string, double>("arial", 1.117),
+            new KeyValuePair<string, double>("roboto", 1.319),
+            new KeyValuePair<string, double>("trebuchet", 1.161),
+            new KeyValuePair<string, double>("comic sans", 1.394),
+            new KeyValuePair<string, double>("times", 1.107),
+            new KeyValuePair<string, double>("verdana", 1.215),
+            new KeyValuePair<string, double>("consolas", 1.171),
+            new KeyValuePair<string, double>("tahoma", 1.207),
+            new KeyValuePair<string, double>("georgia", 1.136),
+            new KeyValuePair<string, double>("impact", 1.219),
+            new KeyValuePair<string, double>("open sans", 1.362),
+            new KeyValuePair<string, double>("noto sans", 1.362),
+            new KeyValuePair<string, double>("segoe ui", 1.33),
+            new KeyValuePair<string, double>("calibri", 1.22),
+            new KeyValuePair<string, double>("helvetica", 1.15),
+        };
 
         public static List<AssLine> Render(AssScript script, IEnumerable<AssEvent> active, long timeMs, int width = UiFrame.Width, int height = UiFrame.Height)
         {
@@ -94,7 +128,7 @@ namespace Ru7100.Core.Ui
         private sealed class RunState
         {
             public string Font;
-            public double Size, ScaleX, ScaleY, Spacing, BordX, BordY, ShadX, ShadY, Blur, Be;
+            public double Size, ScaleX, ScaleY, Spacing, BordX, BordY, ShadX, ShadY, Blur, Be, Fax;
             public bool Bold, Italic, Underline, Strike;
             public uint Primary, Secondary, Outline, Back;
             public long KStart = -1, KDur;
@@ -106,7 +140,7 @@ namespace Ru7100.Core.Ui
             public RunState Reset(AssStyle s)
             {
                 Font = s.FontName; Size = s.FontSize; ScaleX = s.ScaleX; ScaleY = s.ScaleY; Spacing = s.Spacing;
-                BordX = BordY = s.OutlineWidth; ShadX = ShadY = s.Shadow; Blur = 0; Be = 0;
+                BordX = BordY = s.OutlineWidth; ShadX = ShadY = s.Shadow; Blur = 0; Be = 0; Fax = 0;
                 Bold = s.Bold; Italic = s.Italic; Underline = s.Underline; Strike = s.Strike;
                 Primary = s.Primary; Secondary = s.Secondary; Outline = s.Outline; Back = s.Back;
                 return this;
@@ -280,9 +314,9 @@ namespace Ru7100.Core.Ui
                 var run = new UiTextRun
                 {
                     Text = s.Text,
-                    FontSize = Math.Max(8, (int)Math.Round(st.Size * sy * st.ScaleY / 100 / FontEm)),
+                    FontSize = Math.Max(8, (int)Math.Round(st.Size * sy * st.ScaleY / 100 / EmFactor(st.Font))),
                     Color = AssColor.ToRgba(colour),
-                    Bold = st.Bold, Italic = st.Italic, Underline = st.Underline, Strike = st.Strike,
+                    Bold = st.Bold, Italic = st.Italic || st.Fax <= -0.1, Underline = st.Underline, Strike = st.Strike,
                     Font = st.Font,
                     Blur = Round1(Math.Max(st.Blur, st.Be) * borderScale),
                 };
@@ -306,7 +340,8 @@ namespace Ru7100.Core.Ui
             var mr = (e.MarginR > 0 ? e.MarginR : style.MarginR) * sx;
             var mv = (e.MarginV > 0 ? e.MarginV : style.MarginV) * sy;
             var maxW = Math.Max(120, width - ml - mr);
-            Measure(runs, maxW, line.WrapStyle, out var textW, out var textH);
+            var lineHeight = EmFactor(runs[0].Font);
+            Measure(runs, maxW, line.WrapStyle, lineHeight, out var textW, out var textH);
             var pad = 0.0;
             foreach (var r in runs) pad = Math.Max(pad, r.OutlineWidth + r.ShadowDepth);
             textH += pad * 2;
@@ -333,11 +368,13 @@ namespace Ru7100.Core.Ui
                 Align = column == 0 ? UiAlign.Start : column == 1 ? UiAlign.Center : UiAlign.End,
                 Fill = style.BorderStyle == 3 ? AssColor.ToRgba(style.Outline) : null,
                 Opacity = opacity, Runs = runs, Text = words, Layer = e.Layer, ReadOrder = e.ReadOrder, Animated = line.Animated,
+                LineHeight = lineHeight,
             };
             if (Clipped(line, result, sx, sy))
                 return;
             if (!positioned && row != 1)
                 Unstack(result, row == 2, placed, height);
+            result.RaisesWithOverlay = !positioned && row == 0;
             output.Add(result);
         }
 
@@ -392,8 +429,8 @@ namespace Ru7100.Core.Ui
             return 1;
         }
 
-        /// Width of the widest visual line and the block height, at the painters' line height.
-        private static void Measure(List<UiTextRun> runs, double maxW, int wrapStyle, out double width, out double height)
+        /// Width of the widest visual line and the block height, at the given line advance.
+        private static void Measure(List<UiTextRun> runs, double maxW, int wrapStyle, double lineHeight, out double width, out double height)
         {
             double widest = 0, total = 0, lineW = 0, lineSize = 0;
             void EndLine()
@@ -401,7 +438,7 @@ namespace Ru7100.Core.Ui
                 if (lineSize <= 0) lineSize = runs.Count > 0 ? runs[runs.Count - 1].FontSize : 32;
                 var visual = wrapStyle == 2 || lineW <= maxW ? 1 : (int)Math.Ceiling(lineW / maxW);
                 widest = Math.Max(widest, Math.Min(lineW, maxW));
-                total += visual * lineSize * UiFormat.LineHeight;
+                total += visual * lineSize * lineHeight;
                 lineW = 0;
                 lineSize = 0;
             }
@@ -596,7 +633,8 @@ namespace Ru7100.Core.Ui
                 case "t":
                     if (!insideTransform) Transform(arg, s, line, script, style, t, duration, ref karaoke);
                     break;
-                // \fax \fay \frx \fry \fe \org \pbo: not drawn by a text painter.
+                case "fax": s.Fax = Num(0); break;   // shear: a lean to the right is drawn as italic
+                // \fay \frx \fry \fe \org \pbo: not drawn by a text painter.
             }
         }
 

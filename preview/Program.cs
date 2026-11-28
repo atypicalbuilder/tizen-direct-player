@@ -406,7 +406,7 @@ namespace Ru7100.Preview
                         f = n.Fill, s = n.Text, fs = n.FontSize, c = n.Color, b = n.Bold, a = (int)n.Align,
                         wr = n.Wrap, ol = n.Outline, sk = n.Stroke, img = PreviewImage(n), mk = UiGlyphs.IsGlyph(n.ImageUrl, out _), sh = PreviewShadow(n), ct = n.Contain, ab = n.AnchorBottom, cx = n.CropX == 0.5 ? (double?)null : n.CropX, cy = n.CropY == 0.5 ? (double?)null : n.CropY, v = n.VideoId, ti = n.TitleId, m = n.Muted,
                         r = n.EffectiveRadius, hz = !n.Vertical,
-                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight, ru = PreviewRuns(n)
+                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight, ru = PreviewRuns(n), lh = UiRichText.Has(n) && n.LineHeight > 0 ? n.LineHeight : (double?)null
                     }),
                     text = UiText.RenderText(shell),
                     video = screen == "Player" ? video.VideoState : null

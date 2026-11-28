@@ -59,6 +59,7 @@ final class TextNodeView extends NodeView {
     private boolean bold, outline, stroke, fill, rtl, clamp;
 
     // Rich text (setRuns).
+    private float richLineHeight = LINE_HEIGHT;
     static final int PASS_FILL = 0, PASS_OUTLINE = 1, PASS_SHADOW = 2;
     private boolean rich, richOutline;
     private CharSequence runText;
@@ -131,6 +132,7 @@ final class TextNodeView extends NodeView {
             }
         }
         runText = b;
+        richLineHeight = count > 0 && floats[fat + 3] > 0 ? floats[fat + 3] : LINE_HEIGHT;
         richOutline = anyOutline;
         shadowDepths = depthCount == depths.length ? depths : java.util.Arrays.copyOf(depths, depthCount);
         overlapping = fill || anyOutline || depthCount > 0;
@@ -305,7 +307,7 @@ final class TextNodeView extends NodeView {
         paint.setStyle(Paint.Style.FILL);
         Paint.FontMetricsInt fm = paint.getFontMetricsInt();
         int natural = Math.max(1, fm.descent - fm.ascent);
-        float mult = LINE_HEIGHT * fontSize / natural;
+        float mult = richLineHeight * fontSize / natural;
         CharSequence source = runText;
         int width = Math.max(1, w), lw = width;
         if (!wrap) {

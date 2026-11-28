@@ -21,7 +21,7 @@ namespace Ru7100.Droid.Ui
             FlagRuns = 4096;
         // Rich text runs (MotionStage.bindRuns): per run text length, font size, colour, outline colour, shadow colour and
         // flags; outline width, shadow depth and blur.
-        private const int RunInts = 6, RunFloats = 3;
+        private const int RunInts = 6, RunFloats = 4;
         private const int RunBold = 1, RunItalic = 2, RunUnderline = 4, RunStrike = 8;
         private const int FrameBackground = 1, FrameRtlFlag = 2, FrameReducedMotion = 4;
 
@@ -304,7 +304,7 @@ namespace Ru7100.Droid.Ui
                 }
                 contentStrings.Append((text ?? "").Replace('\0', ' '));
                 if (rich)
-                    PackRuns(keys[i], n.Runs, ref richNodes, ref runCount);
+                    PackRuns(keys[i], n.Runs, n.LineHeight, ref richNodes, ref runCount);
                 bound.Add(i);
             }
             stage.BindContent(count, contentInts, contentFloats, contentHashes, contentStrings.ToString());
@@ -313,7 +313,7 @@ namespace Ru7100.Droid.Ui
         }
 
         /// Appends one rich node's runs to the run buffers (bound right after the content, in the same turn).
-        private void PackRuns(int key, IReadOnlyList<UiTextRun> runs, ref int richNodes, ref int runCount)
+        private void PackRuns(int key, IReadOnlyList<UiTextRun> runs, double lineHeight, ref int richNodes, ref int runCount)
         {
             if (runHeads.Length < (richNodes + 1) * 2)
                 Array.Resize(ref runHeads, Math.Max((richNodes + 1) * 2, runHeads.Length * 2));
@@ -347,6 +347,7 @@ namespace Ru7100.Droid.Ui
                 runFloats[fat] = outline ? (float)run.OutlineWidth : 0;
                 runFloats[fat + 1] = shadow ? (float)run.ShadowDepth : 0;
                 runFloats[fat + 2] = (float)Math.Max(0, run.Blur);
+                runFloats[fat + 3] = (float)Math.Max(0, lineHeight);   // the node's line advance (0 = 1.45), on every run
                 runTexts.Append(text);
                 runCount++;
             }
@@ -397,7 +398,10 @@ namespace Ru7100.Droid.Ui
                     Mix(ref h, (int)n.Align);
                     Mix(ref h, (int)n.TextDir);
                     if (UiRichText.Has(n))
+                    {
                         MixRuns(ref h, n.Runs);
+                        Mix(ref h, (int)Math.Round(n.LineHeight * 1000));
+                    }
                     break;
                 case KindImage:
                     Mix(ref h, n.ImageUrl);

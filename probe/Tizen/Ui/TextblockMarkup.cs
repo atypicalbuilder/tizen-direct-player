@@ -100,6 +100,8 @@ namespace Ru7100.TvUi
             var b = new StringBuilder();
             AppendAlign(b, n.Align);
             b.Append("<font_size=").Append(UiRichText.BaseSize(n).ToString(CultureInfo.InvariantCulture)).Append('>');
+            if (n.LineHeight > 0)   // authored line advance in px, instead of the font's natural line height
+                b.Append("<linesize=").Append(((int)System.Math.Round(UiRichText.BaseSize(n) * n.LineHeight)).ToString(CultureInfo.InvariantCulture)).Append('>');
             if (n.Fill != null)
                 b.Append("<backing=on backing_color=").Append(TextblockColor(n.Fill)).Append('>');
             var open = -1;
@@ -128,6 +130,8 @@ namespace Ru7100.TvUi
                 CloseRun(b, runs[open]);
             if (n.Fill != null)
                 b.Append("</backing>");
+            if (n.LineHeight > 0)
+                b.Append("</linesize>");
             b.Append("</font_size></align>");
             return b.ToString();
         }

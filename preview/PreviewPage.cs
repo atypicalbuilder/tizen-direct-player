@@ -339,7 +339,7 @@ function paint(state) {
     s.opacity = n.o || 0; s.zIndex = i + 1;
     s.borderRadius = (n.r || 0) + 'px'; s.overflow = n.r || kind === 1 ? 'hidden' : '';   // every frame: text clips (ellipsis) even when its content is unchanged
     if (kind === 2 && n.ct) ruFitLogo(el.firstChild);   // logos follow their box as it moves (opaque-part fit, TrimScript)
-    const sig = JSON.stringify([kind === 1 ? n.h : 0, n.sk, n.f, n.s, n.fs, n.c, n.b, n.a, n.wr, n.ol, n.img, n.ct, n.ab, n.cx, n.cy, n.v, n.ti, n.m, n.hz, n.mk, n.sh, n.rtl, n.pl, n.ar, n.ru]);
+    const sig = JSON.stringify([kind === 1 ? n.h : 0, n.sk, n.f, n.s, n.fs, n.c, n.b, n.a, n.wr, n.ol, n.img, n.ct, n.ab, n.cx, n.cy, n.v, n.ti, n.m, n.hz, n.mk, n.sh, n.rtl, n.pl, n.ar, n.ru, n.lh]);
     if (el._sig === sig) return;
     el._sig = sig;
     if (kind === 0) s.background = css(n.f);
@@ -371,7 +371,7 @@ function paint(state) {
       s.fontSize = (rich ? n.ru[0].fs || 0 : n.fs || 32) + 'px'; s.color = css(n.c); s.fontWeight = n.b && !rich ? '700' : '400'; s.textAlign = align;
       s.direction = n.rtl ? 'rtl' : 'ltr'; s.unicodeBidi = n.pl ? 'plaintext' : '';   // physical align; resolved direction
       s.webkitTextStroke = n.sk && !rich ? '4px ' + css(n.sk) : ''; s.paintOrder = n.sk && !rich ? 'stroke fill' : '';
-      s.lineHeight = n.wr || rich ? '1.45' : (n.h || 0) + 'px'; s.overflow = 'hidden';   // one-line text is centred in its box, as on the TV
+      s.lineHeight = rich && n.lh ? (n.lh * (n.ru[0].fs || n.fs || 32)) + 'px' : n.wr || rich ? '1.45' : (n.h || 0) + 'px'; s.overflow = 'hidden';   // one-line text is centred in its box, as on the TV
       s.whiteSpace = n.wr ? 'pre-wrap' : rich ? 'pre' : 'nowrap'; s.textOverflow = n.wr || rich ? 'clip' : 'ellipsis';
       // Wrapped text shows whole lines only (same 1.45 line height as the TV); extra lines end in an ellipsis.
       const clamp = n.wr && !n.f && !n.ol && !rich;

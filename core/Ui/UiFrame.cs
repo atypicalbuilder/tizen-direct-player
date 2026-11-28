@@ -134,6 +134,9 @@ namespace Ru7100.Core.Ui
         /// tests. Fill, Align, Wrap and Opacity still apply to the whole node; Color, FontSize, Bold, Outline and Stroke
         /// do not. Painters without rich text draw Text with the first run's size and colour.
         public IReadOnlyList<UiTextRun> Runs { get; set; }
+        /// Rich text: line advance as a multiple of the first run's size (styled subtitles step by the authored font's
+        /// height). 0 = the painters' usual 1.45.
+        public double LineHeight { get; set; }
 
         public UiNode Clone() => (UiNode)MemberwiseClone();
 
