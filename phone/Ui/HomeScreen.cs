@@ -36,6 +36,7 @@ namespace Direct.Phone.Ui
         private readonly Handler main = new Handler(Looper.MainLooper);
         private readonly Java.Lang.Runnable ticker;
         private string shownVersion;
+        private bool entered;
         private int top, bottom;
         private bool started;
 
@@ -86,6 +87,9 @@ namespace Direct.Phone.Ui
             root.AddView(appBar, Lp.Frame(Lp.Match, Theme.Dp(c, 56)));
             appFade = new View(c) { Background = Theme.Gradient(GradientDrawable.Orientation.TopBottom, new int[] { Theme.Ink, Theme.InkA(0) }, null) };
             root.AddView(appFade, Lp.Frame(Lp.Match, Theme.Dp(c, 14)));
+            // The fade under the top bar only shows once something has scrolled under it.
+            appFade.Alpha = 0;
+            scroll.ScrollChange += (s, e) => appFade.Alpha = Math.Min(1f, e.ScrollY / (float)Theme.Dp(c, 24));
 
             nav = new BottomBar(c);
             nav.Search += () => snack.Show("Search comes in a later version.");
@@ -176,16 +180,66 @@ namespace Direct.Phone.Ui
             }
             else if (snapshot == null || snapshot.Rows.Count == 0)
             {
-                heroSlot.AddView(EmptyState(), Lp.Frame(Lp.Match, Lp.Wrap));
+                // Still on its way: the shape of Home, breathing. Anything the viewer has to act on gets words.
+                var waiting = snapshot == null && (link.State == LinkState.Searching || link.State == LinkState.Connected);
+                heroSlot.AddView(waiting ? Skeleton() : EmptyState(), Lp.Frame(Lp.Match, Lp.Wrap));
             }
             if (snapshot?.Version == shownVersion && rows.ChildCount > 0) return;
             shownVersion = snapshot?.Version;
+            // A new Home from the TV keeps each row where the viewer left it.
+            var offsets = new System.Collections.Generic.Dictionary<string, int>();
+            for (var i = 0; i < rows.ChildCount; i++)
+            {
+                var rail = RowViews.RailOf(rows.GetChildAt(i));
+                if (rail?.Tag != null) offsets[rail.Tag.ToString()] = rail.ScrollX;
+            }
             rows.RemoveAllViews();
             if (snapshot == null) return;
             // 28 dp between blocks; the rail above already leaves 8 dp under its cards for their shadows.
             for (var i = 0; i < snapshot.Rows.Count; i++)
-                rows.AddView(RowViews.Row(c, snapshot.Rows[i], ShowTitle), Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, Theme.Dp(c, i == 0 ? 28 : 20)));
+            {
+                var row = RowViews.Row(c, snapshot.Rows[i], ShowTitle);
+                rows.AddView(row, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, Theme.Dp(c, i == 0 ? 28 : 20)));
+                var rail = RowViews.RailOf(row);
+                if (rail != null && offsets.TryGetValue(snapshot.Rows[i].Key ?? "", out var x) && x > 0) rail.Post(() => rail.ScrollTo(x, 0));
+            }
+            // The first Home on screen rises in, the hero first and the rows after it.
+            if (!entered && (snapshot.Hero != null || snapshot.Rows.Count > 0))
+            {
+                entered = true;
+                if (snapshot.Hero != null) Motion.Rise(hero.View);
+                for (var i = 0; i < rows.ChildCount && i < 4; i++) Motion.Rise(rows.GetChildAt(i), i + 1);
+            }
         }
+
+        /// The loading state: blocks where the hero and the first row will be, gently pulsing.
+        private View Skeleton()
+        {
+            var box = new LinearLayout(c) { Orientation = Orientation.Vertical };
+            box.AddView(Block(Theme.RPanel), Lp.Linear(Lp.Match, Theme.Dp(c, 272)));
+            box.AddView(Block(Theme.RBadge), Lp.Linear(Theme.Dp(c, 150), Theme.Dp(c, 18), 0, 0, Theme.Dp(c, 30)));
+            var cards = new LinearLayout(c) { Orientation = Orientation.Horizontal };
+            for (var i = 0; i < 3; i++)
+            {
+                var card = new LinearLayout(c) { Orientation = Orientation.Vertical };
+                card.AddView(Block(Theme.RCard), Lp.Linear(Theme.Dp(c, 174), Theme.Dp(c, 98)));
+                card.AddView(Block(Theme.RBadge), Lp.Linear(Theme.Dp(c, 110), Theme.Dp(c, 12), 0, 0, Theme.Dp(c, 10)));
+                card.AddView(Block(Theme.RBadge), Lp.Linear(Theme.Dp(c, 80), Theme.Dp(c, 10), 0, 0, Theme.Dp(c, 6)));
+                cards.AddView(card, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, 0, 0, Theme.Dp(c, 10)));
+            }
+            box.AddView(cards, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, 0, Theme.Dp(c, 14)));
+            var pulse = Android.Animation.ObjectAnimator.OfFloat(box, "alpha", 1f, 0.45f);
+            pulse.SetDuration(900);
+            pulse.RepeatMode = Android.Animation.ValueAnimatorRepeatMode.Reverse;
+            pulse.RepeatCount = Android.Animation.ValueAnimator.Infinite;
+            pulse.SetInterpolator(Theme.FadeIn);
+            box.ViewAttachedToWindow += (s, e) => pulse.Start();
+            box.ViewDetachedFromWindow += (s, e) => pulse.Cancel();
+            box.ContentDescription = "Loading your Home";
+            return box;
+        }
+
+        private View Block(float radiusDp) => new View(c) { Background = Theme.Rounded(Theme.Panel, Theme.Dp(c, radiusDp)) };
 
         /// Shown in the hero's place when there is no snapshot yet: not paired, searching, or no TV found.
         private View EmptyState()

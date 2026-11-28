@@ -180,6 +180,7 @@ namespace Direct.Phone.Ui
         private readonly TextView playLabel;
         private Tile tile;
         private string logoUrl;
+        private string artKey;
 
         public HeroCard(Context c)
         {
@@ -243,7 +244,14 @@ namespace Direct.Phone.Ui
             facts.TextFormatted = Spans.Facts(Formats.HeroFacts(tile, DateTime.Now));
             playLabel.Text = Formats.PlayLabel(tile);
             play.ContentDescription = playLabel.Text + ": " + tile.Name;
-            Images.Load(art, Artwork.Wide(tile), c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272));
+            // Home re-renders on every link change; reloading the same art would blink it.
+            var urls = Artwork.Wide(tile);
+            var key = string.Join("\n", urls);
+            if (key != artKey)
+            {
+                artKey = key;
+                Images.Load(art, urls, c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272));
+            }
             ShowLogo(tile.Logo);
         }
 
@@ -304,7 +312,7 @@ namespace Direct.Phone.Ui
             title.Text = row.Title;
             title.SetPadding(Theme.Dp(c, Theme.Gutter), 0, Theme.Dp(c, Theme.Gutter), 0);
             box.AddView(title, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, 0, 0, Theme.Dp(c, 14)));
-            var scroll = new RailScrollView(c);
+            var scroll = new RailScrollView(c) { Tag = row.Key ?? "" };
             scroll.SetClipToPadding(false);
             var rail = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             rail.SetPadding(Theme.Dp(c, Theme.Gutter), 0, Theme.Dp(c, Theme.Gutter - 10), Theme.Dp(c, 8));
@@ -322,6 +330,10 @@ namespace Direct.Phone.Ui
             box.AddView(scroll, Lp.Linear(Lp.Match, Lp.Wrap));
             return box;
         }
+
+        /// The row's horizontal scroller (tagged with the row's key), or null.
+        public static RailScrollView RailOf(View row) =>
+            row is ViewGroup box && box.ChildCount > 1 ? box.GetChildAt(1) as RailScrollView : null;
 
         private static View Land(Context c, Tile tile, bool progress, DateTime today)
         {
