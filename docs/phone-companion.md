@@ -160,8 +160,12 @@ Measured with the check app (`phone/s26-check`) on a Galaxy S26 Ultra (SM-S948B)
     Gemini.
 - **AppFunctions in the background work:** the check app's status and download functions ran from adb while another
   app was in front.
-- **Not run yet:** the Nano prompt and function-calling tests (they need the check app on screen), and waking the TV
-  and opening Direct from the phone.
+- **Nano function calling works on the phone,** with the check app on screen:
+  - "play invinsible season 3 episode 4" became `play_episode(title=Invincible, season=3, episode=4)` in about
+    0.8 s. Nano also corrected the misspelling;
+  - "resume watching" became `resume()` in about 0.26 s;
+  - the first request of a session took 1.7 s, including warm-up.
+- **Not run yet:** waking the TV and opening Direct from the phone (the TV was in use).
 
 ## Changes on the TV side (Tizen first, Android TV the same way)
 
