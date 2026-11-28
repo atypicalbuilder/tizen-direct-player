@@ -99,6 +99,8 @@ namespace Direct.Phone.Client
 
         public PhoneKey Key { get; }
         public bool HasKey => Key != null;
+        /// Why a request failed (for the platform's log); never carries secrets.
+        public static event Action<string> Trace;
         /// Where the TV answers; null until discovery found it.
         public TvAddress Address { get; set; }
 
@@ -119,11 +121,14 @@ namespace Direct.Phone.Client
                     {
                         if (!response.IsSuccessStatusCode) return null;
                         var hello = TvHello.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+                        if (hello == null || !hello.IsDirect) Trace?.Invoke("hello " + address + ": not a Direct TV");
                         return hello != null && hello.IsDirect ? hello : null;
                     }
                 }
                 catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
                 {
+                    if (!(error is OperationCanceledException) && timeout > TvDiscovery.ProbeTimeout)
+                        Trace?.Invoke("hello " + address + ": " + error.GetType().Name + " " + error.Message);
                     return null;
                 }
             }
@@ -221,8 +226,9 @@ namespace Direct.Phone.Client
                 {
                     return TvResult.Failure("unreachable", "The TV isn't answering.");
                 }
-                catch (Exception)
+                catch (Exception error)
                 {
+                    Trace?.Invoke(method + " " + path + ": " + error.GetType().Name + " " + error.Message);
                     return TvResult.Failure("unreachable", "The TV isn't answering.");
                 }
                 return ReadEnvelope(text, status);

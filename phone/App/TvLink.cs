@@ -42,6 +42,7 @@ namespace Direct.Phone.App
             Client = new TvClient(PhoneKey.FromAssembly(typeof(TvLink).Assembly)) { Address = Store.CachedAddress ?? Store.ManualAddress };
             Samsung = new SamsungTv();
             Snapshot = PhoneSnapshot.ParseJson(Store.SnapshotJson);
+            TvClient.Trace += line => Log.Debug(Tag, line);
             State = Client.HasKey ? LinkState.Searching : LinkState.NotPaired;
         }
 
@@ -136,6 +137,7 @@ namespace Direct.Phone.App
                         searchedOnce = true;
                         if (found == null)
                         {
+                            Log.Info(Tag, "TV not found (cached " + (Client.Address?.ToString() ?? "none") + ", manual " + (Store.ManualAddress?.ToString() ?? "none") + ")");
                             OnMain(() =>
                             {
                                 Hello = null;

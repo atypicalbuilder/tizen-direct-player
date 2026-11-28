@@ -41,8 +41,13 @@ namespace Direct.Phone.Client
             }
             if (local != null)
             {
-                var found = await ProbeSubnetAsync(local, token).ConfigureAwait(false);
-                if (found != null) return found;
+                // A second pass catches a TV whose answer missed the 400 ms window the first time (the first requests
+                // of a process are slow while the HTTP stack warms up, and a busy Wi-Fi can delay a reply).
+                for (var pass = 0; pass < 2; pass++)
+                {
+                    var found = await ProbeSubnetAsync(local, token).ConfigureAwait(false);
+                    if (found != null) return found;
+                }
             }
             if (manual != null && !manual.Equals(cached))
             {

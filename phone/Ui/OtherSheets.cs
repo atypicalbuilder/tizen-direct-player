@@ -178,7 +178,7 @@ namespace Direct.Phone.Ui
             var up = Chip(c, null, Resource.Drawable.ic_thumb, () => link.Feedback(tile, "thumbs_up"), "I like it");
             chips.AddView(up, Lp.Linear(Theme.Dp(c, 44), Theme.Dp(c, 44), 0, Theme.Dp(c, 8)));
             var down = Chip(c, null, Resource.Drawable.ic_thumb, () => link.Feedback(tile, "thumbs_down"), "Not for me");
-            ((ImageView)down.GetChildAt(0)).Rotation = 180;
+            ((ImageView)down.GetChildAt(0)).ScaleY = -1;
             chips.AddView(down, Lp.Linear(Theme.Dp(c, 44), Theme.Dp(c, 44), 0, Theme.Dp(c, 8)));
             chips.AddView(Chip(c, "Not interested", 0, () => { link.Feedback(tile, "not_interested"); sheets.Close(panel); }), Lp.Linear(Lp.Wrap, Theme.Dp(c, 44), 0, Theme.Dp(c, 8)));
             panel.AddView(chips, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 12), g));
@@ -282,8 +282,8 @@ namespace Direct.Phone.Ui
                 ? "This phone has a built-in key for your TV, so there's nothing to pair."
                 : "Not paired: this copy of Direct has no key for a TV, so it can't control one.";
             panel.AddView(key, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, Theme.Dp(c, 18)));
-            Bind();
             sheets.Show(panel, () => panel = null);
+            Bind();
         }
 
         public void Bind()
@@ -316,7 +316,7 @@ namespace Direct.Phone.Ui
             var ok = await link.UseManualAddressAsync(parsed);
             if (ok)
             {
-                say("Connected to " + link.TvName);
+                say(link.Client.HasKey ? "Connected to " + link.TvName : "Found " + link.TvName + ", but this phone isn't paired with it.");
                 if (IsOpen) sheets.Close(panel);
             }
             else

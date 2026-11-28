@@ -32,7 +32,7 @@ namespace Direct.Phone.Ui
         public TvBar(Context c)
         {
             this.c = c;
-            view = new FrameLayout(c) { Clickable = true, Focusable = true };
+            view = new FrameLayout(c) { Clickable = true, Focusable = true, DefaultFocusHighlightEnabled = false };
             var radius = Theme.Dp(c, Theme.RPanel);
             var bg = Theme.Gradient(GradientDrawable.Orientation.LeftRight, new int[] { Theme.Raised, Theme.Panel, Theme.Panel }, new[] { 0f, 0.7f, 1f });
             bg.SetCornerRadius(radius);
