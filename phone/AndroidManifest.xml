@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+  <!-- The now-playing notification is a media session in a foreground service (type mediaPlayback), like a cast
+       app's. Play on TV reports its steps in a notification. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Cleartext: the TV's LAN API and Samsung's own TV API are plain HTTP on the home network. -->
+  <application android:label="Direct" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
+               android:usesCleartextTraffic="true" android:supportsRtl="false" android:allowBackup="false" />
+</manifest>

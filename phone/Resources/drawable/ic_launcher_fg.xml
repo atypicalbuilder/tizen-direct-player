@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app icon (docs/design/app-icon.svg): the amber mark, back chevron at 55%, on ink. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+  <group android:scaleX="2.1" android:scaleY="2.1" android:translateX="24.6" android:translateY="28.8">
+    <path android:fillColor="#FFFFB23E" android:pathData="M6.200 2.500h4.300a1.600 1.600 0 0 1 1.400.8l4.700 7.900a1.600 1.600 0 0 1 0 1.600l-4.700 7.900a1.600 1.600 0 0 1-1.400.8H6.200a1.200 1.200 0 0 1-1-1.800l4.800-8.100a.8.800 0 0 0 0-.8L5.200 4.300a1.200 1.200 0 0 1 1-1.800z" />
+    <path android:fillColor="#FFFFB23E" android:fillAlpha=".55" android:pathData="M15 2.500h2.300a1.600 1.600 0 0 1 1.400.8l4.300 7.900a1.600 1.600 0 0 1 0 1.600l-4.300 7.900a1.600 1.600 0 0 1-1.400.8H15a.6.600 0 0 1-.5-.9l4.600-8.200a.8.800 0 0 0 0-.8l-4.600-8.200a.6.600 0 0 1 .5-.9z" />
+  </group>
+</vector>
