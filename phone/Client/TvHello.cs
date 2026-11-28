@@ -60,7 +60,7 @@ namespace Direct.Phone.Client
 
     public static class MacAddress
     {
-        /// "d0-d0-03-aa-bb-cc" or "D0:D0:03:AA:BB:CC" -> "D0:D0:03:AA:BB:CC"; null when it is not a MAC address.
+        /// "02-00-00-aa-bb-cc" or "02:00:00:AA:BB:CC" -> "02:00:00:AA:BB:CC"; null when it is not a MAC address.
         public static string Normalize(string text)
         {
             var bytes = Parse(text);
