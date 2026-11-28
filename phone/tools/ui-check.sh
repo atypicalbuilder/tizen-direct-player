@@ -62,8 +62,9 @@ moves=""; for p in "4 0" "8 -1" "12 -1" "16 -2" "20 -2" "24 -3" "26 -12" "27 -25
 "${adb[@]}" shell "input motionevent DOWN $cx $cy$moves; input motionevent UP $((cx + 30)) $((cy - 400))"
 sleep 1.5
 read -r _ _ top1 <<<"$(find_node "Continue watching")"
-[ "${top1:-$top0}" -lt $((top0 - 200)) ] && r=ok || r=no
-check $r "a sideways slip then a sweep up scrolls the page ($top0 -> ${top1:-?})"
+# Scrolled off the screen counts: the dump leaves out views the page has scrolled away.
+[ "${top1:--9999}" -lt $((top0 - 200)) ] && r=ok || r=no
+check $r "a sideways slip then a sweep up scrolls the page ($top0 -> ${top1:-off screen})"
 
 "${adb[@]}" shell input swipe 500 1000 500 1700 400; sleep 1.5
 read -r cx cy _ <<<"$(find_node "Silo")"
