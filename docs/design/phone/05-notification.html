@@ -26,12 +26,9 @@
   .n .pic img { width: 100%; height: 100%; object-fit: cover; object-position: 60% 0; }
   .n .thumb { flex: none; width: 44px; height: 44px; border-radius: 10px; overflow: hidden; margin-top: 8px; }
   .n .thumb img { width: 100%; height: 100%; object-fit: cover; }
-  /* The two actions, each a 44 dp target. Play on TV carries the app's amber; Later stays neutral. */
-  .n .acts { display: flex; gap: 8px; margin: 10px -4px -2px; }
-  .n .acts span { flex: 1; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; gap: 6px;
-    font-size: var(--t-meta); font-weight: 700; color: #e3e5e9; background: rgba(255,255,255,.07); }
-  .n .acts span.go { color: var(--accent); }
-  .n .acts svg.i { width: 16px; height: 16px; }
+  /* The two actions are the system's plain text buttons in the app's colour, each a 44 dp target. */
+  .n .acts { display: flex; gap: 4px; margin: 6px -12px -8px; }
+  .n .acts span { height: 44px; padding: 0 12px; display: flex; align-items: center; font-size: var(--t-meta); font-weight: 700; color: var(--accent); }
   .bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); margin: 12px 0 4px; overflow: hidden; position: relative; }
   .bar i { position: absolute; left: 20%; width: 34%; top: 0; bottom: 0; background: #fff; border-radius: 2px; }
 </style></head>
@@ -46,7 +43,7 @@
     <div class="h">New episode of Severance</div>
     <div class="b">S2:E4 · Woe's Hollow is out</div>
     <div class="pic"><img src="../assets/severance-bg.jpg" alt=""></div>
-    <div class="acts"><span class="go"><svg class="i"><use href="#i-play"/></svg>Play on TV</span><span>Later</span></div>
+    <div class="acts"><span>Play on TV</span><span>Later</span></div>
   </div>
 
   <div class="n">
