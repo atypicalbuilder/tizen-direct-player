@@ -174,9 +174,20 @@ Measured with the check app (`phone/s26-check`) on a Galaxy S26 Ultra (SM-S948B)
   Add a second listener on the TV's LAN address. It accepts only phone keys, which carry the `playback` and `library`
   scopes and never `admin`. Requests stay signed with HMAC, timestamped and protected against replay
   (`core/Api/ApiAuth.cs`), as they are today.
-- **Pairing by QR code.** A new "Pair a phone" entry in Settings shows a QR code holding the TV's address, MAC, app ID,
-  and a new key ID and secret. You scan it once with the phone, so the secret never crosses the network, and you can
-  revoke the phone later from the same screen. This is new UI, so it gets a mock first.
+- **No setup for the owner (user, 2026-11-28).** Both apps are the owner's own builds, used on his Wi-Fi, so pairing
+  is not needed:
+  - The owner's private builds of the TV app and the phone app carry the same phone key. Its secret is generated once
+    and kept untracked in `artifacts/`, as the agent API keys are now. Requests are still signed, so nothing else on
+    the Wi-Fi can drive the TV.
+  - The phone finds the TV by itself. It uses the last known address first, then probes the home subnet for the TV
+    app's API port (a small unsigned "who are you" answer: app name, version and MAC). Samsung's port 8001 answer
+    also gives the MAC for Wake-on-LAN.
+  - The phone's first launch just works: no QR code, no code to type.
+- **Pairing by QR code, optional.** For giving the app to someone else on their own Wi-Fi with their own TV: a "Pair a
+  phone" entry in Settings shows a QR code holding the TV's address, MAC, app ID, and a new key ID and secret. They
+  scan it once with the phone, so the secret never crosses the network, and they can revoke the phone later from the
+  same screen. Public builds, which carry no built-in key, use it. The owner's build can still use it, but doesn't
+  need to. It is new UI, so it gets a mock first, and it comes after the owner's no-setup path.
 - **Status stream.** A new long-lived API request that the TV answers whenever playback changes (play, pause, seek, new episode, stop), so the phone's now-playing notification follows the TV without polling.
 - **No new playback commands.** `status`, `playback.play`, pause, resume, seek, next, stop and subtitle selection
   already cover the functions above.
@@ -229,8 +240,8 @@ The TV is the brain: it learns from what you watch, and the phone learns from th
 - **Now-playing notification.** While the TV plays, the phone runs a media session (`MediaSessionService`, a foreground service for media playback, the same kind cast apps use). Its notification is the remote, and its buttons call the TV API (`playback.pause`, `resume`, `seek`, next). To stay in sync without draining the battery, the TV app gets a status stream (one long-lived request that the TV answers whenever playback changes: play, pause, seek, new episode, stop) instead of the phone polling. The session starts when the phone sees playback (after its own Play on TV, on opening the app, or from the stream), and ends when playback stops or the phone leaves the home Wi-Fi.
 - **Schedule.** Two daily WorkManager jobs, each needing the network: sync from the TV if reachable, check Stremio,
   work out the new episodes, skip ones already announced, post the notifications.
-- **Home network.** Pairing records the Wi-Fi network: its name and router ID, which needs the location permission
-  once, "while using the app". The TV's address is refreshed from Samsung's 8001 answer, and its MAC is stored for
+- **Home network.** The phone records the Wi-Fi network the first time it reaches the TV (or when pairing): its name
+  and router ID, which needs the location permission once, "while using the app". The TV's address is refreshed from Samsung's 8001 answer, and its MAC is stored for
   Wake-on-LAN.
 - **Merge gate.** `scripts/check-all.sh` gains the phone build when the Android SDK is present. The phone never
   touches the Tizen build, and shared code keeps the Tizen 5.0 limits as before.
@@ -277,8 +288,8 @@ Mocks (approved by the owner on 2026-11-28, after a polish pass and the notifica
      status, the Nano version, structured output, function calling).
    - A hello-world AppFunction listed and executed through adb.
    - A cloud Gemini call with function calling, once your Firebase project exists.
-1. **TV side:** the LAN listener, the pairing screen (mock first), the wake-and-launch handshake, and
-   `sync.snapshot`.
+1. **TV side:** the LAN listener with the built-in owner key and the "who are you" answer, the wake-and-launch
+   handshake, the status stream and `sync.snapshot`. The optional QR pairing screen (mock first) comes later.
 2. **Phone core:** the .NET project with its Kotlin module, the Stremio link, TV sync (`sync.snapshot` on the TV,
    pull and push on the phone), new episodes, the twice-daily job, notifications with Play on TV, the full Play on TV
    sequence, and the function set (exposed as AppFunctions too).
