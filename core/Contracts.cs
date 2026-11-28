@@ -272,6 +272,13 @@ namespace Ru7100.Core
         int Peers { get; }
     }
 
+    /// A source that reads the subtitle tracks of the file the player is playing (Matroska) from the bytes the player
+    /// already fetches, so styled (ASS) tracks can be drawn as authored. Null when the file isn't Matroska.
+    public interface IEmbeddedSubtitles
+    {
+        Ru7100.Core.Playback.Matroska.MatroskaSubtitleScanner EmbeddedSubtitles { get; }
+    }
+
     /// A source that can hand over the first and last bytes of the playing file without disturbing the player
     /// (the torrent keeps those pieces pinned): used for the file's OpenSubtitles hash.
     public interface IFileEnds

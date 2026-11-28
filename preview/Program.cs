@@ -175,6 +175,14 @@ namespace Ru7100.Preview
                         await Task.Delay(15).ConfigureAwait(false);
                     Write(response, "application/json", State());
                 }
+                else if (request.HttpMethod == "POST" && path == "/missing-image")
+                {
+                    string url;
+                    using (var reader = new System.IO.StreamReader(request.InputStream))
+                        url = await reader.ReadToEndAsync().ConfigureAwait(false);
+                    Write(response, "text/plain", "ok");
+                    _ = CheckMissingImageAsync(url);
+                }
                 else if (request.HttpMethod == "POST" && path == "/video-report")
                 {
                     string body;
@@ -323,6 +331,26 @@ namespace Ru7100.Preview
             }
         }
 
+        private static readonly System.Net.Http.HttpClient ImageCheck = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+
+        /// A picture the page could not load: a "not found" from its host makes layouts use the next picture
+        /// (UiMissingImages), as the TV's image cache does. Network trouble is not reported.
+        private static async Task CheckMissingImageAsync(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.Ordinal))
+                return;
+            try
+            {
+                using (var answer = await ImageCheck.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                {
+                    var code = (int)answer.StatusCode;
+                    if (code == 404 || code == 410)
+                        UiMissingImages.Report(url);
+                }
+            }
+            catch (Exception) { }
+        }
+
         /// Same-origin proxy for the torrent engine's loopback stream (range requests pass through).
         private static async Task ProxyMedia(HttpListenerRequest request, HttpListenerResponse response)
         {
@@ -406,13 +434,23 @@ namespace Ru7100.Preview
                         f = n.Fill, s = n.Text, fs = n.FontSize, c = n.Color, b = n.Bold, a = (int)n.Align,
                         wr = n.Wrap, ol = n.Outline, sk = n.Stroke, img = PreviewImage(n), mk = UiGlyphs.IsGlyph(n.ImageUrl, out _), sh = PreviewShadow(n), ct = n.Contain, ab = n.AnchorBottom, cx = n.CropX == 0.5 ? (double?)null : n.CropX, cy = n.CropY == 0.5 ? (double?)null : n.CropY, v = n.VideoId, ti = n.TitleId, m = n.Muted,
                         r = n.EffectiveRadius, hz = !n.Vertical,
-                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight
+                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight, ru = PreviewRuns(n), lh = UiRichText.Has(n) && n.LineHeight > 0 ? n.LineHeight : (double?)null
                     }),
                     text = UiText.RenderText(shell),
                     video = screen == "Player" ? video.VideoState : null
                 }, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore, DefaultValueHandling = DefaultValueHandling.Ignore });
             }
         }
+
+        /// Rich text runs (UiRichText), compact: zero, false and null fields are left out (the page reads them as 0, false
+        /// and none), and an outline or shadow the TV would not draw (no width, no colour, alpha 00) is dropped.
+        private static object PreviewRuns(UiNode n) =>
+            !UiRichText.Has(n) ? null : n.Runs.Select(r => new
+            {
+                t = r.Text, fs = r.FontSize, c = r.Color, b = r.Bold, i = r.Italic, u = r.Underline, st = r.Strike,
+                oc = UiRichText.HasOutline(r) ? r.OutlineColor : null, ow = UiRichText.HasOutline(r) ? r.OutlineWidth : 0,
+                sc = UiRichText.HasShadow(r) ? r.ShadowColor : null, sd = UiRichText.HasShadow(r) ? r.ShadowDepth : 0, bl = r.Blur
+            }).ToList();
 
         /// Glyphs reach the page as an SVG mask (same shapes as the TV's PNG); shadows carry only their CSS.
         private static string PreviewImage(UiNode n) =>

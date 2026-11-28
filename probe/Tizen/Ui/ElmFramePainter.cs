@@ -1,9 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
-using System.Net;
-using System.Text;
 using System.Threading;
 using ElmSharp;
 using Ru7100.Core.Ui;
@@ -192,7 +189,7 @@ namespace Ru7100.TvUi
                     var tooWide = !entry.Node.Wrap && native.Width > g.Width + 1;
                     var tooTall = formatted.Height > g.Height + 1;
                     if (tooWide || tooTall)
-                        list.Add(new { key, text = entry.Node.Text, size = entry.Node.FontSize, bold = entry.Node.Bold, box = g.Width + "x" + g.Height, native = native.Width + "x" + native.Height, formatted = formatted.Width + "x" + formatted.Height, tooWide, tooTall });
+                        list.Add(new { key, text = entry.Node.Text, size = UiRichText.BaseSize(entry.Node), bold = entry.Node.Bold, box = g.Width + "x" + g.Height, native = native.Width + "x" + native.Height, formatted = formatted.Width + "x" + formatted.Height, tooWide, tooTall });
                 }
                 catch (Exception error)
                 {
@@ -522,10 +519,11 @@ namespace Ru7100.TvUi
             entry.Fresh = true;   // a new object sits on top: restacked on this paint
         }
 
-        /// Same text and style (the box size aside).
+        /// Same text and style (the box size aside). Rich runs compare field by field (null against null at once).
         private static bool SameText(UiNode a, UiNode b) =>
             a.Text == b.Text && a.FontSize == b.FontSize && a.Color == b.Color && a.Bold == b.Bold && a.Align == b.Align && a.Wrap == b.Wrap
-            && a.Outline == b.Outline && a.Stroke == b.Stroke && a.Fill == b.Fill && a.Rtl == b.Rtl && a.TextDir == b.TextDir;
+            && a.Outline == b.Outline && a.Stroke == b.Stroke && a.Fill == b.Fill && a.Rtl == b.Rtl && a.TextDir == b.TextDir
+            && UiTextRun.SameRuns(a.Runs, b.Runs) && a.LineHeight.Equals(b.LineHeight);
 
         /// Applies a node to its object, touching only what differs from the node applied last: a glide moves the
         /// object, a fade recolours it, and text markup is rebuilt only when the text or its style changes.
@@ -635,13 +633,14 @@ namespace Ru7100.TvUi
                 label.LineWrapType = node.Wrap ? WrapType.Mixed : WrapType.None;
                 label.LineWrapWidth = node.Wrap ? node.W : 0;
                 // Stroked text is a display numeral (Top 10): it is never cut to "…" when a digit is a hair wider than its slot.
-                label.IsEllipsis = !node.Wrap && node.Stroke == null;
+                // Rich text (styled subtitles) is never cut either.
+                label.IsEllipsis = !node.Wrap && node.Stroke == null && !UiRichText.Has(node);
                 // Wrapped text sits at the top of its box and is cut to the lines that fit (TV line height is
                 // taller than the browser's), so a long synopsis never overflows above or below the box.
                 label.SetVerticalTextAlignment("elm.text", node.Wrap ? 0.0 : 0.5);
                 var shown = node.Wrap ? Fit(node) : node;
                 entry.FittedText = node.Wrap ? shown.Text : null;
-                label.Text = Markup(shown);
+                label.Text = TextblockMarkup.Markup(shown);
                 counters.TextSet++;
             }
             if (opacity)
@@ -857,61 +856,6 @@ namespace Ru7100.TvUi
             return (long)entry.ImageW * entry.ImageH;
         }
 
-        /// Evas textblock markup.
-        internal static string Markup(UiNode n)
-        {
-            var b = new StringBuilder();
-            switch (n.Align)
-            {
-                case UiAlign.Center: b.Append("<align=center>"); break;
-                case UiAlign.End: b.Append("<align=right>"); break;
-                default: b.Append("<align=left>"); break;
-            }
-            b.Append("<font_size=").Append(n.FontSize.ToString(CultureInfo.InvariantCulture)).Append('>');
-            if (n.Bold)
-                b.Append("<font_weight=Bold>");
-            b.Append("<color=").Append(TextblockColor(n.Color)).Append('>');
-            if (n.Stroke != null)   // EFL has no wide text stroke: a soft outline in the stroke colour around the fill
-                b.Append("<style=soft_outline outline_color=").Append(TextblockColor(n.Stroke)).Append('>');
-            else if (n.Outline)
-                b.Append("<style=outline_soft_shadow outline_color=#000000FF shadow_color=#000000C0>");
-            if (n.Fill != null)
-                b.Append("<backing=on backing_color=").Append(TextblockColor(n.Fill)).Append('>');
-            var lines = (n.Text ?? "").Replace("\r\n", "\n").Split('\n');
-            b.Append(string.Join("<br>", lines.Select(line => BidiLine(line ?? "", n))));
-            if (n.Fill != null)
-                b.Append("</backing>");
-            if (n.Outline || n.Stroke != null)
-                b.Append("</style>");
-            b.Append("</color>");
-            if (n.Bold)
-                b.Append("</font_weight>");
-            b.Append("</font_size></align>");
-            return b.ToString();
-        }
-
-        /// One encoded line. EFL lays every paragraph out left to right (mirroring is off), so a line that reads right to
-        /// left (the node's resolved direction, or each line's own for per-line text) is wrapped RLM RLE … PDF RLM: the
-        /// embedding makes even a line that starts with Latin read right to left, and the marks keep neutral punctuation
-        /// at its ends. Left-to-right lines are unchanged.
-        internal static string BidiLine(string line, UiNode n)
-        {
-            var encoded = WebUtility.HtmlEncode(line);
-            bool rtl;
-            if (n.TextDir == UiTextDir.PerLine)
-            {
-                var strong = UiBidi.FirstStrong(line);
-                rtl = strong == 0 ? n.Rtl : strong < 0;
-            }
-            else
-                rtl = n.Rtl;
-            if (!rtl || line.Length == 0)
-                return encoded;
-            return "\u200F\u202B" + encoded + "\u202C\u200F";
-        }
-
-        private static string TextblockColor(string hex) => string.IsNullOrEmpty(hex) ? "#FFFFFFFF" : hex.Length == 7 ? hex + "FF" : hex;
-
         internal static Color ParseColor(string hex, double opacity = 1)
         {
             if (string.IsNullOrEmpty(hex) || hex[0] != '#' || hex.Length < 7)
@@ -932,8 +876,11 @@ namespace Ru7100.TvUi
         private static Color Fade(double opacity) => Premultiplied(255, 255, 255, (int)Math.Round(255 * Clamp01(opacity)));
 
         /// Cuts wrapped text to the lines that fit the box at the TV's line height (~1.45 × font size), with "…".
+        /// Rich text is never cut (the producer sized the box for its runs).
         private static UiNode Fit(UiNode node)
         {
+            if (UiRichText.Has(node))
+                return node;
             var text = node.Text ?? "";
             if (text.IndexOf('\n') >= 0)
                 return node;   // explicit line breaks (subtitles): the layout sized the box for them

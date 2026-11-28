@@ -79,6 +79,7 @@ namespace Ru7100.Core.Ui
         private MetaDetail lastMeta;
         private VideoInfo lastVideo;
         private bool lastBinge;
+        private long lastStyledSeen;
 
         public PlayerViewModel(PlayRequest request) => this.request = request;
 
@@ -1030,9 +1031,10 @@ namespace Ru7100.Core.Ui
             }
             // What is drawn besides the clock: a subtitle cue appearing or clearing between seconds (and while paused),
             // and the start card's step and status line. These used to wait for the next whole second or state change.
-            if (s.SubtitleText != lastCueSeen || s.StatusText != lastStatusSeen || s.StartStep != lastStepSeen || s.Error != lastErrorSeen)
+            if (s.SubtitleText != lastCueSeen || s.StyledSignature != lastStyledSeen || s.StatusText != lastStatusSeen || s.StartStep != lastStepSeen || s.Error != lastErrorSeen)
             {
                 lastCueSeen = s.SubtitleText;
+                lastStyledSeen = s.StyledSignature;
                 lastStatusSeen = s.StatusText;
                 lastStepSeen = s.StartStep;
                 lastErrorSeen = s.Error;

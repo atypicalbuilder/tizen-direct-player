@@ -1626,8 +1626,10 @@ namespace Ru7100Probe
 
         // ---------------- opened sources ----------------
 
-        private sealed class OpenedTorrent : IOpenedSource, IPreemptibleSource, IPlayheadSource, IFileEnds
+        private sealed class OpenedTorrent : IOpenedSource, IPreemptibleSource, IPlayheadSource, IFileEnds, IEmbeddedSubtitles
         {
+            /// The file's subtitle tracks, read from the bytes the player fetches (Matroska files only).
+            public Ru7100.Core.Playback.Matroska.MatroskaSubtitleScanner EmbeddedSubtitles { get; }
             /// Stall watch: when the cache monitor last started a tick, and the step it is in.
             public long MonitorBeatMs;
             public volatile string MonitorStep = "";
@@ -1647,8 +1649,19 @@ namespace Ru7100Probe
                 File = file;
                 this.stream = stream;
                 this.server = server;
+                if (IsMatroska(file.Path))
+                {
+                    EmbeddedSubtitles = new Ru7100.Core.Playback.Matroska.MatroskaSubtitleScanner();
+                    server.Tap = EmbeddedSubtitles.Feed;   // set before the player's first read (the header)
+                }
                 if (entry.Cache != null)
                     _ = MonitorAsync(monitor.Token);
+            }
+
+            private static bool IsMatroska(string path)
+            {
+                var name = (path ?? "").ToLowerInvariant();
+                return name.EndsWith(".mkv", StringComparison.Ordinal) || name.EndsWith(".mks", StringComparison.Ordinal);
             }
 
             /// Once a second: tell the cache where the player is reading, and stop downloading while the buffer ahead

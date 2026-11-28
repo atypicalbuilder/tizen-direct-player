@@ -180,6 +180,11 @@ namespace Ru7100.Core.Ui
         public string SelectedSubtitleId { get; set; } // null = off
         /// Current cue text (offset already applied by the engine), drawn by the app subtitle layer. Null or "" when none.
         public string SubtitleText { get; set; }
+        /// A styled (ASS) track read from the file: positioned lines to draw at this moment, drawn instead of
+        /// SubtitleText. Null when the chosen track isn't styled or its data hasn't arrived.
+        public IReadOnlyList<AssLine> StyledSubtitles { get; set; }
+        /// AssLayout.Signature of StyledSubtitles: the frame is rebuilt only when it changes.
+        public long StyledSignature { get; set; }
         public int SubtitleOffsetMs { get; set; }
         /// How the external subtitle was fitted to the file ("Synced to your file · 25 → 23.976"), or null.
         public string SubtitleSync { get; set; }
