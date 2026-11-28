@@ -46,7 +46,7 @@ The LAN listener is a second `ApiHttpServer` (its own `MiniHttpServer`, its own 
 The answer must be cheap and reveal nothing private:
 
 ```json
-{"app": "direct", "apiVersion": 1, "version": "0.2.0", "platform": "tizen", "name": "Living room TV", "mac": "D0:D0:03:6B:24:18"}
+{"app": "direct", "apiVersion": 1, "version": "0.2.0", "platform": "tizen", "name": "Living room TV", "mac": "AA:BB:CC:00:11:22"}
 ```
 
 - `platform` is `tizen` or `android`.
