@@ -32,7 +32,7 @@ namespace Ru7100Probe
     /// head's first pieces, last piece first, without moving the read position, and it survives seeks (never cancelled).
     /// A range stops costing anything once all its pieces are present. Request bookkeeping stays in one shared picker,
     /// so validation of received blocks is unchanged.
-    internal sealed class EdgeStreamingPieceRequester : IStreamingPieceRequester
+    internal sealed partial class EdgeStreamingPieceRequester : IStreamingPieceRequester
     {
         private struct Range
         {
@@ -173,7 +173,7 @@ namespace Ru7100Probe
             }
             Log($"piece stall: piece {piece} missing {(now - stalledSince) / 1000} s (playhead piece {HighPriorityPieceIndex}, hedge {hedgePiece}); "
                 + $"peers {peers.Length}, have it {have} ({haveChoking} choking us), with requests {requesting} ({requestingChoking} choking, {cantCancel} can't cancel), "
-                + $"benched {benchedNow}, last block {(now - lastDelivery) / 1000.0:0.0} s ago");
+                + $"benched {benchedNow}, last block {(now - lastDelivery) / 1000.0:0.0} s ago; rescues {rescues}; " + DescribeBlocks(piece, peers));
         }
 
         /// Every engine tick: takes back what stuck peers hold of the playhead window.
@@ -285,7 +285,7 @@ namespace Ru7100Probe
         public void Initialise(IPieceRequesterData torrentData, IMessageEnqueuer enqueuer, ReadOnlySpan<ReadOnlyBitField> ignoringBitfields)
         {
             this.torrentData = torrentData;
-            this.enqueuer = enqueuer;
+            this.enqueuer = enqueuer == null ? null : new TrackingEnqueuer(enqueuer, this);
             this.ignoringBitfields = ignoringBitfields.ToArray();
             temp = new BitField(torrentData.PieceCount);
 
@@ -304,6 +304,8 @@ namespace Ru7100Probe
             if (torrentData == null || enqueuer == null)
                 return;
             BenchStuckPeers(peers);
+            PruneTracking();
+            RescueOverdueBlocks(peers);
             ReportStalledPiece(peers);
             if (!refreshAfterSeeking)
             {
@@ -564,6 +566,8 @@ namespace Ru7100Probe
         public bool ValidatePiece(IRequester peer, PieceSegment blockInfo, out bool pieceComplete, HashSet<IRequester> peersInvolved)
         {
             var valid = highPriorityPicker.ValidatePiece(peer, blockInfo, out pieceComplete, peersInvolved);
+            if (valid)
+                TrackReceived(blockInfo);
             if (valid && LimitDuplicates)
                 Delivered(peer);
             if (valid && blockInfo.PieceIndex == awaited)
@@ -602,7 +606,10 @@ namespace Ru7100Probe
         }
 
         public void RequestRejected(IRequester peer, PieceSegment blockInfo)
-            => highPriorityPicker.RequestRejected(peer, blockInfo);
+        {
+            TrackCancel(peer, blockInfo);
+            highPriorityPicker.RequestRejected(peer, blockInfo);
+        }
 
         public int CurrentRequestCount()
             => highPriorityPicker.CurrentRequestCount();
