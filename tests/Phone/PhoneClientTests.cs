@@ -430,6 +430,9 @@ namespace Ru7100.Tests.Phone
             Assert.Equal(0.0, (double)play["positionSeconds"]);
             var resume = PlayArgs.FromTile(new Tile { Id = "tt14688458", Season = 2, Episode = 3, Action = "resume" }).ToArgs();
             Assert.Null(resume["positionSeconds"]);
+            var upcoming = PlayArgs.FromTile(new Tile { Id = "tt0804484", Season = 3, Episode = 8, Action = "open" }).ToArgs();
+            Assert.Null(upcoming["season"]);
+            Assert.Null(upcoming["episode"]);
             var next = PlayArgs.NextEpisode(new TvSession { Id = "tt14688458", Season = 2, Episode = 3 });
             Assert.Equal(4, next.Episode);
             Assert.Null(PlayArgs.NextEpisode(new TvSession { Id = "tt0000001" }));

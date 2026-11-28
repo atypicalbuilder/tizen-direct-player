@@ -11,7 +11,9 @@
     <item name="android:windowLightNavigationBar">false</item>
     <item name="android:enforceNavigationBarContrast">false</item>
     <item name="android:enforceStatusBarContrast">false</item>
-    <item name="android:colorAccent">@color/direct_amber</item>
+    <!-- White, not amber: the accent tints system widgets (text cursor, selection), and amber is only the viewer's state. -->
+    <item name="android:colorAccent">@android:color/white</item>
+    <item name="android:colorControlActivated">@android:color/white</item>
     <item name="android:windowSplashScreenBackground">@color/direct_ink</item>
     <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_fg</item>
   </style>

@@ -55,12 +55,14 @@ namespace Direct.Phone.Client
         public static PlayArgs FromTile(Tile tile)
         {
             if (tile == null) return null;
+            // "open" tiles (your shows, an episode not out yet) play the show by the TV's own rules, not that episode.
+            var exact = tile.HasEpisode && tile.Action != "open";
             return new PlayArgs
             {
                 Query = tile.Id,
                 Name = tile.Name,
-                Season = tile.HasEpisode ? tile.Season : null,
-                Episode = tile.HasEpisode ? tile.Episode : null,
+                Season = exact ? tile.Season : null,
+                Episode = exact ? tile.Episode : null,
                 // "play" starts that episode from the beginning; "resume" and "open" leave it to the TV's resume rules.
                 PositionSeconds = tile.Action == "play" ? 0 : (double?)null,
             };

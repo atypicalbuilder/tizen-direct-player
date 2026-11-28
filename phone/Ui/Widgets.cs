@@ -101,10 +101,10 @@ namespace Direct.Phone.Ui
             dot.Background = layers;
         }
 
-        public static ProgressBar Spinner(Context c, float sizeDp = 18)
+        /// .spin: a faint ring with a white quarter turning on it.
+        public static View Spinner(Context c, float sizeDp = 18)
         {
-            var spin = new ProgressBar(c) { Indeterminate = true };
-            spin.IndeterminateTintList = ColorStateList.ValueOf(Theme.Text);
+            var spin = new SpinnerView(c);
             spin.LayoutParameters = new ViewGroup.LayoutParams(Theme.Dp(c, sizeDp), Theme.Dp(c, sizeDp));
             return spin;
         }
@@ -116,6 +116,48 @@ namespace Direct.Phone.Ui
             cap.LetterSpacing = 0.02f;
             cap.Text = text;
             return cap;
+        }
+    }
+
+    public class SpinnerView : View
+    {
+        private readonly Paint track = new Paint(PaintFlags.AntiAlias);
+        private readonly Paint arc = new Paint(PaintFlags.AntiAlias);
+        private Android.Animation.ObjectAnimator spin;
+
+        public SpinnerView(Context c) : base(c)
+        {
+            var stroke = Theme.Dp(c, 2.5f);
+            track.SetStyle(Paint.Style.Stroke);
+            track.StrokeWidth = stroke;
+            track.Color = Theme.White(0.25);
+            arc.SetStyle(Paint.Style.Stroke);
+            arc.StrokeWidth = stroke;
+            arc.StrokeCap = Paint.Cap.Round;
+            arc.Color = Theme.Text;
+        }
+
+        protected override void OnAttachedToWindow()
+        {
+            base.OnAttachedToWindow();
+            spin = Android.Animation.ObjectAnimator.OfFloat(this, "rotation", 0f, 360f);
+            spin.SetDuration(900);
+            spin.RepeatCount = Android.Animation.ValueAnimator.Infinite;
+            spin.SetInterpolator(new Android.Views.Animations.LinearInterpolator());
+            spin.Start();
+        }
+
+        protected override void OnDetachedFromWindow()
+        {
+            spin?.Cancel();
+            base.OnDetachedFromWindow();
+        }
+
+        protected override void OnDraw(Canvas canvas)
+        {
+            var inset = track.StrokeWidth / 2;
+            canvas.DrawOval(inset, inset, Width - inset, Height - inset, track);
+            canvas.DrawArc(inset, inset, Width - inset, Height - inset, -90, 90, false, arc);
         }
     }
 

@@ -25,7 +25,7 @@ namespace Direct.Phone.Ui
         private readonly TextView name;
         private readonly TextView now;
         private readonly FrameLayout button;
-        private readonly ProgressBar spinner;
+        private readonly View spinner;
         private readonly ProgressLine progress;
         private string thumbUrl;
 
