@@ -314,7 +314,7 @@ namespace Direct.Phone.Ui
             if (!ok) snack.Show("The TV didn't send a new Home. Showing the last one.");
         }
 
-        private void ShowTitle(Tile tile) => TitleSheet.Show(c, sheets, link, tile, Play);
+        private void ShowTitle(Tile tile, ImageView from) => TitleSheet.Show(c, sheets, link, tile, Play, from);
 
         private void Play(Tile tile)
         {

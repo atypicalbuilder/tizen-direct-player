@@ -2,8 +2,12 @@
 // curve, fades ease-out in and ease-in out, exits shorter than entrances, white still means press. Haptics use the
 // platform's feedback constants, so they follow the phone's own touch-feedback setting.
 using Android.Animation;
+using Android.App;
+using Android.Graphics;
+using Android.Graphics.Drawables;
 using Android.OS;
 using Android.Views;
+using Android.Widget;
 
 namespace Direct.Phone.Ui
 {
@@ -55,6 +59,84 @@ namespace Direct.Phone.Ui
                     change();
                     view.Animate().Alpha(1).ScaleX(1).ScaleY(1).SetDuration(160).SetInterpolator(Theme.FadeIn).Start();
                 })).Start();
+        }
+    }
+
+    /// A card's picture grows into the sheet it opens (the title page): drawn in the window's overlay, it travels
+    /// from the card to the sheet's header on the move curve while the sheet slides up, then hands over to the
+    /// header's own picture with a short crossfade. Skipped when the card has no picture yet or animations are off.
+    public static class Grow
+    {
+        public static void Into(Activity activity, ImageView from, CoverImageView to, View panel, float toRadiusPx)
+        {
+            var bitmap = (from?.Drawable as BitmapDrawable)?.Bitmap;
+            if (bitmap == null || bitmap.IsRecycled || to == null || !from.IsAttachedToWindow || !ValueAnimator.AreAnimatorsEnabled()) return;
+            var start = new int[2];
+            from.GetLocationInWindow(start);
+            var fromW = from.Width * from.ScaleX;
+            var fromH = from.Height * from.ScaleY;
+            var src = new RectF(start[0], start[1], start[0] + fromW, start[1] + fromH);
+            if (src.Width() <= 0 || src.Height() <= 0) return;
+            var radius = Theme.Dp(activity, Theme.RCard);
+
+            var decor = (ViewGroup)activity.Window.DecorView;
+            var fly = new CoverImageView(activity, to.FocusX, to.FocusY);
+            var outline = new Corners(radius);
+            fly.OutlineProvider = outline;
+            fly.ClipToOutline = true;
+            fly.SetImageBitmap(bitmap);
+            Android.Runtime.Extensions.JavaCast<ViewGroupOverlay>(decor.Overlay).Add(fly);
+            Place(fly, src);
+            to.Visibility = ViewStates.Invisible;
+
+            // After SheetHost has measured the panel and parked it below the screen.
+            panel.Post(() =>
+            {
+                var end = new int[2];
+                to.GetLocationInWindow(end);
+                var dst = new RectF(end[0], end[1] - panel.TranslationY, end[0] + to.Width, end[1] - panel.TranslationY + to.Height);
+                if (to.Width == 0 || to.Height == 0) { Finish(decor, fly, to); return; }
+                var travel = ValueAnimator.OfFloat(0f, 1f);
+                travel.SetDuration(Motion.Enter);
+                travel.SetInterpolator(Theme.Move);
+                travel.Update += (s, e) =>
+                {
+                    var f = (float)e.Animation.AnimatedValue;
+                    Place(fly, new RectF(Lerp(src.Left, dst.Left, f), Lerp(src.Top, dst.Top, f), Lerp(src.Right, dst.Right, f), Lerp(src.Bottom, dst.Bottom, f)));
+                    outline.Radius = Lerp(radius, toRadiusPx, f);
+                    fly.InvalidateOutline();
+                    // The last 40% of the time is a crossfade (the move curve has covered ~95% of the way by then), so the
+                    // header's title and gradient show through instead of popping in at the end.
+                    var t = e.Animation.AnimatedFraction;   // time, not the eased value
+                    if (t >= 0.6f && to.Visibility != ViewStates.Visible)
+                    {
+                        to.Visibility = ViewStates.Visible;
+                        to.Alpha = 1;
+                    }
+                    fly.Alpha = t < 0.6f ? 1 : 1 - (t - 0.6f) / 0.4f;
+                };
+                travel.AnimationEnd += (s, e) => Finish(decor, fly, to);
+                travel.Start();
+            });
+        }
+
+        private static void Finish(ViewGroup decor, View fly, View to)
+        {
+            to.Visibility = ViewStates.Visible;
+            to.Alpha = 1;
+            Android.Runtime.Extensions.JavaCast<ViewGroupOverlay>(decor.Overlay).Remove(fly);
+        }
+
+        private static void Place(View view, RectF r) =>
+            view.Layout((int)r.Left, (int)r.Top, (int)System.Math.Round(r.Right), (int)System.Math.Round(r.Bottom));
+
+        private static float Lerp(float a, float b, float f) => a + (b - a) * f;
+
+        private sealed class Corners : ViewOutlineProvider
+        {
+            public Corners(float radius) { Radius = radius; }
+            public float Radius { get; set; }
+            public override void GetOutline(View view, Outline outline) => outline.SetRoundRect(0, 0, view.Width, view.Height, Radius);
         }
     }
 

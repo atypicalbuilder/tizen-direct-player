@@ -330,7 +330,7 @@ namespace Direct.Phone.Ui
     /// The rows: landscape cards (amber progress on Continue watching, badges on new episodes), posters for For you.
     public static class RowViews
     {
-        public static View Row(Context c, SnapshotRow row, Action<Tile> tap)
+        public static View Row(Context c, SnapshotRow row, Action<Tile, ImageView> tap)
         {
             var box = new LinearLayout(c) { Orientation = Orientation.Vertical };
             var title = Theme.NewText(c, Theme.Head, 700, Theme.Text);
@@ -345,8 +345,9 @@ namespace Direct.Phone.Ui
             var today = DateTime.Now;
             foreach (var tile in row.Items)
             {
-                var card = posters ? Poster(c, tile) : Land(c, tile, row.Key == "continue", today);
-                card.Click += (s, e) => tap(tile);
+                CoverImageView image;
+                var card = posters ? Poster(c, tile, out image) : Land(c, tile, row.Key == "continue", today, out image);
+                card.Click += (s, e) => tap(tile, image);
                 rail.AddView(card, posters
                     ? Lp.Linear(Theme.Dp(c, 112), Theme.Dp(c, 168), 0, 0, 0, Theme.Dp(c, 10))
                     : Lp.Linear(Theme.Dp(c, 174), Lp.Wrap, 0, 0, 0, Theme.Dp(c, 10)));
@@ -360,14 +361,14 @@ namespace Direct.Phone.Ui
         public static RailScrollView RailOf(View row) =>
             row is ViewGroup box && box.ChildCount > 1 ? box.GetChildAt(1) as RailScrollView : null;
 
-        private static View Land(Context c, Tile tile, bool progress, DateTime today)
+        private static View Land(Context c, Tile tile, bool progress, DateTime today, out CoverImageView image)
         {
             var card = new LinearLayout(c) { Orientation = Orientation.Vertical, Clickable = true, Focusable = true };
             card.ContentDescription = tile.Name;
             var w = Theme.Dp(c, 174);
             var h = Theme.Dp(c, 98);
             var art = ArtFrame(c, w, h);
-            var image = new CoverImageView(c);
+            image = new CoverImageView(c);
             art.AddView(image, 0, Lp.Frame(Lp.Match, Lp.Match));
             Images.Load(image, Artwork.Wide(tile), w, h);
             if (progress && (tile.Progress ?? 0) > 0)
@@ -392,7 +393,7 @@ namespace Direct.Phone.Ui
             return card;
         }
 
-        private static View Poster(Context c, Tile tile)
+        private static View Poster(Context c, Tile tile, out CoverImageView image)
         {
             var w = Theme.Dp(c, 112);
             var h = Theme.Dp(c, 168);
@@ -405,7 +406,7 @@ namespace Direct.Phone.Ui
             fallback.Gravity = GravityFlags.Center;
             fallback.SetPadding(Theme.Dp(c, 8), 0, Theme.Dp(c, 8), 0);
             art.AddView(fallback, 0, Lp.Frame(Lp.Match, Lp.Match));
-            var image = new CoverImageView(c);
+            image = new CoverImageView(c);
             art.AddView(image, 1, Lp.Frame(Lp.Match, Lp.Match));
             Images.Load(image, Artwork.Tall(tile), w, h, _ => fallback.Visibility = ViewStates.Gone);
             art.LayoutParameters = new ViewGroup.LayoutParams(w, h);

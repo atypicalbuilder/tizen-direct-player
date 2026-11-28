@@ -137,7 +137,7 @@ namespace Direct.Phone.Ui
 
     public static class TitleSheet
     {
-        public static void Show(Activity c, SheetHost sheets, TvLink link, Tile tile, Action<Tile> play)
+        public static void Show(Activity c, SheetHost sheets, TvLink link, Tile tile, Action<Tile> play, ImageView from = null)
         {
             var panel = sheets.NewPanel(handle: false, sidePaddingDp: 0);
             var g = Theme.Dp(c, Theme.Gutter);
@@ -183,6 +183,7 @@ namespace Direct.Phone.Ui
             chips.AddView(Chip(c, "Not interested", 0, () => { link.Feedback(tile, "not_interested"); sheets.Close(panel); }), Lp.Linear(Lp.Wrap, Theme.Dp(c, 44), 0, Theme.Dp(c, 8)));
             panel.AddView(chips, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 12), g));
             sheets.Show(panel);
+            if (from != null) Grow.Into(c, from, art, panel, Theme.Dp(c, Theme.RSheet));
         }
 
         /// .chip: 44 dp, panel fill; white with ink while pressed.
