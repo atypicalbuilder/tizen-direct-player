@@ -180,6 +180,29 @@ namespace Ru7100.Core.Ui
         public IReadOnlyList<VideoInfo> PanelEpisodes =>
             (CurrentMeta?.Videos ?? Array.Empty<VideoInfo>()).Where(v => v.Season == EpisodesSeason).ToList();
 
+        /// The show's library entry, read when the Episodes panel opens: which episodes are watched, and where the
+        /// one in progress stopped. Null until loaded or when the show is not in the library.
+        public LibraryEntry EpisodesEntry { get; private set; }
+
+        /// A tick on the episode list: watched in the library.
+        public bool EpisodeWatched(VideoInfo video) =>
+            video != null && EpisodesEntry != null && CurrentMeta != null && Services.Library != null
+            && Services.Library.IsWatched(EpisodesEntry, CurrentMeta, video.Id);
+
+        /// How far into the episode, 0..1: live for the one playing, else where the library says it stopped
+        /// (Stremio keeps one stopping point per show), else 0.
+        public double EpisodeProgress(VideoInfo video)
+        {
+            if (video == null)
+                return 0;
+            var s = Snapshot;
+            if (video.Id == CurrentVideo?.Id)
+                return s.DurationMs > 0 ? Math.Min(1.0, Math.Max(0, DisplayPositionMs) / (double)s.DurationMs) : 0;
+            var state = EpisodesEntry?.State;
+            return state != null && state.VideoId == video.Id && state.DurationMs > 0 && state.TimeOffsetMs > 1000
+                ? Math.Min(1.0, state.TimeOffsetMs / (double)state.DurationMs) : 0;
+        }
+
         private void OpenEpisodesPanel()
         {
             Panel = PlayerPanel.Episodes;
@@ -187,6 +210,9 @@ namespace Ru7100.Core.Ui
             EpisodesSeason = current?.Season ?? EpisodeSeasons.FirstOrDefault();
             EpisodesIndex = Math.Max(0, PanelEpisodes.ToList().FindIndex(v => v.Id == current?.Id));
             LoadExtras();
+            var id = CurrentMeta?.Summary?.Id;
+            if (Services.Library != null && id != null)
+                Load(token => Services.Library.GetAsync(id, token), entry => EpisodesEntry = entry, _ => { });
         }
 
         private bool HandlePanelKey(KeyPress key)

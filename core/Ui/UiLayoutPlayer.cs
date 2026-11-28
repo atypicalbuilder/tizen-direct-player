@@ -428,12 +428,22 @@ namespace Ru7100.Core.Ui
                 f.Box(key + ":bg", x, ry, w, rowH - SheetRowGap, focused ? UiTheme.FocusRow : "#FFFFFF00").R(UiTheme.RadiusRow).MoveMs = 150;
                 var sy = ry + (rowH - SheetRowGap - stillH) / 2;
                 f.Image(key + ":still", x + 12, sy, stillW, stillH, UiFormat.ArtAtWidth(extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, v.Season, v.Episode), stillW), UiTheme.Placeholder);
+                // Watch state as on the title page: amber progress along the still's foot, a tick before a watched title.
+                var progress = vm.EpisodeProgress(v);
+                if (progress > 0)
+                    ProgressBar(f, key + ":progress", x + 12, sy + stillH - 8, stillW, 8, progress);
                 if (isCurrent)
                 {
                     f.Box(key + ":now:bg", x + 12 + 10, sy + stillH - 10 - 44, 44, 44, UiTheme.Accent).R(UiTheme.RadiusPill);
                     f.GlyphIn(key + ":now:glyph", UiGlyphs.Play, x + 12 + 10, sy + stillH - 10 - 44, 44, 44, 24, UiTheme.TextOnAccent);
                 }
                 var tx = x + 12 + stillW + 24;
+                if (vm.EpisodeWatched(v))
+                {
+                    const int iconW = 40;
+                    UiIcons.Check(f, key + ":watched", tx, ry + (rowH - SheetRowGap - iconW) / 2, iconW);
+                    tx += iconW + 14;
+                }
                 var tw = x + w - SheetPad - tx;
                 var title = Tr.F("player.episodes.name", "{0}. {1}", v.Episode, v.Title ?? Tr.F("details.episode-n", "Episode {0}", v.Episode));
                 var titleH = UiScale.LineH(UiScale.Prose);
