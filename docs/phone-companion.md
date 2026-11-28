@@ -237,7 +237,7 @@ The TV is the brain: it learns from what you watch, and the phone learns from th
 
 ## Screens (mocks first, for your approval)
 
-Mocks (2026-11-28, awaiting approval): `docs/design/phone/01-home.html`, `02-title.html`, `03-assistant.html`,
+Mocks (approved by the owner on 2026-11-28, after a polish pass and the notification and Home-card changes): `docs/design/phone/01-home.html`, `02-title.html`, `03-assistant.html`,
 `04-remote.html` and `05-notification.html`.
 - **Size:** drawn in dp for the owner's phone (384 × 832 dp) at its 115% text size.
 - **How to view them:** they were checked on a phone emulator matched to it (1080 × 2340, 450 dpi). Serve
