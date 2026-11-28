@@ -140,6 +140,10 @@ namespace Ru7100Probe
 
         private bool IsBenched(IRequester peer) => benched.Count > 0 && benched.TryGetValue(peer, out var until) && Clock() < until;
 
+        /// The playing cache is full: ask for nothing new except the playhead's piece and the next, and the edges. Set
+        /// from any thread (the cache monitor); read on the engine loop.
+        public volatile bool Paused;
+
         /// Diagnostics sink ("torrent: ..." on the TV); null in tests.
         public Action<string> Log { get; set; }
         private int stalledPiece = -1;
@@ -406,6 +410,16 @@ namespace Ru7100Probe
             if (LimitDuplicates && peer.AmRequestingPiecesCount == 0)
                 delivered[peer] = Clock();
             hedgePiece = LimitDuplicates ? HedgePiece() : -1;
+            if (Paused)
+            {
+                // Buffer full: only what the read waits for (a hole at the cursor never waits for a resume), and edges.
+                var waitPipeline = FullPipeline ? Math.Max(4, peer.MaxPendingRequests / 2) : 4;
+                for (int i = HighPriorityPieceIndex; i < pieceCount && i <= HighPriorityPieceIndex + 1; i++)
+                    if (FirstMissing(i, i) == i)
+                        AddRequests(peer, available, allPeers, i, i, Duplicates(i, 2), waitPipeline);
+                AddEdgeRequests(peer, available, allPeers);
+                return;
+            }
             // The playhead's piece and the next one (a read that reaches a piece's end waits for both) come before the
             // edges; the piece the player waits for (or the next one, when it is stuck) is requested from several peers.
             var pipeline = FullPipeline ? Math.Max(4, peer.MaxPendingRequests / 2) : 4;

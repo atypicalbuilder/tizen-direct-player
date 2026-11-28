@@ -333,6 +333,37 @@ namespace Ru7100.Tests.Sources
             return (enqueuer, enqueuer.Cancelled);
         }
 
+        // ---------------- paused (buffer full) ----------------
+
+        /// Ten idle peers that have everything, the first <paramref name="present"/> pieces from the playhead here, the
+        /// download paused: what they are asked for.
+        private static async Task<List<int>> PausedRequestsAsync(int present)
+        {
+            using var torrent = await TestTorrent.CreateAsync(4 * 16384, Pieces, 4 * 16384);
+            var have = new BitField(Pieces);
+            for (var piece = Head; piece < Head + present; piece++)
+                have.Set(piece, true);
+            var enqueuer = new Enqueuer();
+            var requester = new EdgeStreamingPieceRequester { StorageAhead = () => 10, Paused = true };
+            requester.Initialise(new Data { Files = torrent.Manager.Files.ToList() }, enqueuer, new ReadOnlyBitField[] { have });
+            typeof(EdgeStreamingPieceRequester).GetProperty(nameof(EdgeStreamingPieceRequester.HighPriorityPieceIndex))
+                .SetValue(requester, Head);
+            var everything = new BitField(Pieces).SetAll(true);
+            var peers = Enumerable.Range(0, 10).Select(_ => new Peer()).ToArray();
+            var others = peers.Select(_ => (ReadOnlyBitField)everything).ToArray();
+            foreach (var peer in peers)
+                requester.AddRequests(peer, everything, others);
+            return enqueuer.Requested.Distinct().OrderBy(p => p).ToList();
+        }
+
+        [Fact]
+        public async Task APausedDownloadAsksOnlyForWhatTheReadWaitsFor()
+        {
+            Assert.Empty(await PausedRequestsAsync(present: 2));                       // the window is full: nothing
+            Assert.Equal(new[] { Head + 1 }, await PausedRequestsAsync(present: 1));   // the next piece is missing
+            Assert.Equal(new[] { Head, Head + 1 }, await PausedRequestsAsync(present: 0));
+        }
+
         // ---------------- rescue of the blocking piece ----------------
 
         /// The peer asked for the playhead's piece sends three of its four blocks and sits on the last; the only other

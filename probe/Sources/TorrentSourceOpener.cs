@@ -807,6 +807,8 @@ namespace Ru7100Probe
             public Task Removal;
             public bool Removing;
             public readonly SemaphoreSlim ThrottleGate = new SemaphoreSlim(1, 1);
+            /// Buffer full: the requester asks for nothing new but what the read waits for (see SetThrottleAsync).
+            public volatile bool DownloadPaused;
             /// Stall watch: when ThrottleGate was taken (0 while free) and what its holder is doing.
             public long ThrottleHeldSinceMs;
             public volatile string ThrottleStep = "";
@@ -1636,7 +1638,7 @@ namespace Ru7100Probe
             private int stopped;
 
             private readonly CancellationTokenSource monitor = new CancellationTokenSource();
-            private bool Throttled => Entry.Manager.Settings.MaximumDownloadRate == 1024;
+            private bool Throttled => Entry.DownloadPaused;
 
             public OpenedTorrent(TorrentSourceOpener owner, Entry entry, ITorrentManagerFile file, Stream stream, TorrentMediaServer server)
             {
@@ -1703,10 +1705,16 @@ namespace Ru7100Probe
                 }
             }
 
+            /// Pauses or resumes this torrent's download. Not with MonoTorrent's rate limit (MaximumDownloadRate): while
+            /// a limit is set, MonoTorrent 3.0.2 runs every peer's queued socket reads on its main loop under a global
+            /// lock (NetworkIO's 100 ms timer), and on the RU7100 that loop stopped answering while capped at 1 KiB/s,
+            /// taking the resume (UpdateSettingsAsync also needs the loop) and every new open down with it. Instead the
+            /// streaming requester stops asking for new blocks except the playhead's piece and the next (and the file's
+            /// edges); what is already requested still arrives. Nothing here waits for the main loop.
             private async Task SetThrottleAsync(bool on, (int FirstMissing, long Contiguous)? playhead = null)
             {
-                // All streams for this torrent change the same manager setting. A late continuation from an
-                // older update must never leave an uncached range believing an installed cap has been lifted.
+                // All streams for this torrent share the pause. A late continuation from an older update must never
+                // leave an uncached range believing a pause has been lifted.
                 await Entry.ThrottleGate.WaitAsync().ConfigureAwait(false);
                 Volatile.Write(ref Entry.ThrottleHeldSinceMs, NowMs);
                 Entry.ThrottleStep = on ? "pausing" : "resuming";
@@ -1714,10 +1722,15 @@ namespace Ru7100Probe
                 {
                     if (Throttled == on || (on && Preempted))
                         return;
-                    var manager = Entry.Manager;
-                    var builder = new TorrentSettingsBuilder(manager.Settings) { MaximumDownloadRate = on ? 1024 : 0 };
-                    Entry.ThrottleStep = (on ? "pausing" : "resuming") + ": UpdateSettingsAsync";
-                    await manager.UpdateSettingsAsync(builder.ToSettings()).ConfigureAwait(false);
+                    var requester = EdgeStreamingPieceRequester.Of(Entry.Manager);
+                    if (requester == null)
+                    {
+                        if (on)
+                            return;   // nothing to pause with (no streaming requester): keep downloading
+                    }
+                    else
+                        requester.Paused = on;
+                    Entry.DownloadPaused = on;
                     var where = playhead.HasValue ? $" (contiguous {playhead.Value.Contiguous / 1024} KiB, first missing piece {playhead.Value.FirstMissing})" : "";
                     owner.Log((on ? "buffer full, download paused" : "buffer draining, download resumed") + " for " + Entry.Hash + where);
                     PlaybackTimeline.Shared.Add("throttle", (on ? "on " : "off ") + Entry.Hash + where);
