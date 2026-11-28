@@ -148,8 +148,20 @@ Measured with the check app (`phone/s26-check`) on a Galaxy S26 Ultra (SM-S948B)
 - **TV:** Samsung's API on port 8001 answered in about 110 ms with the model (UE55RU7100), the MAC and "power state:
   on". The SSDP search for Samsung TVs got no answer, so finding the TV needs another method (the saved address,
   mDNS, or a subnet probe of port 8001).
-- **Not run yet:** the Nano download and the function-calling test, and waking the TV and opening Direct from the
-  phone.
+- **Nano download:** requesting it made the model available within seconds. The phone most likely already had it
+  for Samsung's own AI features.
+- **Nano works only while our app is on screen.** Calls from the background fail with "Background usage is blocked"
+  (ML Kit error 30). What that means for the design:
+  - the in-app assistant is fine, since it is on screen;
+  - the notification job and functions called by an outside agent (AppFunctions, Gemini) run in the background, so
+    they can't use Nano. They don't need it: notifications follow rules, and an outside agent does its own
+    understanding before calling our functions;
+  - a voice request from a notification or a quick-settings tile has to bring the app to the front, or go to cloud
+    Gemini.
+- **AppFunctions in the background work:** the check app's status and download functions ran from adb while another
+  app was in front.
+- **Not run yet:** the Nano prompt and function-calling tests (they need the check app on screen), and waking the TV
+  and opening Direct from the phone.
 
 ## Changes on the TV side (Tizen first, Android TV the same way)
 
