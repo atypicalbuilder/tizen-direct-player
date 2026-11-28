@@ -18,5 +18,6 @@
     <Compile Include="../host/Simulation.cs" LinkBase="host" />
     <EmbeddedResource Include="../probe/probe.en.srt" LogicalName="probe.en.srt" WithCulture="false" />
     <EmbeddedResource Include="fixtures/cinemeta.json" LogicalName="cinemeta.json" />
+    <EmbeddedResource Include="fixtures/styled-demo.ass" LogicalName="styled-demo.ass" />
   </ItemGroup>
 </Project>

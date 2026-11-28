@@ -1,0 +1,28 @@
+[Script Info]
+; Made-up lines for the preview's styled subtitle track. Loops every 24 seconds.
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+ScaledBorderAndShadow: yes
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Roboto Medium,69,&H00FFFFFF,&H000000FF,&H00000000,&HA0000000,-1,0,0,0,100,100,0,0,1,3.6,1.5,2,120,120,60,1
+Style: Sign,Arial,52,&H00FCFDFF,&H000000FF,&H00403000,&H00000000,0,0,0,0,100,100,0,0,1,3,0,7,10,10,10,1
+Style: Song,Georgia,58,&H0000E1FF,&H00FFFFFF,&H00301000,&H00000000,0,-1,0,0,100,100,0,0,1,2.5,0,8,60,60,50,1
+Style: Boxed,Arial,56,&H00FFFFFF,&H000000FF,&HB0000000,&H00000000,0,0,0,0,100,100,0,0,3,10,0,2,60,60,70,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.50,0:00:04.50,Default,,0,0,0,,Just as the captain said,\Nwe hold the line until dawn.
+Dialogue: 1,0:00:01.00,0:00:06.00,Sign,,0,0,0,,{\pos(330,180)\c&HFCFDFF&\3c&HFAFE7F&\fad(300,300)\t(0,600,\c&HFCFFDF&)}Snakefolk
+Dialogue: 1,0:00:01.00,0:00:06.00,Sign,,0,0,0,,{\pos(330,250)\fs40\c&HFFFFFF&\3c&H403000&\fad(300,300)}Level 150
+Dialogue: 0,0:00:05.00,0:00:09.00,Default,,0,0,0,,{\i1}Help them before you help us!
+Dialogue: 0,0:00:05.60,0:00:09.00,Default,,0,0,0,,We can't leave anyone behind.
+Dialogue: 0,0:00:06.00,0:00:12.00,Song,,0,0,0,,{\k60}Un{\k60}der {\k80}the {\k60}sil{\k60}ver {\k120}moon
+Dialogue: 0,0:00:09.50,0:00:14.00,Sign,,0,0,0,,{\an5\pos(1500,320)\p1\c&H1E1E1E&\alpha&H30&\fad(200,200)}m 0 0 l 560 0 560 130 0 130{\p0}
+Dialogue: 1,0:00:09.50,0:00:14.00,Sign,,0,0,0,,{\an5\pos(1500,320)\fs56\c&H3EB2FF&\3c&H000000&\bord2\fad(200,200)}NOTICE BOARD
+Dialogue: 0,0:00:12.00,0:00:16.00,Sign,,0,0,0,,{\an5\move(260,560,1660,560)\fs64\i1\c&HFFFFFF&\3c&H000000&}Whoosh
+Dialogue: 0,0:00:14.00,0:00:19.00,Default,,0,0,0,,I {\i1}really{\i0} mean it this time.
+Dialogue: 0,0:00:18.50,0:00:23.50,Boxed,,0,0,0,,A boxed caption, like a broadcast.
