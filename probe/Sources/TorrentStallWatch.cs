@@ -9,6 +9,40 @@ using Ru7100.Core.Playback;
 
 namespace Ru7100Probe
 {
+    /// What our code is doing on MonoTorrent's main loop right now (set only on that thread), so a stalled loop can be
+    /// pinned to a call of ours or to MonoTorrent itself.
+    internal static class MainLoopProbe
+    {
+        public static int ThreadId = -1;
+        private static volatile string step = "";
+        private static long since;
+
+        public static string Enter(string what)
+        {
+            if (Environment.CurrentManagedThreadId != Volatile.Read(ref ThreadId))
+                return null;
+            var previous = step;
+            step = what;
+            Volatile.Write(ref since, Stopwatch.GetTimestamp());
+            return previous;
+        }
+
+        public static void Leave(string previous)
+        {
+            if (previous == null)
+                return;
+            step = previous;
+            Volatile.Write(ref since, Stopwatch.GetTimestamp());
+        }
+
+        public static string Describe()
+        {
+            var s = step;
+            var ms = (Stopwatch.GetTimestamp() - Volatile.Read(ref since)) * 1000 / Stopwatch.Frequency;
+            return string.IsNullOrEmpty(s) ? "outside our code (MonoTorrent's own work)" : $"in our '{s}' for {ms / 1000.0:0.0} s";
+        }
+    }
+
     /// Stall watch for the torrent engine. A dedicated thread (so a starved thread pool cannot silence it) checks every
     /// 5 s and logs "watch: ..." lines, also kept in the playback timeline, when something has been stuck for 10 s or
     /// more: the MonoTorrent main loop not answering a posted ping, the engine gate held (by whom, and who waits), the
@@ -54,11 +88,12 @@ namespace Ru7100Probe
             catch (Exception error) { Log("watch: main loop not reachable: " + error.Message); }
             long pingSent = 0;
             var pingAnswered = 1;
+            mainLoop?.Post(_ => Volatile.Write(ref MainLoopProbe.ThreadId, Environment.CurrentManagedThreadId), null);
             while (!lifetime.IsCancellationRequested)
             {
                 try
                 {
-                    Thread.Sleep(5000);
+                    Thread.Sleep(Volatile.Read(ref pingAnswered) == 1 ? 5000 : 1000);
                     var now = NowMs;
                     if (mainLoop != null)
                     {
@@ -75,7 +110,13 @@ namespace Ru7100Probe
                             }, null);
                         }
                         else if (Due(now - pingSent))
-                            WatchReport($"main loop not answering for {(now - pingSent) / 1000} s");
+                        {
+                            OpenedTorrent[] busy;
+                            lock (watchGate)
+                                busy = watchedStreams.ToArray();
+                            var caches = string.Join(", ", busy.Select(s => s.Entry.Hash.Substring(0, 8) + " cache lock " + (s.Entry.Cache == null ? "n/a" : s.Entry.Cache.GateFree() ? "free" : "HELD by " + s.Entry.Cache.GateHolder)));
+                            WatchReport($"main loop not answering for {(now - pingSent) / 1000} s; it is {MainLoopProbe.Describe()}; {caches}");
+                        }
                     }
 
                     var holder = gateHolder;

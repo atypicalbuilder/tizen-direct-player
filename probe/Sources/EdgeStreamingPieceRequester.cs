@@ -303,10 +303,15 @@ namespace Ru7100Probe
         {
             if (torrentData == null || enqueuer == null)
                 return;
-            BenchStuckPeers(peers);
-            PruneTracking();
-            RescueOverdueBlocks(peers);
-            ReportStalledPiece(peers);
+            var probe = MainLoopProbe.Enter("requester tick");
+            try
+            {
+                BenchStuckPeers(peers);
+                PruneTracking();
+                RescueOverdueBlocks(peers);
+                ReportStalledPiece(peers);
+            }
+            finally { MainLoopProbe.Leave(probe); }
             if (!refreshAfterSeeking)
             {
                 AskIdlePeers(peers);
@@ -565,7 +570,10 @@ namespace Ru7100Probe
 
         public bool ValidatePiece(IRequester peer, PieceSegment blockInfo, out bool pieceComplete, HashSet<IRequester> peersInvolved)
         {
-            var valid = highPriorityPicker.ValidatePiece(peer, blockInfo, out pieceComplete, peersInvolved);
+            var probe = MainLoopProbe.Enter("requester ValidatePiece");
+            bool valid;
+            try { valid = highPriorityPicker.ValidatePiece(peer, blockInfo, out pieceComplete, peersInvolved); }
+            finally { MainLoopProbe.Leave(probe); }
             if (valid)
                 TrackReceived(blockInfo);
             if (valid && LimitDuplicates)

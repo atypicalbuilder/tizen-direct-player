@@ -369,7 +369,12 @@ namespace Ru7100Probe
                         lock (entry)
                             current.EdgesOnly = false;   // a prefetched torrent streams normally from here
                         var bounded = entry.Cache;
-                        current.StorageAhead = bounded == null ? (Func<int>)null : () => bounded.AheadSlots;
+                        current.StorageAhead = bounded == null ? (Func<int>)null : () =>
+                        {
+                            var probe = MainLoopProbe.Enter("picker reads cache AheadSlots");
+                            try { return bounded.AheadSlots; }
+                            finally { MainLoopProbe.Leave(probe); }
+                        };
                         current.PlayheadMoved = bounded == null ? (Action<long>)null : position => bounded.ReadPosition = position;
                         current.SeekToPosition(file, 0);
                     }
