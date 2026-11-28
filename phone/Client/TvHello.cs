@@ -25,6 +25,9 @@ namespace Direct.Phone.Client
         /// The TV's own name, or "TV" (the contract's fallback) when it gave none.
         public string DisplayName => string.IsNullOrWhiteSpace(Name) ? "TV" : Name.Trim();
 
+        /// Tizen gives no name of its own (always "TV"); Samsung's port 8001 answer has the real one then.
+        public bool HasOwnName => !string.IsNullOrWhiteSpace(Name) && Name.Trim() != "TV";
+
         /// Parses the answer; tolerates the {"ok", "result"} envelope around it. Null when it is not a JSON object.
         public static TvHello Parse(string json)
         {

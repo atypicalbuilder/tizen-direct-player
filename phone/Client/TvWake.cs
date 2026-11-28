@@ -62,6 +62,8 @@ namespace Direct.Phone.Client
         public string Mac { get; set; }
         public string PowerState { get; set; }    // "on", "standby", or null on models that don't say
         public string Model { get; set; }
+        /// The TV's own name ("[TV] Living room" becomes "Living room"); null when it gives none.
+        public string Name { get; set; }
         public bool IsOn => PowerState == null || string.Equals(PowerState, "on", StringComparison.OrdinalIgnoreCase);
 
         public static SamsungInfo Parse(string json)
@@ -76,7 +78,16 @@ namespace Direct.Phone.Client
                 Mac = MacAddress.Normalize(TvPlayback.Text(device["wifiMac"])),
                 PowerState = TvPlayback.Text(device["PowerState"]),
                 Model = TvPlayback.Text(device["modelName"]),
+                Name = CleanName(TvPlayback.Text(device["name"]) ?? TvPlayback.Text(root["name"])),
             };
+        }
+
+        public static string CleanName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            name = name.Trim();
+            if (name.StartsWith("[TV]", StringComparison.OrdinalIgnoreCase)) name = name.Substring(4).Trim();
+            return name.Length == 0 ? null : name;
         }
     }
 

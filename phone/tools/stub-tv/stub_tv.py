@@ -86,20 +86,20 @@ def home_rows():
             tile("tt11280740", "Severance", season=2, episode=4, episodeTitle="Woe's Hollow", badge="New Episode", released=day(0), action="play"),
         ]},
         {"key": "your-shows", "title": "Your shows: new and coming up", "items": [
-            tile("tt0804484", "Foundation", badge="Up next", released=day(2), action="open"),
-            tile("tt11280740", "Severance", season=2, episode=4, released=day(0), action="play"),
+            tile("tt0804484", "Foundation", season=3, episode=8, action="open"),
+            tile("tt11280740", "Severance", season=2, episode=5, action="open"),
         ]},
         {"key": "foryou", "title": "For you", "items": [
-            tile("tt15677150", "Shrinking", action="open"), tile("tt10986410", "Ted Lasso", action="open"),
-            tile("tt14452776", "The Bear", action="open"), tile("tt0386676", "The Office", action="open"),
+            tile("tt15677150", "Shrinking", action="play"), tile("tt10986410", "Ted Lasso", action="play"),
+            tile("tt14452776", "The Bear", action="play"), tile("tt0386676", "The Office", action="play"),
         ]},
     ]
 
 
 HERO_RULES = [
     ("new-episode", tile("tt11280740", "Severance", season=2, episode=4, episodeTitle="Woe's Hollow", badge="New Episode", released=day(0), action="play")),
-    ("continue", tile("tt0903747", "Breaking Bad", season=2, episode=4, episodeTitle="Down", progress=0.55, remainingMs=1260000, action="resume")),
-    ("for-you", tile("tt15677150", "Shrinking", action="open")),
+    ("continue", tile("tt0903747", "Breaking Bad", season=2, episode=4, episodeTitle="Down", badge="Continue", progress=0.55, remainingMs=1260000, action="resume")),
+    ("for-you", tile("tt15677150", "Shrinking", badge="For you", action="play")),
 ]
 
 
@@ -258,8 +258,9 @@ class Api(BaseHTTPRequestHandler):
         if not up:
             return self.drop()
         if method == "GET" and path == "/hello":
-            return self.send_json(200, {"app": "direct", "apiVersion": 1, "version": "0.2.0-stub", "platform": "tizen",
-                                        "name": self.server.args.name, "mac": STUB_MAC})
+            # Like Tizen: no name of its own ("TV"; the phone reads Samsung's device.name) and no MAC.
+            return self.send_json(200, {"app": "direct", "apiVersion": 1, "version": None, "platform": "tizen",
+                                        "name": "TV", "mac": None})
         is_cmd = method == "POST" and path == "/api"
         is_status = method == "GET" and path == "/api/status"
         if not (is_cmd or is_status):
@@ -521,8 +522,9 @@ class Samsung(BaseHTTPRequestHandler):
             return
         path = self.path.split("?")[0]
         if method == "GET" and path == "/api/v2/":
-            return self.answer(200, {"device": {"wifiMac": STUB_MAC, "PowerState": "on", "modelName": "STUB", "name": "[TV] Stub"},
-                                     "name": "[TV] Stub", "type": "Samsung SmartTV", "version": "2.0.25"})
+            name = "[TV] " + self.server.args.name
+            return self.answer(200, {"device": {"wifiMac": STUB_MAC, "PowerState": "on", "modelName": "STUB", "name": name},
+                                     "name": name, "type": "Samsung SmartTV", "version": "2.0.25"})
         if path == "/api/v2/applications/" + APP_ID and method in ("POST", "PUT"):
             print("%s samsung: open %s (%s)" % (datetime.now().strftime("%H:%M:%S"), APP_ID, method), flush=True)
             threading.Timer(self.server.args.open_delay, self.opened).start()

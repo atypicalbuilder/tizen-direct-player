@@ -113,6 +113,16 @@ namespace Ru7100.Tests.Phone
         }
 
         [Fact]
+        public void Tizens_hello_has_no_name_of_its_own()
+        {
+            var hello = TvHello.Parse("{\"app\": \"direct\", \"apiVersion\": 1, \"version\": null, \"platform\": \"tizen\", \"name\": \"TV\", \"mac\": null}");
+            Assert.True(hello.IsDirect);
+            Assert.Null(hello.AppVersion);
+            Assert.False(hello.HasOwnName);
+            Assert.True(TvHello.Parse("{\"app\": \"direct\", \"apiVersion\": 1, \"name\": \"Den\"}").HasOwnName);
+        }
+
+        [Fact]
         public void An_enveloped_answer_is_read_too()
         {
             Assert.True(TvHello.Parse("{\"ok\": true, \"result\": {\"app\": \"direct\", \"apiVersion\": 1}}").IsDirect);
@@ -366,6 +376,7 @@ namespace Ru7100.Tests.Phone
             var info = SamsungInfo.Parse("{\"device\": {\"wifiMac\": \"02:00:00:00:00:01\", \"PowerState\": \"standby\", \"modelName\": \"TEST\"}, \"name\": \"[TV] Test\"}");
             Assert.Equal("02:00:00:00:00:01", info.Mac);
             Assert.False(info.IsOn);
+            Assert.Equal("Test", info.Name);
             Assert.True(SamsungInfo.Parse("{\"device\": {\"wifiMac\": \"02:00:00:00:00:01\"}}").IsOn);
             Assert.Null(SamsungInfo.Parse("{}"));
         }
