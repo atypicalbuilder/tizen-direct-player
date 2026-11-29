@@ -46,6 +46,7 @@ namespace Direct.Phone.Ui
                 pill.AddView(label, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, icon != 0 ? Theme.Dp(c, 8) : 0));
             }
             pill.ContentDescription = text;
+            Motion.Press(pill);
             return pill;
         }
 
@@ -60,6 +61,7 @@ namespace Direct.Phone.Ui
             image.DuplicateParentStateEnabled = true;
             button.AddView(image, Lp.Frame(Theme.Dp(c, iconDp), Theme.Dp(c, iconDp), GravityFlags.Center));
             button.LayoutParameters = new ViewGroup.LayoutParams(Theme.Dp(c, sizeDp), Theme.Dp(c, sizeDp));
+            Motion.Press(button, 0.92f);
             return button;
         }
 
@@ -198,12 +200,27 @@ namespace Direct.Phone.Ui
         private readonly Paint done = new Paint(PaintFlags.AntiAlias) { Color = Theme.Accent };
         private readonly Paint head = new Paint(PaintFlags.AntiAlias) { Color = Theme.Text };
         private float fraction;
+        private float headScale = 1f;
+        private Android.Animation.ValueAnimator headAnimator;
 
         public ScrubBar(Context c) : base(c)
         {
             head.SetShadowLayer(Theme.Dp(c, 4), 0, Theme.Dp(c, 1), Color.Argb(128, 0, 0, 0));
             SetLayerType(LayerType.Software, head);
             ContentDescription = "Position";
+        }
+
+        /// The finger went down on the bar.
+        public event Action Started;
+        /// The head swells under the finger (scale on the move curve) and settles back when it lifts.
+        private void GrowHead(float to)
+        {
+            headAnimator?.Cancel();
+            headAnimator = Android.Animation.ValueAnimator.OfFloat(headScale, to);
+            headAnimator.SetDuration(to > 1 ? Motion.PressIn * 2 : Motion.PressOut);
+            headAnimator.SetInterpolator(Theme.Move);
+            headAnimator.Update += (s, e) => { headScale = (float)e.Animation.AnimatedValue; Invalidate(); };
+            headAnimator.Start();
         }
 
         /// While the finger is down: the fraction under it.
@@ -229,7 +246,7 @@ namespace Direct.Phone.Ui
             var x = left + (right - left) * fraction;
             canvas.DrawRoundRect(left, y - h, right, y + h, h, h, track);
             canvas.DrawRoundRect(left, y - h, x, y + h, h, h, done);
-            canvas.DrawCircle(x, y, IsDragging ? radius * 1.2f : radius, head);
+            canvas.DrawCircle(x, y, radius * headScale, head);
         }
 
         public override bool OnTouchEvent(MotionEvent e)
@@ -241,6 +258,8 @@ namespace Direct.Phone.Ui
                 case MotionEventActions.Down:
                     Parent?.RequestDisallowInterceptTouchEvent(true);
                     IsDragging = true;
+                    GrowHead(1.3f);
+                    Started?.Invoke();
                     fraction = at;
                     Dragging?.Invoke(at);
                     Invalidate();
@@ -253,11 +272,13 @@ namespace Direct.Phone.Ui
                 case MotionEventActions.Up:
                     fraction = at;
                     IsDragging = false;
+                    GrowHead(1f);
                     Released?.Invoke(at);
                     Invalidate();
                     return true;
                 case MotionEventActions.Cancel:
                     IsDragging = false;
+                    GrowHead(1f);
                     Invalidate();
                     return true;
             }

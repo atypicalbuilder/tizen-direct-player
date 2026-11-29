@@ -27,7 +27,10 @@ namespace Direct.Phone.Ui
         private readonly FrameLayout button;
         private readonly View spinner;
         private readonly ProgressLine progress;
+        private readonly LinearLayout text;
         private string thumbUrl;
+        private bool? shownPlaying;
+        private int shownMode = -1;
 
         public TvBar(Context c)
         {
@@ -41,6 +44,7 @@ namespace Direct.Phone.Ui
             view.Foreground = Theme.PressRing(c, Theme.RPanel);
             view.Elevation = Theme.Dp(c, 8);
             Theme.ClipRounded(view, radius);
+            Motion.Press(view, 0.98f);
 
             var row = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             row.SetGravity(GravityFlags.CenterVertical);
@@ -54,7 +58,7 @@ namespace Direct.Phone.Ui
             thumbFrame.AddView(thumbIcon, Lp.Frame(Theme.Dp(c, 22), Theme.Dp(c, 22), GravityFlags.Center));
             row.AddView(thumbFrame, Lp.Linear(Theme.Dp(c, 78), Theme.Dp(c, 44)));
 
-            var text = new LinearLayout(c) { Orientation = Orientation.Vertical };
+            text = new LinearLayout(c) { Orientation = Orientation.Vertical };
             var nameRow = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             nameRow.SetGravity(GravityFlags.CenterVertical);
             dot = Widgets.LiveDot(c, false);
@@ -97,6 +101,8 @@ namespace Direct.Phone.Ui
             view.ContentDescription = null;
             if (play != null && play.Step != PlayStep.Playing && play.Step != PlayStep.Failed)
             {
+                Mode(0);
+                shownPlaying = null;
                 now.SetTextColor(Theme.Text);
                 now.Text = play.Text;
                 spinner.Visibility = ViewStates.Visible;
@@ -105,15 +111,22 @@ namespace Direct.Phone.Ui
             }
             if (session != null)
             {
+                Mode(1);
                 SetThumb(Artwork.Backgrounds(session, link.Snapshot));
                 button.Visibility = ViewStates.Visible;
-                Widgets.SetIcon(button, session.IsPlaying ? Resource.Drawable.ic_pause : Resource.Drawable.ic_play);
+                var playing = session.IsPlaying;
+                var icon = playing ? Resource.Drawable.ic_pause : Resource.Drawable.ic_play;
+                if (shownPlaying != null && shownPlaying != playing) Motion.Swap(button.GetChildAt(0), () => Widgets.SetIcon(button, icon));
+                else Widgets.SetIcon(button, icon);
+                shownPlaying = playing;
                 button.ContentDescription = session.IsPlaying ? "Pause" : "Play";
                 progress.Visibility = ViewStates.Visible;
                 view.ContentDescription = "Open the remote";
                 Tick(link);
                 return;
             }
+            Mode(2 + (int)link.State);
+            shownPlaying = null;
             SetThumb(null);
             now.SetTextColor(Theme.Text);
             switch (link.State)
@@ -138,6 +151,19 @@ namespace Direct.Phone.Ui
                     now.Text = "This phone's key was refused";
                     break;
             }
+        }
+
+        /// A new kind of content (starting, playing, a link state) fades in rather than snapping.
+        private void Mode(int mode)
+        {
+            if (mode == shownMode) return;
+            var first = shownMode < 0;
+            shownMode = mode;
+            if (first) return;
+            text.Animate().Cancel();
+            text.Alpha = 0;
+            text.TranslationX = Theme.Dp(c, 6);
+            text.Animate().Alpha(1).TranslationX(0).SetDuration(220).SetInterpolator(Theme.Move).Start();
         }
 
         /// Moves the time and the progress line on between status answers.
@@ -179,6 +205,7 @@ namespace Direct.Phone.Ui
         private readonly TextView playLabel;
         private Tile tile;
         private string logoUrl;
+        private string artKey;
 
         public HeroCard(Context c)
         {
@@ -242,7 +269,11 @@ namespace Direct.Phone.Ui
             facts.TextFormatted = Spans.Facts(Formats.HeroFacts(tile, DateTime.Now));
             playLabel.Text = Formats.PlayLabel(tile);
             play.ContentDescription = playLabel.Text + ": " + tile.Name;
-            Images.Load(art, Artwork.Wide(tile), c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272));
+            // Home re-renders on every link change; reloading the same art would blink it.
+            var urls = Artwork.Wide(tile);
+            var key = string.Join("\n", urls);
+            // The key is kept only once the art is up, so a failed load (no network yet) is tried again next time.
+            if (key != artKey) Images.Load(art, urls, c.Resources.DisplayMetrics.WidthPixels, Theme.Dp(c, 272), _ => artKey = key);
             ShowLogo(tile.Logo);
         }
 
@@ -296,14 +327,14 @@ namespace Direct.Phone.Ui
     /// The rows: landscape cards (amber progress on Continue watching, badges on new episodes), posters for For you.
     public static class RowViews
     {
-        public static View Row(Context c, SnapshotRow row, Action<Tile> tap)
+        public static View Row(Context c, SnapshotRow row, Action<Tile, ImageView> tap)
         {
             var box = new LinearLayout(c) { Orientation = Orientation.Vertical };
             var title = Theme.NewText(c, Theme.Head, 700, Theme.Text);
             title.Text = row.Title;
             title.SetPadding(Theme.Dp(c, Theme.Gutter), 0, Theme.Dp(c, Theme.Gutter), 0);
             box.AddView(title, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, 0, 0, Theme.Dp(c, 14)));
-            var scroll = new HorizontalScrollView(c) { HorizontalScrollBarEnabled = false };
+            var scroll = new RailScrollView(c) { Tag = row.Key ?? "" };
             scroll.SetClipToPadding(false);
             var rail = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             rail.SetPadding(Theme.Dp(c, Theme.Gutter), 0, Theme.Dp(c, Theme.Gutter - 10), Theme.Dp(c, 8));
@@ -311,8 +342,9 @@ namespace Direct.Phone.Ui
             var today = DateTime.Now;
             foreach (var tile in row.Items)
             {
-                var card = posters ? Poster(c, tile) : Land(c, tile, row.Key == "continue", today);
-                card.Click += (s, e) => tap(tile);
+                CoverImageView image;
+                var card = posters ? Poster(c, tile, out image) : Land(c, tile, row.Key == "continue", today, out image);
+                card.Click += (s, e) => tap(tile, image);
                 rail.AddView(card, posters
                     ? Lp.Linear(Theme.Dp(c, 112), Theme.Dp(c, 168), 0, 0, 0, Theme.Dp(c, 10))
                     : Lp.Linear(Theme.Dp(c, 174), Lp.Wrap, 0, 0, 0, Theme.Dp(c, 10)));
@@ -322,14 +354,18 @@ namespace Direct.Phone.Ui
             return box;
         }
 
-        private static View Land(Context c, Tile tile, bool progress, DateTime today)
+        /// The row's horizontal scroller (tagged with the row's key), or null.
+        public static RailScrollView RailOf(View row) =>
+            row is ViewGroup box && box.ChildCount > 1 ? box.GetChildAt(1) as RailScrollView : null;
+
+        private static View Land(Context c, Tile tile, bool progress, DateTime today, out CoverImageView image)
         {
             var card = new LinearLayout(c) { Orientation = Orientation.Vertical, Clickable = true, Focusable = true };
             card.ContentDescription = tile.Name;
             var w = Theme.Dp(c, 174);
             var h = Theme.Dp(c, 98);
             var art = ArtFrame(c, w, h);
-            var image = new CoverImageView(c);
+            image = new CoverImageView(c);
             art.AddView(image, 0, Lp.Frame(Lp.Match, Lp.Match));
             Images.Load(image, Artwork.Wide(tile), w, h);
             if (progress && (tile.Progress ?? 0) > 0)
@@ -354,7 +390,7 @@ namespace Direct.Phone.Ui
             return card;
         }
 
-        private static View Poster(Context c, Tile tile)
+        private static View Poster(Context c, Tile tile, out CoverImageView image)
         {
             var w = Theme.Dp(c, 112);
             var h = Theme.Dp(c, 168);
@@ -367,7 +403,7 @@ namespace Direct.Phone.Ui
             fallback.Gravity = GravityFlags.Center;
             fallback.SetPadding(Theme.Dp(c, 8), 0, Theme.Dp(c, 8), 0);
             art.AddView(fallback, 0, Lp.Frame(Lp.Match, Lp.Match));
-            var image = new CoverImageView(c);
+            image = new CoverImageView(c);
             art.AddView(image, 1, Lp.Frame(Lp.Match, Lp.Match));
             Images.Load(image, Artwork.Tall(tile), w, h, _ => fallback.Visibility = ViewStates.Gone);
             art.LayoutParameters = new ViewGroup.LayoutParams(w, h);
@@ -385,6 +421,7 @@ namespace Direct.Phone.Ui
             var ring = Theme.Rounded(Color.Transparent, radius, Theme.Text, Theme.Dp(c, 2));
             art.Foreground = Theme.Pressable(hairline, ring);
             art.DuplicateParentStateEnabled = true;
+            Motion.Press(art, 0.96f);
             return art;
         }
     }
@@ -438,6 +475,7 @@ namespace Direct.Phone.Ui
             text.SetTextColor(Theme.PressColors(color, Theme.Text));
             text.DuplicateParentStateEnabled = true;
             item.AddView(text, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, 0, Theme.Dp(c, 4)));
+            Motion.Press(image, 0.88f);
             item.Click += (s, e) => tap();
             return item;
         }
@@ -458,6 +496,7 @@ namespace Direct.Phone.Ui
             mic.OutlineProvider = ViewOutlineProvider.Background;
             var icon = Theme.Icon(c, Resource.Drawable.ic_mic, Theme.Ink, 26);
             mic.AddView(icon, Lp.Frame(Theme.Dp(c, 26), Theme.Dp(c, 26), GravityFlags.Center));
+            Motion.Press(mic, 0.94f);
             mic.Click += (s, e) => MicTapped?.Invoke();
             slot.AddView(mic, Lp.Frame(Theme.Dp(c, 66), Theme.Dp(c, 66), GravityFlags.Center));
             return slot;

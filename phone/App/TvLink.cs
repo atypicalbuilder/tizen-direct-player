@@ -61,6 +61,8 @@ namespace Direct.Phone.App
         public TvHello Hello { get; private set; }
         public PhoneSnapshot Snapshot { get; private set; }
         public StatusUpdate Status { get; private set; }
+        private string sessionKey;
+        private DateTimeOffset snapshotAt;
         public PlayProgress Progress { get; private set; }
         public PlayArgs ProgressArgs { get; private set; }
         public Tile ProgressTile { get; private set; }
@@ -87,6 +89,9 @@ namespace Direct.Phone.App
         public void Attach(string owner)
         {
             owners.Add(owner);
+            // Home back on screen with an old snapshot: ask for a newer one (the TV may have played meanwhile).
+            if (owner == "home" && State == LinkState.Connected && HomeFreshness.IsStale(snapshotAt, DateTimeOffset.UtcNow))
+                _ = RefreshSnapshotAsync();
             if (loop == null)
             {
                 probeNext = true;
@@ -296,6 +301,11 @@ namespace Direct.Phone.App
             Status = update;
             Raise(LinkChange.Status);
             if (Now != null) NowPlayingService.Ensure(context);
+            // Continue watching learns what was watched on the TV only from a new snapshot.
+            var key = HomeFreshness.SessionKey(update?.Playback?.Current);
+            if (HomeFreshness.SessionMovedOn(sessionKey, key))
+                main.PostDelayed(() => _ = RefreshSnapshotAsync(), (long)HomeFreshness.AfterSessionDelay.TotalMilliseconds);
+            sessionKey = key;
         }
 
         private void Raise(LinkChange change)
@@ -329,6 +339,7 @@ namespace Direct.Phone.App
             }
             var snapshot = PhoneSnapshot.Parse(result.Result);
             if (snapshot == null) return false;
+            snapshotAt = DateTimeOffset.UtcNow;
             if (snapshot.Unchanged && Snapshot != null) return true;
             var json = result.Result.ToString(Formatting.None);
             Store.SnapshotJson = json;

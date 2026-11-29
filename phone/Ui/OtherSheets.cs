@@ -137,7 +137,7 @@ namespace Direct.Phone.Ui
 
     public static class TitleSheet
     {
-        public static void Show(Activity c, SheetHost sheets, TvLink link, Tile tile, Action<Tile> play)
+        public static void Show(Activity c, SheetHost sheets, TvLink link, Tile tile, Action<Tile> play, ImageView from = null)
         {
             var panel = sheets.NewPanel(handle: false, sidePaddingDp: 0);
             var g = Theme.Dp(c, Theme.Gutter);
@@ -183,6 +183,7 @@ namespace Direct.Phone.Ui
             chips.AddView(Chip(c, "Not interested", 0, () => { link.Feedback(tile, "not_interested"); sheets.Close(panel); }), Lp.Linear(Lp.Wrap, Theme.Dp(c, 44), 0, Theme.Dp(c, 8)));
             panel.AddView(chips, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 12), g));
             sheets.Show(panel);
+            if (from != null) Grow.Into(c, from, art, panel, Theme.Dp(c, Theme.RSheet));
         }
 
         /// .chip: 44 dp, panel fill; white with ink while pressed.
@@ -194,6 +195,7 @@ namespace Direct.Phone.Ui
             chip.SetPadding(text == null ? 0 : Theme.Dp(c, 16), 0, text == null ? 0 : Theme.Dp(c, 16), 0);
             var radius = Theme.Dp(c, 22);
             chip.Background = Theme.Pressable(Theme.Rounded(Theme.Panel, radius, Theme.White(0.07), Theme.Dp(c, 1)), Theme.Rounded(Theme.FocusFill, radius));
+            Motion.Press(chip, 0.95f);
             var fg = Theme.PressColors(Theme.Text, Theme.Ink);
             if (icon != 0)
             {
@@ -210,7 +212,7 @@ namespace Direct.Phone.Ui
                 label.DuplicateParentStateEnabled = true;
                 chip.AddView(label, Lp.Linear(Lp.Wrap, Lp.Wrap, 0, icon != 0 ? Theme.Dp(c, 6) : 0));
             }
-            chip.Click += (s, e) => tap();
+            chip.Click += (s, e) => { Haptics.Confirm(chip); tap(); };
             return chip;
         }
     }

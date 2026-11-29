@@ -30,10 +30,17 @@ namespace Direct.Phone.Media
             manager.CreateNotificationChannel(play);
         }
 
-        public static PendingIntent OpenApp(Context context)
+        /// Asks MainActivity to open the remote on arrival (the now-playing notification and media card).
+        public const string OpenExtra = "org.dudi.direct.open";
+        public const string OpenRemote = "remote";
+
+        /// Opens the app; remote: straight onto the remote sheet. Each kind has its own request code, so neither
+        /// pending intent overwrites the other's extras.
+        public static PendingIntent OpenApp(Context context, bool remote = false)
         {
             var intent = new Intent(context, typeof(MainActivity)).SetFlags(ActivityFlags.SingleTop | ActivityFlags.NewTask);
-            return PendingIntent.GetActivity(context, 0, intent, PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
+            if (remote) intent.PutExtra(OpenExtra, OpenRemote);
+            return PendingIntent.GetActivity(context, remote ? 1 : 0, intent, PendingIntentFlags.Immutable | PendingIntentFlags.UpdateCurrent);
         }
 
         public static void Show(Context context, string title, PlayProgress progress)

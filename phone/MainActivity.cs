@@ -29,6 +29,23 @@ namespace Direct.Phone
             Window.InsetsController?.SetSystemBarsAppearance(0, (int)(WindowInsetsControllerAppearance.LightStatusBars | WindowInsetsControllerAppearance.LightNavigationBars));
             if (Build.VERSION.SdkInt >= BuildVersionCodes.Tiramisu && CheckSelfPermission(Manifest.Permission.PostNotifications) != Permission.Granted)
                 RequestPermissions(new[] { Manifest.Permission.PostNotifications }, 1);
+            if (savedInstanceState == null) Open(Intent);
+        }
+
+        protected override void OnNewIntent(Android.Content.Intent intent)
+        {
+            base.OnNewIntent(intent);
+            Intent = intent;
+            Open(intent);
+        }
+
+        /// The now-playing notification and media card land on the remote.
+        private void Open(Android.Content.Intent intent)
+        {
+            if (intent?.GetStringExtra(Media.PlayNotifier.OpenExtra) != Media.PlayNotifier.OpenRemote) return;
+            intent.RemoveExtra(Media.PlayNotifier.OpenExtra);
+            // After the first layout pass, so the sheet is padded for the real navigation bar (insets arrive then).
+            home.View.Post(home.OpenRemote);
         }
 
         protected override void OnStart()
