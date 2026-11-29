@@ -1,6 +1,6 @@
 // The remote sheet, from the approved mock docs/design/phone/04-remote.html: what plays (its art fading into the
 // sheet), the scrub bar, back/forward 10 s, play/pause, next episode, subtitles and audio, keep playing or stop after
-// this episode, and power and volume (placeholders: the TV's API has neither yet).
+// this episode, power (a placeholder: the TV's API has none yet) and the TV's volume (its remote's keys).
 using System;
 using System.Linq;
 using Android.App;
@@ -152,7 +152,7 @@ namespace Direct.Phone.Ui
             segFrame.AddView(seg, Lp.Frame(Lp.Match, Lp.Wrap));
             panel.AddView(segFrame, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 10), g));
 
-            // Power and volume: placeholders until the TV's API has them.
+            // Power: a placeholder until the TV's API has it. Volume: the TV remote's own keys; hold to repeat.
             var foot = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             foot.SetGravity(GravityFlags.CenterVertical);
             var power = Widgets.Ring(c, Resource.Drawable.ic_power, "TV power", 48, 22);
@@ -164,8 +164,8 @@ namespace Direct.Phone.Ui
             volume.Background = Theme.Rounded(Theme.Panel, Theme.Dp(c, 24), Theme.White(0.07), Theme.Dp(c, 1));
             var down = Widgets.Ring(c, Resource.Drawable.ic_voldown, "Volume down", 44, 22, ring: false);
             var up = Widgets.Ring(c, Resource.Drawable.ic_volup, "Volume up", 44, 22, ring: false);
-            down.Click += (s, e) => say("The TV's volume isn't available from the phone yet.");
-            up.Click += (s, e) => say("The TV's volume isn't available from the phone yet.");
+            Holding(down, -1);
+            Holding(up, 1);
             volume.AddView(down, Lp.Linear(Theme.Dp(c, 44), Theme.Dp(c, 44)));
             var label = Theme.NewText(c, Theme.MetaSize, 500, Theme.Meta);
             label.Text = "Volume";
@@ -174,6 +174,40 @@ namespace Direct.Phone.Ui
             volume.AddView(up, Lp.Linear(Theme.Dp(c, 44), Theme.Dp(c, 44)));
             foot.AddView(volume, Lp.Linear(0, Theme.Dp(c, 48), 1, Theme.Dp(c, 10)));
             panel.AddView(foot, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 10), g));
+        }
+
+        /// A volume button works like the remote's: finger down holds the TV's key, finger up lets go, and the TV
+        /// repeats it at its own pace in between (a quick tap is one step). A light tick every 200 ms while held.
+        /// TalkBack's click is one step.
+        private void Holding(View button, int direction)
+        {
+            var handler = new Android.OS.Handler(Android.OS.Looper.MainLooper);
+            Java.Lang.Runnable tick = null;
+            tick = new Java.Lang.Runnable(() =>
+            {
+                Haptics.Tick(button);
+                handler.PostDelayed(tick, 200);
+            });
+            button.Touch += (s, e) =>
+            {
+                switch (e.Event.ActionMasked)
+                {
+                    case MotionEventActions.Down:
+                        button.Pressed = true;
+                        link.VolumeHold(direction);
+                        Haptics.Tick(button);
+                        handler.PostDelayed(tick, 400);
+                        break;
+                    case MotionEventActions.Up:
+                    case MotionEventActions.Cancel:
+                        button.Pressed = false;
+                        handler.RemoveCallbacks(tick);
+                        link.VolumeRelease();
+                        break;
+                }
+                e.Handled = true;
+            };
+            button.Click += (s, e) => link.Volume(direction);
         }
 
         public bool IsOpen => sheets.Contains(panel);

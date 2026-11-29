@@ -136,6 +136,20 @@ namespace Direct.Phone.Client
             },
         }.ToString(Newtonsoft.Json.Formatting.None);
 
+        /// A remote key, as the TV's own remote sends it (KEY_VOLUP, KEY_VOLDOWN, KEY_MUTE, ...). cmd is "Click" for a
+        /// tap, or "Press" then "Release" for a held key, which the TV repeats at its own pace like a held remote button.
+        public static string KeyMessage(string key, string cmd = "Click") => new JObject
+        {
+            ["method"] = "ms.remote.control",
+            ["params"] = new JObject
+            {
+                ["Cmd"] = cmd,
+                ["DataOfCmd"] = key,
+                ["Option"] = "false",
+                ["TypeOfRemote"] = "SendRemoteKey",
+            },
+        }.ToString(Newtonsoft.Json.Formatting.None);
+
         /// The event name and, on ms.channel.connect, the token (null when the TV issues none). Null for junk.
         public static (string Event, string Token)? ParseEvent(string json)
         {
@@ -193,45 +207,20 @@ namespace Direct.Phone.Client
         /// few seconds with a token, long enough for someone to choose Allow without one.
         public async Task<LaunchResult> LaunchAsync(string host, TimeSpan allowWait, CancellationToken token)
         {
-            using (var socket = new ClientWebSocket())
+            var (socket, result) = await OpenRemoteAsync(host, allowWait, token).ConfigureAwait(false);
+            if (socket == null) return result;
+            using (socket)
             using (var cts = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                // The TV's certificate is self-signed; this socket only ever goes to the TV on the home network.
-                socket.Options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) => true;
-                cts.CancelAfter(TimeSpan.FromSeconds(4));
-                try { await socket.ConnectAsync(RemoteUrl(host, Token), cts.Token).ConfigureAwait(false); }
-                catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
-                {
-                    return LaunchResult.Unreachable;
-                }
-
-                cts.CancelAfter(allowWait);
                 try
                 {
-                    while (true)
-                    {
-                        var message = await ReceiveAsync(socket, cts.Token).ConfigureAwait(false);
-                        if (message == null) return LaunchResult.Unreachable;
-                        var parsed = SamsungRemote.ParseEvent(message);
-                        if (parsed == null) continue;
-                        if (parsed.Value.Event == "ms.channel.unauthorized") return LaunchResult.Denied;
-                        if (parsed.Value.Event == "ms.channel.timeOut") return LaunchResult.NotAllowed;
-                        if (parsed.Value.Event != "ms.channel.connect") continue;
-                        if (parsed.Value.Token != null && parsed.Value.Token != Token)
-                        {
-                            Token = parsed.Value.Token;
-                            TokenIssued?.Invoke(Token);
-                        }
-                        break;
-                    }
                     var bytes = System.Text.Encoding.UTF8.GetBytes(SamsungRemote.LaunchMessage(AppId));
                     cts.CancelAfter(TimeSpan.FromSeconds(3));
                     await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cts.Token).ConfigureAwait(false);
                 }
                 catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
                 {
-                    // No ms.channel.connect in time: the TV is still asking (or nobody answered its prompt).
-                    return error is OperationCanceledException ? LaunchResult.NotAllowed : LaunchResult.Unreachable;
+                    return LaunchResult.Unreachable;
                 }
 
                 // Give the TV a moment to read the command before the socket closes.
@@ -247,7 +236,63 @@ namespace Direct.Phone.Client
             }
         }
 
-        private static async Task<string> ReceiveAsync(ClientWebSocket socket, CancellationToken token)
+        /// Connects to the remote socket and waits until the TV accepts the phone (ms.channel.connect), keeping any
+        /// token it issues. Returns the open socket (Result Sent), or null and why not.
+        public async Task<(ClientWebSocket Socket, LaunchResult Result)> OpenRemoteAsync(string host, TimeSpan allowWait, CancellationToken token)
+        {
+            var socket = new ClientWebSocket();
+            var keep = false;
+            try
+            {
+                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    // The TV's certificate is self-signed; this socket only ever goes to the TV on the home network.
+                    socket.Options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) => true;
+                    cts.CancelAfter(TimeSpan.FromSeconds(4));
+                    try { await socket.ConnectAsync(RemoteUrl(host, Token), cts.Token).ConfigureAwait(false); }
+                    catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
+                    {
+                        return (null, LaunchResult.Unreachable);
+                    }
+
+                    cts.CancelAfter(allowWait);
+                    try
+                    {
+                        while (true)
+                        {
+                            var message = await ReceiveAsync(socket, cts.Token).ConfigureAwait(false);
+                            if (message == null) return (null, LaunchResult.Unreachable);
+                            var parsed = SamsungRemote.ParseEvent(message);
+                            if (parsed == null) continue;
+                            if (parsed.Value.Event == "ms.channel.unauthorized") return (null, LaunchResult.Denied);
+                            if (parsed.Value.Event == "ms.channel.timeOut") return (null, LaunchResult.NotAllowed);
+                            if (parsed.Value.Event != "ms.channel.connect") continue;
+                            if (parsed.Value.Token != null && parsed.Value.Token != Token)
+                            {
+                                Token = parsed.Value.Token;
+                                TokenIssued?.Invoke(Token);
+                            }
+                            keep = true;
+                            return (socket, LaunchResult.Sent);
+                        }
+                    }
+                    catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
+                    {
+                        // No ms.channel.connect in time: the TV is still asking (or nobody answered its prompt).
+                        return (null, error is OperationCanceledException ? LaunchResult.NotAllowed : LaunchResult.Unreachable);
+                    }
+                }
+            }
+            finally
+            {
+                if (!keep) socket.Dispose();
+            }
+        }
+
+        /// How long to wait for the TV to accept the phone: short once it has a token, long enough for Allow before.
+        public TimeSpan AllowWait => string.IsNullOrEmpty(Token) ? PlayOnTv.AllowWaitFirst : PlayOnTv.AllowWaitPaired;
+
+        internal static async Task<string> ReceiveAsync(ClientWebSocket socket, CancellationToken token)
         {
             var buffer = new byte[8192];
             using (var text = new System.IO.MemoryStream())

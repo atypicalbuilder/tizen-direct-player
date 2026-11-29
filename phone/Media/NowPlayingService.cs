@@ -1,6 +1,6 @@
 // The now-playing notification: a media session in a foreground service (type mediaPlayback), like a cast app's.
 // It shows what the TV plays (the episode still, the title, the TV's name, a seek bar) with back 10 s, play/pause,
-// forward 10 s and next episode, and its buttons call the TV's API. It follows TvLink's one status.wait loop, starts
+// forward 10 s and next episode, and its buttons call the TV's API. The phone's volume buttons step the TV's volume. It follows TvLink's one status.wait loop, starts
 // when playback is seen, and stops when playback ends or the TV becomes unreachable.
 using System;
 using System.Threading.Tasks;
@@ -55,6 +55,8 @@ namespace Direct.Phone.Media
             link = TvLink.Instance;
             session = new MediaSession(this, "Direct");
             session.SetCallback(new Callback(link));
+            // The phone's volume buttons change the TV's volume while the TV plays, like a cast app's.
+            session.SetPlaybackToRemote(new TvVolume(link));
             session.SetSessionActivity(PlayNotifier.OpenApp(this, remote: true));
             session.Active = true;
             link.Changed += OnChanged;
@@ -190,6 +192,28 @@ namespace Direct.Phone.Media
                     Update();
                 });
             });
+        }
+
+        /// Relative volume: each press of the phone's volume buttons is one press of the TV remote's volume key. The
+        /// TV's level can't be read over its remote socket, so the phone's slider stays in the middle.
+        private sealed class TvVolume : VolumeProvider
+        {
+            private readonly TvLink link;
+
+            public TvVolume(TvLink link) : base(VolumeControl.Relative, 100, 50) { this.link = link; }
+
+            public override void OnAdjustVolume(Adjust direction)
+            {
+                switch (direction)
+                {
+                    case Adjust.Raise: link.Volume(1); break;
+                    case Adjust.Lower: link.Volume(-1); break;
+                    // The TV has one mute key that toggles; its state can't be read, so all three toggle it.
+                    case Adjust.ToggleMute:
+                    case Adjust.Mute:
+                    case Adjust.Unmute: link.ToggleMute(); break;
+                }
+            }
         }
 
         private sealed class Callback : MediaSession.Callback
