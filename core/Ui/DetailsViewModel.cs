@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Ru7100.Core.Playback;
 
 namespace Ru7100.Core.Ui
 {
@@ -166,6 +167,9 @@ namespace Ru7100.Core.Ui
                 Meta = meta;
                 Error = null;
                 Rebuild(selectPrimarySeason: true);
+                // The catalog's date can be late: ask the add-ons whether the next dated episode is out already.
+                if (EarlyReleases.Candidates(meta, Now).Count > 0)
+                    Load(token => EarlyReleases.CheckAsync(Services.Sources, meta, Now, token), found => { if (found && Meta == meta) Rebuild(false); }, _ => { });
                 if (PlayWhenLoaded && Shell.Current == this && Shell.Dialog == null)
                 {
                     PlayWhenLoaded = false;
@@ -550,7 +554,18 @@ namespace Ru7100.Core.Ui
                 case 0:
                     if (!row.Released)
                     {
-                        Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.Episode(video)));
+                        // Dated in the future: it may be out already (the catalog's date can be late), so ask first.
+                        var meta = Meta;
+                        Load(token => EarlyReleases.CheckOneAsync(Services.Sources, meta, video, Now, token), isOut =>
+                        {
+                            if (!isOut)
+                            {
+                                Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.Episode(video)));
+                                return;
+                            }
+                            Rebuild(false);
+                            Play(video, 0, PlaybackMode.Single);
+                        }, _ => Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.Episode(video))));
                         return;
                     }
                     var state = Entry?.State;

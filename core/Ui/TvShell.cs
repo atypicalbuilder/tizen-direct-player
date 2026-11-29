@@ -441,6 +441,7 @@ namespace Ru7100.Core.Ui
 
         private int languageVersion = Tr.Version;
         private long missingImagesVersion = UiMissingImages.Version;
+        private long earlyReleasesVersion = Ru7100.Core.Playback.EarlyReleases.Version;
 
         public void Tick()
         {
@@ -448,6 +449,11 @@ namespace Ru7100.Core.Ui
             if (languageVersion != Tr.Version)
             {
                 languageVersion = Tr.Version;   // the language changed (possibly from a worker at start-up): repaint
+                MarkChanged();
+            }
+            if (earlyReleasesVersion != Ru7100.Core.Playback.EarlyReleases.Version)
+            {
+                earlyReleasesVersion = Ru7100.Core.Playback.EarlyReleases.Version;   // an episode turned out to be out early
                 MarkChanged();
             }
             if (missingImagesVersion != UiMissingImages.Version)
