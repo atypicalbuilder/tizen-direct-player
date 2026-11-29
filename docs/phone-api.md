@@ -181,6 +181,36 @@ What the viewer does on the phone feeds the same taste profile as on the TV.
   reloads its recommendation rows, so a title hidden on the phone leaves the TV at once. My list stays
   `library.add` / `library.remove`.
 
+### 4.4 `title.episodes` (new; scope library)
+
+This command feeds the phone's season picker and episode list. The phone never calls catalogs itself.
+
+- **Args:** `{"titleId": "tt…", "season": 2}`. `titleId` is required. `season` is optional; without it, the TV lists
+  the season of the episode its Play button means.
+- **Result:**
+
+  ```json
+  {"id": "tt…", "name": "Breaking Bad", "seasons": [1, 2, 3, 0], "season": 2,
+   "primary": {"videoId": "tt…:2:4", "season": 2, "episode": 4, "resumeMs": 1250000},
+   "episodes": [{"videoId": "tt…:2:4", "season": 2, "episode": 4, "title": "Down", "released": "2009-03-29T00:00:00Z",
+                 "isReleased": true, "overview": "…", "thumbnail": "https://…", "watched": false,
+                 "progress": 0.55, "remainingMs": 1260000, "isPrimary": true}]}
+  ```
+
+  - `seasons` lists the numbered seasons in order, then `0` (specials) when there are any.
+  - `primary` is the TV title page's own rule for the episode Play means (`core/Ui/EpisodePick.cs`): resume, else
+    the next episode, else the first. It can be in another season than the one listed, and is null when nothing
+    is released.
+  - `progress` and `remainingMs` are set only on the library's current episode.
+  - `overview` and `thumbnail` come from the Cinemeta extras and may be null.
+- **Errors:**
+  - A bad id, or a season with no episodes, is a 400 (`invalid_argument`).
+  - A catalog without the title is a 502 (`upstream_unavailable`).
+- **Older TV:** a TV without this command answers `unknown_command`, and the phone shows a short note instead of the
+  list.
+- **Playing an episode:** use `playback.play` with `season` and `episode`, and with `positionSeconds: 0` unless it is
+  the resume episode.
+
 ## 5. Waking the TV and opening the app (phone side, Samsung's own API)
 
 1. **Wake-on-LAN** to the MAC: the magic packet (6 × `FF` + 16 × MAC) over UDP to 255.255.255.255 and to the TV's

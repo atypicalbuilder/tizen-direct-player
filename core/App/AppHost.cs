@@ -222,6 +222,7 @@ namespace Ru7100.Core.App
             SyncSnapshot = new SyncSnapshotBuilder(Library, Catalog, Ui.Recommendations as IRecommendationRowsFeed, PlaybackCommands, now,
                 () => Ru7100.Core.Ui.Tr.Code);
             PhoneApi.Register(Router, PlaybackCommands, PlaybackChanges, SyncSnapshot, Feedback, () => Ui.NotifyRecommendationsChanged());
+            TitleEpisodes.Register(Router, Library, Catalog, () => Ui.Extras, now);
         }
 
         public IKeyValueStore Store { get; }

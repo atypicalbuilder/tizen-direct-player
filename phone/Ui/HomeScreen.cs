@@ -314,7 +314,18 @@ namespace Direct.Phone.Ui
             if (!ok) snack.Show("The TV didn't send a new Home. Showing the last one.");
         }
 
-        private void ShowTitle(Tile tile, ImageView from) => TitleSheet.Show(c, sheets, link, tile, Play, from);
+        private void ShowTitle(Tile tile, ImageView from) => TitleSheet.Show(c, sheets, link, tile, Play, from, PlayEpisode);
+
+        /// An episode picked on the title page: the same Play on TV path, with that season and episode.
+        private void PlayEpisode(PlayArgs args, Tile tile)
+        {
+            if (!link.Client.HasKey)
+            {
+                snack.Show("Not paired: this copy of Direct can't control a TV.");
+                return;
+            }
+            link.Play(args, tile);
+        }
 
         private void Play(Tile tile)
         {
