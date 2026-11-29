@@ -443,6 +443,8 @@ namespace Ru7100.Tests.App
                 const string id = "tt1000009";
                 rig.Catalog.Metas[id] = Series(id, "Three Seasons", (0, 1, now.AddDays(-900)), (1, 1, now.AddDays(-800)), (1, 2, now.AddDays(-790)),
                     (2, 1, now.AddDays(-400)), (2, 2, now.AddDays(5)));
+                var all = rig.Resolver.Streams;   // the add-ons don't have the episode dated in five days yet
+                rig.Resolver.Streams = v => v == id + ":2:2" ? Array.Empty<StreamCandidate>() : all(v);
 
                 var first = await rig.Api("title.episodes", new { titleId = id });
                 Assert.Equal(new[] { 1, 2, 0 }, first["seasons"].Select(s => (int)s).ToArray());
@@ -455,6 +457,19 @@ namespace Ru7100.Tests.App
                 var missing = await rig.Call("title.episodes", new { titleId = id, season = 7 });
                 Assert.Equal(400, missing.StatusCode);
                 Assert.Equal("invalid_argument", (string)missing.Body["error"]["code"]);
+            }
+        }
+
+        [Fact]
+        public async Task An_episode_the_addons_have_before_its_catalog_date_is_listed_as_out()
+        {
+            using (var rig = new Rig())
+            {
+                var now = rig.Clock.UtcNow;
+                const string id = "tt1000019";
+                rig.Catalog.Metas[id] = Series(id, "Dated Late", (1, 1, now.AddDays(-7)), (1, 2, now.AddDays(3)));
+                var list = await rig.Api("title.episodes", new { titleId = id, season = 1 });
+                Assert.True((bool)list["episodes"][1]["isReleased"]);   // sources exist although the catalog says in 3 days
             }
         }
 

@@ -305,12 +305,25 @@ namespace Ru7100.Core.Ui
                         CloseOverlay();
                         break;
                     }
+                    var request = new PlayRequest { Meta = CurrentMeta, Video = video, Mode = Snapshot.Binge ? PlaybackMode.Binge : PlaybackMode.Single };
                     if (!UiFormat.IsReleased(video, Services.Clock.UtcNow))
                     {
-                        Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video)));
+                        // Dated in the future: it may be out already (the catalog's date can be late), so ask first.
+                        var meta = CurrentMeta;
+                        var sources = Services.Sources;
+                        var now = Services.Clock.UtcNow;
+                        Load(token => EarlyReleases.CheckOneAsync(sources, meta, video, now, token), isOut =>
+                        {
+                            if (!isOut)
+                            {
+                                Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video)));
+                                return;
+                            }
+                            CloseOverlay();
+                            Shell.RunDetached(token => Services.Player.PlayAsync(request, token));
+                        }, _ => Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video))));
                         break;
                     }
-                    var request = new PlayRequest { Meta = CurrentMeta, Video = video, Mode = Snapshot.Binge ? PlaybackMode.Binge : PlaybackMode.Single };
                     CloseOverlay();
                     Shell.RunDetached(token => Services.Player.PlayAsync(request, token));
                     break;

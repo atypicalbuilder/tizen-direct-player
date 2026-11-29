@@ -35,7 +35,8 @@ namespace Ru7100.Core.Ui
         public static string Offset(int ms) =>
             (ms / 1000.0).ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture) + " s";
 
-        public static bool IsReleased(VideoInfo video, DateTimeOffset now) => video.Released == null || video.Released <= now;
+        /// Out: no date, a date that has passed, or found out early by the source add-ons (Playback.EarlyReleases).
+        public static bool IsReleased(VideoInfo video, DateTimeOffset now) => Ru7100.Core.Playback.EarlyReleases.IsReleased(video, now);
 
         /// Parity F11, without the stream-based check for ambiguous animation.
         public static bool IsAnime(MetaDetail meta)

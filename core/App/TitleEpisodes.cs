@@ -17,7 +17,8 @@ namespace Ru7100.Core.App
     {
         private static readonly Regex Imdb = new Regex("^tt\\d{5,10}$", RegexOptions.CultureInvariant);
 
-        public static void Register(ApiRouter router, ILibrary library, ICatalog catalog, Func<IMetaExtras> extras, Func<DateTimeOffset> clock)
+        public static void Register(ApiRouter router, ILibrary library, ICatalog catalog, Func<IMetaExtras> extras, Func<DateTimeOffset> clock,
+            ISourceResolver sources = null)
         {
             if (router == null) throw new ArgumentNullException(nameof(router));
             router.Register(new ApiCommand("title.episodes", new[] { ApiScopes.Library }, new[] { "titleId", "season" }, async (a, t) =>
@@ -26,12 +27,12 @@ namespace Ru7100.Core.App
                 if (!Imdb.IsMatch(id)) throw ApiException.Invalid("titleId must be an IMDb id like tt0903747");
                 var season = a.OptionalInt("season", 0, 999);
                 if (catalog == null) throw new ApiException("unavailable", "The catalog is not available", 503);
-                return await BuildAsync(id, season, library, catalog, extras?.Invoke(), clock?.Invoke() ?? DateTimeOffset.UtcNow, t).ConfigureAwait(false);
+                return await BuildAsync(id, season, library, catalog, extras?.Invoke(), clock?.Invoke() ?? DateTimeOffset.UtcNow, t, sources).ConfigureAwait(false);
             }));
         }
 
         public static async Task<TitleEpisodesResult> BuildAsync(string id, int? season, ILibrary library, ICatalog catalog, IMetaExtras extras,
-            DateTimeOffset now, CancellationToken token)
+            DateTimeOffset now, CancellationToken token, ISourceResolver sources = null)
         {
             MetaDetail meta;
             try { meta = await catalog.GetMetaAsync(MediaType.Series, id, token).ConfigureAwait(false); }
@@ -39,6 +40,8 @@ namespace Ru7100.Core.App
             catch (Exception error) { throw new ApiException("upstream_unavailable", "The catalog has no episodes for " + id + ": " + error.Message, 502); }
             if (meta == null || meta.Videos.Count == 0) throw ApiException.NotFound("No episodes for " + id);
 
+            // The catalog's date can be late: the next dated episodes count as out once the add-ons have them.
+            await Ru7100.Core.Playback.EarlyReleases.CheckAsync(sources, meta, now, token).ConfigureAwait(false);
             var entry = library == null ? null : await library.GetAsync(id, token).ConfigureAwait(false);
             MetaExtras more = null;
             if (extras != null)
