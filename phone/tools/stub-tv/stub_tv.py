@@ -2,7 +2,7 @@
 """A fake Direct TV for developing the phone app (contract: docs/phone-api.md). Python 3 standard library only.
 
 It answers the LAN API (unsigned GET /hello; signed GET /api/status and POST /api with status.wait, sync.snapshot,
-feedback.record, the playback commands and library.add/remove), checks every signature exactly like the TV
+feedback.record, title.episodes, the playback commands and library.add/remove), checks every signature exactly like the TV
 (core/Api/ApiAuth.cs: HMAC-SHA256, a 60 s window, each nonce once, lan keys only), and imitates Samsung's own TV API
 on port 8001 and Wake-on-LAN on UDP, so Play on TV can be walked through from "TV off" to "Playing". UDP 9 and 7 are
 privileged on macOS; without them (no sudo) the first knock on port 8001 while the TV is off wakes it instead.
@@ -33,6 +33,7 @@ COMMANDS = {
     "status.wait": ["sinceSeq", "timeoutMs"],
     "sync.snapshot": ["sinceVersion"],
     "feedback.record": ["titleId", "type", "kind"],
+    "title.episodes": ["titleId", "season"],
     "playback.play": ["query", "season", "episode", "confirmed", "mode", "quality", "maxSizeGb", "positionSeconds"],
     "playback.pause": [], "playback.resume": [], "playback.stop": [],
     "playback.seek": ["positionSeconds"],
@@ -94,6 +95,50 @@ def home_rows():
             tile("tt14452776", "The Bear", action="play"), tile("tt0386676", "The Office", action="play"),
         ]},
     ]
+
+
+# title.episodes: seasons x episodes per series, and where the viewer is (season, episode, progress); the rest is made up.
+SEASONS = {"tt14688458": (2, 10), "tt11280740": (2, 10), "tt0903747": (5, 8), "tt5753856": (3, 8), "tt5875444": (5, 6),
+           "tt22202452": (2, 9), "tt0804484": (3, 10), "tt15677150": (2, 10), "tt10986410": (3, 12), "tt14452776": (3, 10),
+           "tt0386676": (9, 22)}
+WATCHING = {"tt14688458": (2, 3, 0.36), "tt0903747": (2, 4, 0.55), "tt5753856": (1, 2, 0.12)}
+OVERVIEWS = ["Old loyalties are tested when a stranger arrives with news.", "A plan goes sideways and someone has to pay for it.",
+             "Secrets surface at the worst possible moment.", "An unexpected ally changes the odds.",
+             "Nothing is quite what it seemed a week ago."]
+
+
+class StubError(Exception):
+    def __init__(self, status, code, message):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+def episodes_for(imdb, season):
+    count, per = SEASONS[imdb]
+    seasons = list(range(1, count + 1))
+    where = WATCHING.get(imdb)
+    primary = (where[0], where[1]) if where else (1, 1)
+    if season is None:
+        season = primary[0]
+    if season not in seasons:
+        raise ValueError("Season %s has no episodes; seasons: %s" % (season, ", ".join(map(str, seasons))))
+    duration = TITLES[imdb][1]
+    eps = []
+    for e in range(1, per + 1):
+        current = where is not None and (season, e) == (where[0], where[1])
+        watched = where is not None and (season, e) < (where[0], where[1])
+        released = day(-400 + (season - 1) * 80 + e * 7) if (season, e) != (count, per) else day(4)
+        eps.append({
+            "videoId": "%s:%d:%d" % (imdb, season, e), "season": season, "episode": e, "title": "Episode %d" % e,
+            "released": released + "T00:00:00Z", "isReleased": released <= day(0),
+            "overview": OVERVIEWS[(season * 7 + e) % len(OVERVIEWS)],
+            "thumbnail": "https://episodes.metahub.space/%s/%d/%d/w780.jpg" % (imdb, season, e),
+            "watched": watched, "progress": where[2] if current else None,
+            "remainingMs": int(duration * (1 - where[2])) if current else None, "isPrimary": (season, e) == primary,
+        })
+    ref = {"videoId": "%s:%d:%d" % (imdb, primary[0], primary[1]), "season": primary[0], "episode": primary[1],
+           "resumeMs": int(duration * where[2]) if where else None}
+    return {"id": imdb, "name": TITLES[imdb][0], "seasons": seasons, "season": season, "primary": ref, "episodes": eps}
 
 
 HERO_RULES = [
@@ -328,6 +373,8 @@ class Api(BaseHTTPRequestHandler):
             result = getattr(self, "cmd_" + name.replace(".", "_"))(args)
         except ValueError as e:
             return self.fail(400, "invalid_argument", str(e))
+        except StubError as e:
+            return self.fail(e.status, e.code, str(e))
         self.send_json(200, {"ok": True, "result": result})
 
     # ---- commands ----
@@ -358,6 +405,15 @@ class Api(BaseHTTPRequestHandler):
         if a.get("kind") not in ("thumbs_up", "thumbs_down", "not_interested"):
             raise ValueError("kind must be thumbs_up, thumbs_down or not_interested")
         return {"recorded": True}
+
+    def cmd_title_episodes(self, a):
+        imdb = a.get("titleId")
+        if not imdb or not re.match(r"^tt\d{5,10}$", imdb):
+            raise ValueError("titleId must be an IMDb id like tt0903747")
+        if imdb not in SEASONS:
+            raise StubError(502, "upstream_unavailable", "The catalog has no episodes for " + imdb)
+        season = a.get("season")
+        return episodes_for(imdb, int(season) if season is not None else None)
 
     def cmd_playback_play(self, a):
         tv = self.tv
@@ -581,9 +637,12 @@ def main():
     p.add_argument("--name", default="Living room TV")
     p.add_argument("--state", choices=["playing", "paused", "idle", "closed", "off"], default="playing")
     p.add_argument("--wake-delay", type=float, default=3.0)
+    p.add_argument("--no-episodes", action="store_true", help="act like a TV without title.episodes (not reinstalled yet)")
     p.add_argument("--open-delay", type=float, default=3.0)
     p.add_argument("--start-delay", type=float, default=3.0)
     args = p.parse_args()
+    if args.no_episodes:
+        COMMANDS.pop("title.episodes")
 
     with open(args.keys) as fh:
         entries = json.load(fh).get("keys", [])

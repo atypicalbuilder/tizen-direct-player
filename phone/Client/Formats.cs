@@ -7,7 +7,7 @@ namespace Direct.Phone.Client
     public static class Formats
     {
         public const string Sep = " · ";
-        private static readonly CultureInfo En = CultureInfo.InvariantCulture;
+        internal static readonly CultureInfo En = CultureInfo.InvariantCulture;
 
         /// "S2:E3"; null for a movie.
         public static string Episode(int? season, int? episode) =>

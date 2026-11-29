@@ -166,6 +166,14 @@ namespace Direct.Phone.Client
             return CommandAsync("sync.snapshot", args, TimeSpan.FromSeconds(15), token);
         }
 
+        /// A series' seasons and one season's episodes (section 4.4); season null = the season of the episode Play means.
+        public Task<TvResult> EpisodesAsync(string titleId, int? season, CancellationToken token)
+        {
+            var args = new JObject { ["titleId"] = titleId };
+            if (season != null) args["season"] = season.Value;
+            return CommandAsync("title.episodes", args, TimeSpan.FromSeconds(15), token);
+        }
+
         /// kind: thumbs_up | thumbs_down | not_interested (section 4.3).
         public Task<TvResult> FeedbackAsync(string titleId, string type, string kind, CancellationToken token) =>
             CommandAsync("feedback.record", new JObject { ["titleId"] = titleId, ["type"] = type == "movie" ? "movie" : "series", ["kind"] = kind }, token);
