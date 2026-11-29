@@ -136,13 +136,14 @@ namespace Direct.Phone.Client
             },
         }.ToString(Newtonsoft.Json.Formatting.None);
 
-        /// A remote key press, as the TV's own remote sends it (KEY_VOLUP, KEY_VOLDOWN, KEY_MUTE, ...).
-        public static string KeyMessage(string key) => new JObject
+        /// A remote key, as the TV's own remote sends it (KEY_VOLUP, KEY_VOLDOWN, KEY_MUTE, ...). cmd is "Click" for a
+        /// tap, or "Press" then "Release" for a held key, which the TV repeats at its own pace like a held remote button.
+        public static string KeyMessage(string key, string cmd = "Click") => new JObject
         {
             ["method"] = "ms.remote.control",
             ["params"] = new JObject
             {
-                ["Cmd"] = "Click",
+                ["Cmd"] = cmd,
                 ["DataOfCmd"] = key,
                 ["Option"] = "false",
                 ["TypeOfRemote"] = "SendRemoteKey",

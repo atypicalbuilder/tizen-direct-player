@@ -382,6 +382,15 @@ namespace Direct.Phone.App
             Keys.Press(direction > 0 ? TvKeys.VolumeUp : TvKeys.VolumeDown);
         }
 
+        /// Holds the TV's volume key down until VolumeRelease: the TV repeats it at its own pace, like a held remote.
+        public void VolumeHold(int direction)
+        {
+            if (direction == 0) return;
+            Keys.Hold(direction > 0 ? TvKeys.VolumeUp : TvKeys.VolumeDown);
+        }
+
+        public void VolumeRelease() => Keys.Release();
+
         public void ToggleMute() => Keys.Press(TvKeys.Mute);
 
         private void OnKeysFailed(LaunchResult result)

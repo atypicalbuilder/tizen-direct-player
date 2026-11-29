@@ -185,7 +185,11 @@ namespace Ru7100.Tests.Phone
             }
             var keys = new List<string>();
             lock (tv.Received)
-                foreach (var m in tv.Received) keys.Add((string)JObject.Parse(m)["params"]["DataOfCmd"]);
+                foreach (var m in tv.Received)
+                {
+                    var p = JObject.Parse(m)["params"];
+                    keys.Add((string)p["Cmd"] == "Click" ? (string)p["DataOfCmd"] : p["Cmd"] + " " + p["DataOfCmd"]);
+                }
             return keys;
         }
 
@@ -254,6 +258,50 @@ namespace Ru7100.Tests.Phone
                 keys.Failed += r => failed.TrySetResult(r);
                 keys.Press(TvKeys.VolumeDown);
                 Assert.Equal(LaunchResult.Unreachable, await failed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            }
+        }
+
+        [Fact]
+        public async Task A_held_button_is_a_press_and_a_release_so_the_TV_repeats_it_itself()
+        {
+            using (var tv = new FakeSocketTv(Accepted))
+            using (var samsung = tv.Client())
+            using (var keys = new SamsungKeys(samsung, () => "tv"))
+            {
+                keys.Hold(TvKeys.VolumeUp);
+                await WaitForKeys(tv, 1);
+                keys.Release();
+                keys.Release();   // nothing held any more: nothing sent
+                keys.Press(TvKeys.VolumeDown);
+                Assert.Equal(new[] { "Press KEY_VOLUP", "Release KEY_VOLUP", "KEY_VOLDOWN" }, await WaitForKeys(tv, 3));
+                await Task.Delay(100);
+                lock (tv.Received) Assert.Equal(3, tv.Received.Count);
+            }
+        }
+
+        [Fact]
+        public async Task A_hold_whose_finger_up_never_comes_is_released_on_its_own()
+        {
+            using (var tv = new FakeSocketTv(Accepted))
+            using (var samsung = tv.Client())
+            using (var keys = new SamsungKeys(samsung, () => "tv") { MaxHold = TimeSpan.FromMilliseconds(200) })
+            {
+                keys.Hold(TvKeys.VolumeDown);
+                Assert.Equal(new[] { "Press KEY_VOLDOWN", "Release KEY_VOLDOWN" }, await WaitForKeys(tv, 2));
+            }
+        }
+
+        [Fact]
+        public async Task Holding_the_other_button_lets_go_of_the_first()
+        {
+            using (var tv = new FakeSocketTv(Accepted))
+            using (var samsung = tv.Client())
+            using (var keys = new SamsungKeys(samsung, () => "tv"))
+            {
+                keys.Hold(TvKeys.VolumeUp);
+                keys.Hold(TvKeys.VolumeDown);
+                keys.Release();
+                Assert.Equal(new[] { "Press KEY_VOLUP", "Release KEY_VOLUP", "Press KEY_VOLDOWN", "Release KEY_VOLDOWN" }, await WaitForKeys(tv, 4));
             }
         }
     }

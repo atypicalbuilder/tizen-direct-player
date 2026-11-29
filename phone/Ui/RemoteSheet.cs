@@ -164,8 +164,8 @@ namespace Direct.Phone.Ui
             volume.Background = Theme.Rounded(Theme.Panel, Theme.Dp(c, 24), Theme.White(0.07), Theme.Dp(c, 1));
             var down = Widgets.Ring(c, Resource.Drawable.ic_voldown, "Volume down", 44, 22, ring: false);
             var up = Widgets.Ring(c, Resource.Drawable.ic_volup, "Volume up", 44, 22, ring: false);
-            Repeating(down, () => link.Volume(-1));
-            Repeating(up, () => link.Volume(1));
+            Holding(down, -1);
+            Holding(up, 1);
             volume.AddView(down, Lp.Linear(Theme.Dp(c, 44), Theme.Dp(c, 44)));
             var label = Theme.NewText(c, Theme.MetaSize, 500, Theme.Meta);
             label.Text = "Volume";
@@ -176,17 +176,17 @@ namespace Direct.Phone.Ui
             panel.AddView(foot, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 10), g));
         }
 
-        /// A press acts at once; held, it repeats like a remote's button (after 400 ms, then every 150 ms). TalkBack's
-        /// click acts once.
-        private void Repeating(View button, Action act)
+        /// A volume button works like the remote's: finger down holds the TV's key, finger up lets go, and the TV
+        /// repeats it at its own pace in between (a quick tap is one step). A light tick every 200 ms while held.
+        /// TalkBack's click is one step.
+        private void Holding(View button, int direction)
         {
             var handler = new Android.OS.Handler(Android.OS.Looper.MainLooper);
             Java.Lang.Runnable tick = null;
             tick = new Java.Lang.Runnable(() =>
             {
-                act();
                 Haptics.Tick(button);
-                handler.PostDelayed(tick, 150);
+                handler.PostDelayed(tick, 200);
             });
             button.Touch += (s, e) =>
             {
@@ -194,7 +194,7 @@ namespace Direct.Phone.Ui
                 {
                     case MotionEventActions.Down:
                         button.Pressed = true;
-                        act();
+                        link.VolumeHold(direction);
                         Haptics.Tick(button);
                         handler.PostDelayed(tick, 400);
                         break;
@@ -202,11 +202,12 @@ namespace Direct.Phone.Ui
                     case MotionEventActions.Cancel:
                         button.Pressed = false;
                         handler.RemoveCallbacks(tick);
+                        link.VolumeRelease();
                         break;
                 }
                 e.Handled = true;
             };
-            button.Click += (s, e) => act();
+            button.Click += (s, e) => link.Volume(direction);
         }
 
         public bool IsOpen => sheets.Contains(panel);
