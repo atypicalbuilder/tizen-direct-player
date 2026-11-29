@@ -67,6 +67,8 @@ namespace Ru7100Probe
         /// also accepts uTP, on one UDP socket shared with the DHT. Many swarm peers (uTorrent, libtorrent behind NAT)
         /// are reachable only over uTP. Off: TCP only, MonoTorrent's own DHT socket.
         public bool EnableUtp { get; set; } = true;
+        /// Ban peers whose pieces keep failing their hash check (see BadPeerBan). Off: MonoTorrent's own rule only.
+        public bool BanBadPeers { get; set; } = true;
         /// When the uTP leg of an outgoing race connects first, TCP to the same peer still wins if it connects within
         /// this long (see RacingPeerConnection). Zero: first to connect wins.
         public TimeSpan UtpTcpGrace { get; set; } = TimeSpan.FromMilliseconds(500);
@@ -168,6 +170,7 @@ namespace Ru7100Probe
         private readonly Dictionary<string, Entry> entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private ClientEngine engine;
+        private readonly BadPeerBan bans = new BadPeerBan();
         private RollingPieceWriter writer;
         private SafePortForwarder forwarder;
         private MonoTorrent.Dht.IDhtEngine dht;
@@ -371,9 +374,9 @@ namespace Ru7100Probe
                         var bounded = entry.Cache;
                         current.StorageAhead = bounded == null ? (Func<int>)null : () =>
                         {
-                            var probe = MainLoopProbe.Enter("picker reads cache AheadSlots");
+                            var probe = LoopProbe.Main.Enter("picker reads cache AheadSlots");
                             try { return bounded.AheadSlots; }
-                            finally { MainLoopProbe.Leave(probe); }
+                            finally { LoopProbe.Main.Leave(probe); }
                         };
                         current.PlayheadMoved = bounded == null ? (Action<long>)null : position => bounded.ReadPosition = position;
                         current.SeekToPosition(file, 0);
@@ -916,6 +919,12 @@ namespace Ru7100Probe
             var manager = await current.AddStreamingAsync(Magnet(hash), directory).ConfigureAwait(false);
             var added = timer.ElapsedMilliseconds;
             connections.Watch(manager);
+            manager.PieceHashed += (_, e) =>
+            {
+                // The check of existing data at start reports every missing piece as failed; only downloads count.
+                if (!e.HashPassed && manager.State != TorrentState.Hashing)
+                    _ = PieceFailedAsync(manager, hash, e.PieceIndex);
+            };
             RollingPieceWriter.Cache cache = null;
             if (capacity > 0 && writer != null)
                 cache = writer.Register(directory, manager, settings.StreamCacheInMemory ? null : Path.Combine(directory, ".stream-cache"), capacity);
@@ -1401,7 +1410,7 @@ namespace Ru7100Probe
                     : (IPeerConnection)new Utp.MeteredPeerConnection(new SocketPeerConnection(uri, new CountingSocketConnector(new CancellableSocketConnector(), connections)), false, connections))
                 .WithPeerConnectionCreator("ipv6", uri => new SocketPeerConnection(uri, new CountingSocketConnector(new CancellableSocketConnector(), connections)))
                 .WithPeerConnectionListenerCreator(endPoint => endPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
-                    ? new Utp.DualPeerConnectionListener(connections.CreateListener(endPoint), transport, connections)
+                    ? new Utp.DualPeerConnectionListener(connections.CreateListener(endPoint), transport, connections) { Refuse = settings.BanBadPeers ? bans.IsBanned : (Func<IPAddress, bool>)null }
                     : (IPeerConnectionListener)connections.CreateListener(endPoint))
                 .WithStreamingPieceRequesterCreator(() => new EdgeStreamingPieceRequester { FullPipeline = settings.StreamFullPipeline, LimitDuplicates = settings.LimitDuplicateRequests, Log = line => { Log(line); PlaybackTimeline.Shared.Add("watch", line); } })
                 .WithPortForwarderCreator(() => forwarder = new SafePortForwarder(() => Factories.Default.CreatePortForwarder(), Log));
@@ -1410,6 +1419,8 @@ namespace Ru7100Probe
             if (settings.DhtRouters?.Count > 0)
                 factories = factories.WithDhtCreator(() => dht = new BootstrappedDht(new MonoTorrent.Dht.DhtEngine(), settings.DhtRouters, Log));
             engine = new ClientEngine(builder.ToSettings(), factories);
+            if (settings.BanBadPeers)
+                bans.Attach(engine);
             Log($"port: listening on {ports}, port forwarding {(settings.AllowPortForwarding ? "on" : "off")}");
             return engine;
         }
