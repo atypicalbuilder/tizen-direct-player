@@ -137,9 +137,16 @@ namespace Direct.Phone.Ui
 
     public static class TitleSheet
     {
-        public static void Show(Activity c, SheetHost sheets, TvLink link, Tile tile, Action<Tile> play, ImageView from = null)
+        public static void Show(Activity c, SheetHost sheets, TvLink link, Tile tile, Action<Tile> play, ImageView from = null,
+            Action<PlayArgs, Tile> playEpisode = null)
         {
             var panel = sheets.NewPanel(handle: false, sidePaddingDp: 0);
+            // One scrolling page (header, actions, seasons and episodes) up to 90% of the screen; dragging the sheet
+            // down waits until the page is back at its top.
+            var page = sheets.NewList(0.9f);
+            var body = new LinearLayout(c) { Orientation = Orientation.Vertical };
+            page.AddView(body, new ViewGroup.LayoutParams(Lp.Match, Lp.Wrap));
+            panel.AddView(page, Lp.Linear(Lp.Match, Lp.Wrap));
             var g = Theme.Dp(c, Theme.Gutter);
             var head = new FrameLayout(c);
             var art = new CoverImageView(c, 0.5f, 0.3f);
@@ -167,11 +174,11 @@ namespace Direct.Phone.Ui
             facts.TextFormatted = Spans.Facts(line);
             what.AddView(facts, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, Theme.Dp(c, 4)));
             head.AddView(what, Lp.Frame(Lp.Match, Lp.Wrap, GravityFlags.Bottom, g, 0, g, Theme.Dp(c, 4)));
-            panel.AddView(head, Lp.Linear(Lp.Match, Theme.Dp(c, 176)));
+            body.AddView(head, Lp.Linear(Lp.Match, Theme.Dp(c, 176)));
 
             var playButton = Widgets.Pill(c, Formats.PlayLabel(tile), Resource.Drawable.ic_play, Widgets.PillKind.Play);
             playButton.Click += (s, e) => { sheets.Close(panel); play(tile); };
-            panel.AddView(playButton, Lp.Linear(Lp.Match, Theme.Dp(c, 48), 0, g, Theme.Dp(c, 14), g));
+            body.AddView(playButton, Lp.Linear(Lp.Match, Theme.Dp(c, 48), 0, g, Theme.Dp(c, 14), g));
 
             var chips = new LinearLayout(c) { Orientation = Orientation.Horizontal };
             chips.AddView(Chip(c, "My list", Resource.Drawable.ic_plus, () => link.AddToList(tile)));
@@ -181,13 +188,18 @@ namespace Direct.Phone.Ui
             ((ImageView)down.GetChildAt(0)).ScaleY = -1;
             chips.AddView(down, Lp.Linear(Theme.Dp(c, 44), Theme.Dp(c, 44), 0, Theme.Dp(c, 8)));
             chips.AddView(Chip(c, "Not interested", 0, () => { link.Feedback(tile, "not_interested"); sheets.Close(panel); }), Lp.Linear(Lp.Wrap, Theme.Dp(c, 44), 0, Theme.Dp(c, 8)));
-            panel.AddView(chips, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 12), g));
+            body.AddView(chips, Lp.Linear(Lp.Match, Lp.Wrap, 0, g, Theme.Dp(c, 12), g));
+            if (tile.IsSeries && playEpisode != null && !string.IsNullOrEmpty(tile.Id))
+            {
+                var episodes = new EpisodesSection(c, sheets, link, tile, playEpisode, () => sheets.Close(panel));
+                body.AddView(episodes.View, Lp.Linear(Lp.Match, Lp.Wrap, 0, 0, 0, 0, Theme.Dp(c, 4)));
+            }
             sheets.Show(panel);
             if (from != null) Grow.Into(c, from, art, panel, Theme.Dp(c, Theme.RSheet));
         }
 
         /// .chip: 44 dp, panel fill; white with ink while pressed.
-        private static LinearLayout Chip(Context c, string text, int icon, Action tap, string description = null)
+        internal static LinearLayout Chip(Context c, string text, int icon, Action tap, string description = null)
         {
             var chip = new LinearLayout(c) { Orientation = Orientation.Horizontal, Clickable = true, Focusable = true, ContentDescription = description ?? text };
             chip.SetGravity(GravityFlags.Center);
