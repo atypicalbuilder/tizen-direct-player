@@ -406,6 +406,70 @@ namespace Ru7100.Tests.App
             }
         }
 
+        // ---- 4.4 title.episodes ----
+
+        [Fact]
+        public async Task Episodes_list_the_season_of_the_episode_Play_means_with_watch_state()
+        {
+            using (var rig = new Rig())
+            {
+                rig.Library.Watched.Add(Followed + ":1:1");
+
+                var result = await rig.Api("title.episodes", new { titleId = Followed });
+
+                Assert.Equal(1, (int)result["season"]);
+                Assert.Equal(new[] { 1 }, result["seasons"].Select(s => (int)s).ToArray());
+                Assert.Equal(Followed + ":1:2", (string)result["primary"]["videoId"]);
+                Assert.Equal(600_000, (long)result["primary"]["resumeMs"]);
+                var episodes = result["episodes"].ToList();
+                Assert.Equal(3, episodes.Count);
+                Assert.True((bool)episodes[0]["watched"]);
+                Assert.Equal(JTokenType.Null, episodes[0]["progress"].Type);
+                Assert.False((bool)episodes[1]["watched"]);
+                Assert.True((bool)episodes[1]["isPrimary"]);
+                Assert.Equal(0.25, (double)episodes[1]["progress"]);
+                Assert.Equal(1_800_000, (long)episodes[1]["remainingMs"]);
+                Assert.Equal("Episode 3", (string)episodes[2]["title"]);
+                Assert.True((bool)episodes[2]["isReleased"]);
+            }
+        }
+
+        [Fact]
+        public async Task Episodes_list_the_season_asked_for_and_put_specials_last()
+        {
+            using (var rig = new Rig())
+            {
+                var now = rig.Clock.UtcNow;
+                const string id = "tt1000009";
+                rig.Catalog.Metas[id] = Series(id, "Three Seasons", (0, 1, now.AddDays(-900)), (1, 1, now.AddDays(-800)), (1, 2, now.AddDays(-790)),
+                    (2, 1, now.AddDays(-400)), (2, 2, now.AddDays(5)));
+
+                var first = await rig.Api("title.episodes", new { titleId = id });
+                Assert.Equal(new[] { 1, 2, 0 }, first["seasons"].Select(s => (int)s).ToArray());
+                Assert.Equal(1, (int)first["season"]);   // not in the library: Play means the first episode
+
+                var second = await rig.Api("title.episodes", new { titleId = id, season = 2 });
+                Assert.Equal(new[] { id + ":2:1", id + ":2:2" }, second["episodes"].Select(e => (string)e["videoId"]).ToArray());
+                Assert.False((bool)second["episodes"][1]["isReleased"]);
+
+                var missing = await rig.Call("title.episodes", new { titleId = id, season = 7 });
+                Assert.Equal(400, missing.StatusCode);
+                Assert.Equal("invalid_argument", (string)missing.Body["error"]["code"]);
+            }
+        }
+
+        [Fact]
+        public async Task Episodes_reject_bad_ids_and_report_a_catalog_without_the_title()
+        {
+            using (var rig = new Rig())
+            {
+                Assert.Equal(400, (await rig.Call("title.episodes", new { titleId = "breaking bad" })).StatusCode);
+                var unknown = await rig.Call("title.episodes", new { titleId = "tt9999999" });
+                Assert.Equal(502, unknown.StatusCode);
+                Assert.Equal("upstream_unavailable", (string)unknown.Body["error"]["code"]);
+            }
+        }
+
         private static int FreePort()
         {
             var listener = new TcpListener(IPAddress.Loopback, 0);

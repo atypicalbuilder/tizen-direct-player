@@ -307,24 +307,7 @@ namespace Ru7100.Core.Ui
                     primaryResumeMs = state.TimeOffsetMs;
                 return;
             }
-            var released = Meta.Videos.Where(v => UiFormat.IsReleased(v, Now)).ToList();
-            var current = state == null ? null : Meta.Videos.FirstOrDefault(v => v.Id == state.VideoId);
-            if (current != null && InResumeWindow(state))
-            {
-                primaryVideo = current;
-                primaryResumeMs = state.TimeOffsetMs;
-                return;
-            }
-            if (current != null && state.DurationMs > 0 && state.TimeOffsetMs >= 0.9 * state.DurationMs)
-            {
-                primaryVideo = NextReleasedAfter(current);
-                if (primaryVideo != null)
-                    return;
-            }
-            if (Entry != null && Services.Library != null)
-                primaryVideo = Services.Library.NextVideo(Entry, Meta);
-            if (primaryVideo == null)
-                primaryVideo = released.FirstOrDefault(v => v.Season > 0) ?? released.FirstOrDefault();
+            primaryVideo = EpisodePick.Primary(Meta, Entry, Services.Library, Now, out primaryResumeMs);
         }
 
         private bool IsFirst(VideoInfo video) =>
@@ -375,16 +358,9 @@ namespace Ru7100.Core.Ui
             }, _ => Signature = SignatureState.Unavailable);
         }
 
-        private static bool InResumeWindow(LibraryState state) =>
-            state.TimeOffsetMs > 1000 && (state.DurationMs <= 0 || state.TimeOffsetMs < 0.9 * state.DurationMs);
+        private static bool InResumeWindow(LibraryState state) => EpisodePick.InResumeWindow(state);
 
-        private VideoInfo NextReleasedAfter(VideoInfo current)
-        {
-            var list = Meta.Videos.Where(v => current.Season <= 0 || v.Season > 0).ToList();
-            var index = list.FindIndex(v => v.Id == current.Id);
-            var next = index >= 0 && index + 1 < list.Count ? list[index + 1] : null;
-            return next != null && UiFormat.IsReleased(next, Now) ? next : null;
-        }
+        private VideoInfo NextReleasedAfter(VideoInfo current) => EpisodePick.NextReleasedAfter(Meta, current, Now);
 
         /// Trailer view: the trailer plays full screen and the page steps aside (logo and one line only). Only the
         /// Trailer button opens it. Play/Pause switches its sound; any other key stops it and brings the page back.
