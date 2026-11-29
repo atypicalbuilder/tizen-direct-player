@@ -1,9 +1,11 @@
-// Waking the TV and opening Direct (docs/phone-api.md, section 5): Wake-on-LAN, then Samsung's own TV API on port 8001.
+// Waking the TV and opening Direct (docs/phone-api.md, section 5): Wake-on-LAN, Samsung's own TV API on port 8001 to
+// see that it is on, then Samsung's remote socket on port 8002 to open Direct.
 using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
@@ -91,6 +93,61 @@ namespace Direct.Phone.Client
         }
     }
 
+    /// How opening Direct through Samsung's remote socket went.
+    public enum LaunchResult
+    {
+        /// The TV took the launch command.
+        Sent,
+        /// The remote socket isn't up yet (the TV is still starting, or it's off).
+        Unreachable,
+        /// The TV never accepted the phone: nobody chose Allow on the TV in time.
+        NotAllowed,
+        /// The TV refused the phone (it was denied in the TV's device list).
+        Denied,
+    }
+
+    /// Samsung's remote-control socket (wss://<tv>:8002/api/v2/channels/samsung.remote.control). The REST launch
+    /// (`POST :8001/api/v2/applications/<id>`) answers 404 for apps installed outside the store, so Direct is opened
+    /// with the socket's `ed.apps.launch`. The first connection makes the TV ask "Allow"; the token it then issues is
+    /// kept so later connections go straight through.
+    public static class SamsungRemote
+    {
+        public const int Port = 8002;
+        /// The name the TV shows in its prompt and in Device Connection Manager.
+        public const string ClientName = "Direct Phone";
+
+        public static Uri Url(string host, string token, int port = Port, string scheme = "wss")
+        {
+            var name = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(ClientName));
+            var url = scheme + "://" + host + ":" + port + "/api/v2/channels/samsung.remote.control?name=" + Uri.EscapeDataString(name);
+            if (!string.IsNullOrEmpty(token)) url += "&token=" + Uri.EscapeDataString(token);
+            return new Uri(url);
+        }
+
+        /// The launch command. DEEP_LINK is the action Samsung uses for app_type 2, which is how the TV lists Direct.
+        public static string LaunchMessage(string appId) => new JObject
+        {
+            ["method"] = "ms.channel.emit",
+            ["params"] = new JObject
+            {
+                ["event"] = "ed.apps.launch",
+                ["to"] = "host",
+                ["data"] = new JObject { ["appId"] = appId, ["action_type"] = "DEEP_LINK" },
+            },
+        }.ToString(Newtonsoft.Json.Formatting.None);
+
+        /// The event name and, on ms.channel.connect, the token (null when the TV issues none). Null for junk.
+        public static (string Event, string Token)? ParseEvent(string json)
+        {
+            JObject root;
+            try { root = ApiJson.Parse(json ?? "") as JObject; }
+            catch (Exception) { return null; }
+            var name = TvPlayback.Text(root?["event"]);
+            if (name == null) return null;
+            return (name, TvPlayback.Text((root["data"] as JObject)?["token"]));
+        }
+    }
+
     public sealed class SamsungTv : IDisposable
     {
         /// The Tizen app id of Direct on the TV.
@@ -102,6 +159,13 @@ namespace Direct.Phone.Client
             http = new HttpClient(handler ?? new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(2), UseProxy = false })
             { Timeout = Timeout.InfiniteTimeSpan };
         }
+
+        /// The token the TV issued on the remote socket (null until someone chose Allow). The app keeps it.
+        public string Token { get; set; }
+        /// Raised when the TV issues a new token.
+        public event Action<string> TokenIssued;
+        /// Where the remote socket is (tests point it at a plain ws:// server).
+        public Func<string, string, Uri> RemoteUrl { get; set; } = (host, token) => SamsungRemote.Url(host, token);
 
         public void Dispose() => http.Dispose();
 
@@ -125,27 +189,77 @@ namespace Direct.Phone.Client
             }
         }
 
-        /// POST .../applications/<app id> (empty body); if that fails, PUT the same URL.
-        public async Task<bool> LaunchAsync(string host, CancellationToken token)
+        /// Opens Direct through the remote socket. allowWait is how long to wait for the TV to accept the phone: a
+        /// few seconds with a token, long enough for someone to choose Allow without one.
+        public async Task<LaunchResult> LaunchAsync(string host, TimeSpan allowWait, CancellationToken token)
         {
-            var url = new Uri(ApiBase(host), "applications/" + AppId);
-            foreach (var method in new[] { HttpMethod.Post, HttpMethod.Put })
+            using (var socket = new ClientWebSocket())
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(token))
             {
-                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(token))
-                using (var request = new HttpRequestMessage(method, url) { Content = new ByteArrayContent(new byte[0]) })
+                // The TV's certificate is self-signed; this socket only ever goes to the TV on the home network.
+                socket.Options.RemoteCertificateValidationCallback = (sender, certificate, chain, errors) => true;
+                cts.CancelAfter(TimeSpan.FromSeconds(4));
+                try { await socket.ConnectAsync(RemoteUrl(host, Token), cts.Token).ConfigureAwait(false); }
+                catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
                 {
-                    cts.CancelAfter(TimeSpan.FromSeconds(5));
-                    try
+                    return LaunchResult.Unreachable;
+                }
+
+                cts.CancelAfter(allowWait);
+                try
+                {
+                    while (true)
                     {
-                        using (var response = await http.SendAsync(request, cts.Token).ConfigureAwait(false))
-                            if (response.IsSuccessStatusCode) return true;
+                        var message = await ReceiveAsync(socket, cts.Token).ConfigureAwait(false);
+                        if (message == null) return LaunchResult.Unreachable;
+                        var parsed = SamsungRemote.ParseEvent(message);
+                        if (parsed == null) continue;
+                        if (parsed.Value.Event == "ms.channel.unauthorized") return LaunchResult.Denied;
+                        if (parsed.Value.Event == "ms.channel.timeOut") return LaunchResult.NotAllowed;
+                        if (parsed.Value.Event != "ms.channel.connect") continue;
+                        if (parsed.Value.Token != null && parsed.Value.Token != Token)
+                        {
+                            Token = parsed.Value.Token;
+                            TokenIssued?.Invoke(Token);
+                        }
+                        break;
                     }
-                    catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
-                    {
-                    }
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(SamsungRemote.LaunchMessage(AppId));
+                    cts.CancelAfter(TimeSpan.FromSeconds(3));
+                    await socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, cts.Token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
+                {
+                    // No ms.channel.connect in time: the TV is still asking (or nobody answered its prompt).
+                    return error is OperationCanceledException ? LaunchResult.NotAllowed : LaunchResult.Unreachable;
+                }
+
+                // Give the TV a moment to read the command before the socket closes.
+                try
+                {
+                    cts.CancelAfter(TimeSpan.FromSeconds(1));
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "", cts.Token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (!(error is OperationCanceledException) || !token.IsCancellationRequested)
+                {
+                }
+                return LaunchResult.Sent;
+            }
+        }
+
+        private static async Task<string> ReceiveAsync(ClientWebSocket socket, CancellationToken token)
+        {
+            var buffer = new byte[8192];
+            using (var text = new System.IO.MemoryStream())
+            {
+                while (true)
+                {
+                    var part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), token).ConfigureAwait(false);
+                    if (part.MessageType == WebSocketMessageType.Close) return null;
+                    text.Write(buffer, 0, part.Count);
+                    if (part.EndOfMessage) return System.Text.Encoding.UTF8.GetString(text.ToArray());
                 }
             }
-            return false;
         }
     }
 }

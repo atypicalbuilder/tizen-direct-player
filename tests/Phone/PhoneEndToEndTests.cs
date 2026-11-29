@@ -126,18 +126,40 @@ namespace Ru7100.Tests.Phone
             public string Mac { get; set; } = "02:00:00:00:00:01";
             public DateTimeOffset Now => Clock;
 
-            public Task<TvHello> HelloAsync(TvAddress address, TimeSpan timeout, CancellationToken token) =>
-                Task.FromResult(Powered && AppOpen ? new TvHello { App = "direct", Version = 1 } : null);
+            public Task<TvHello> HelloAsync(TvAddress address, TimeSpan timeout, CancellationToken token)
+            {
+                if (askedAt != null && OpensByHandAfter != null && Clock - askedAt >= OpensByHandAfter) AppOpen = true;
+                return Task.FromResult(Powered && AppOpen ? new TvHello { App = "direct", Version = 1 } : null);
+            }
 
             public Task<SamsungInfo> SamsungInfoAsync(string host, TimeSpan timeout, CancellationToken token) =>
                 Task.FromResult(Powered || Standby ? new SamsungInfo { Mac = "02:00:00:00:00:01", PowerState = Powered ? "on" : "standby" } : null);
 
-            public Task<bool> SamsungLaunchAsync(string host, CancellationToken token)
+            /// What each launch attempt returns, in order; once used up, launches go through.
+            public readonly Queue<LaunchResult> Launches = new Queue<LaunchResult>();
+            /// Launches the TV takes without Direct coming up (a launch sent too early after waking).
+            public int LostLaunches;
+            /// The viewer opens Direct with the remote this long after the phone asks them to.
+            public TimeSpan? OpensByHandAfter;
+            public bool Paired { get; set; } = true;
+            public bool SamsungPaired => Paired;
+            public TimeSpan LastAllowWait;
+            private DateTimeOffset? askedAt;
+
+            public Task<LaunchResult> SamsungLaunchAsync(string host, TimeSpan allowWait, CancellationToken token)
             {
-                Log.Add("launch");
-                AppOpen = Powered;
-                return Task.FromResult(Powered);
+                LastAllowWait = allowWait;
+                var result = !Powered ? LaunchResult.Unreachable : Launches.Count > 0 ? Launches.Dequeue() : LaunchResult.Sent;
+                Log.Add("launch " + result);
+                if (result == LaunchResult.Sent)
+                {
+                    if (LostLaunches > 0) LostLaunches--; else AppOpen = true;
+                }
+                else if (result == LaunchResult.NotAllowed) Clock += allowWait;
+                return Task.FromResult(result);
             }
+
+            public void AskedForRemote() => askedAt = Clock;
 
             public int SendWakeOnLan(string mac, string host)
             {
@@ -176,7 +198,11 @@ namespace Ru7100.Tests.Phone
         private static async Task<(PlayProgress last, List<PlayProgress> steps)> Run(FakeTv tv)
         {
             var steps = new List<PlayProgress>();
-            var last = await new PlayOnTv(tv).RunAsync(Severance, new SyncProgress(steps.Add), CancellationToken.None);
+            var last = await new PlayOnTv(tv).RunAsync(Severance, new SyncProgress(p =>
+            {
+                if (p.Text != null && p.Text.StartsWith("The TV is on", StringComparison.Ordinal)) tv.AskedForRemote();
+                steps.Add(p);
+            }), CancellationToken.None);
             return (last, steps);
         }
 
@@ -194,7 +220,7 @@ namespace Ru7100.Tests.Phone
             var (last, steps) = await Run(tv);
             Assert.Equal(PlayStep.Playing, last.Step);
             Assert.Equal(new[] { "Waking the TV…", "Opening Direct…", "Starting Severance…", "Playing" }, steps.Select(s => s.Text));
-            Assert.Equal(new[] { "wol 02:00:00:00:00:01 192.0.2.40", "learned 02:00:00:00:00:01", "launch", "play" }, tv.Log);
+            Assert.Equal(new[] { "wol 02:00:00:00:00:01 192.0.2.40", "learned 02:00:00:00:00:01", "launch Sent", "play" }, tv.Log);
             Assert.Equal(4, tv.Played.Episode);
         }
 
@@ -226,7 +252,67 @@ namespace Ru7100.Tests.Phone
             var (last, steps) = await Run(tv);
             Assert.Equal(PlayStep.Playing, last.Step);
             Assert.DoesNotContain(tv.Log, l => l.StartsWith("wol", StringComparison.Ordinal));
-            Assert.Contains("launch", tv.Log);
+            Assert.Contains("launch Sent", tv.Log);
+        }
+
+        [Fact]
+        public async Task A_launch_sent_while_the_TV_is_still_starting_is_retried()
+        {
+            // Just after waking, the remote socket isn't up, then the first launch goes nowhere.
+            var tv = new FakeTv { LostLaunches = 1 };
+            tv.Launches.Enqueue(LaunchResult.Unreachable);
+            tv.Launches.Enqueue(LaunchResult.Unreachable);
+            var (last, _) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.Equal(new[] { "launch Unreachable", "launch Unreachable", "launch Sent", "launch Sent", "play" }, tv.Log.Where(l => l.StartsWith("launch") || l == "play"));
+        }
+
+        [Fact]
+        public async Task When_the_phone_cannot_open_Direct_it_asks_for_the_remote_and_carries_on()
+        {
+            var tv = new FakeTv { Powered = true, OpensByHandAfter = TimeSpan.FromSeconds(20) };
+            for (var i = 0; i < 100; i++) tv.Launches.Enqueue(LaunchResult.Unreachable);
+            var (last, steps) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            var ask = steps.Single(s => s.Text.StartsWith("The TV is on", StringComparison.Ordinal));
+            Assert.Equal(PlayStep.Opening, ask.Step);
+            Assert.True(ask.TvOn);
+            Assert.Equal("The TV is on. Open Direct with the remote.", ask.Text);
+            Assert.Contains("play", tv.Log);
+        }
+
+        [Fact]
+        public async Task If_Direct_is_never_opened_it_fails_pointing_at_the_remote()
+        {
+            var tv = new FakeTv { Powered = true };
+            for (var i = 0; i < 100; i++) tv.Launches.Enqueue(LaunchResult.Unreachable);
+            var start = tv.Clock;
+            var (last, _) = await Run(tv);
+            Assert.Equal(PlayStep.Failed, last.Step);
+            Assert.Contains("remote", last.Text);
+            Assert.DoesNotContain("play", tv.Log);
+            Assert.True(tv.Clock - start <= PlayOnTv.OpenWait + PlayOnTv.ManualWait + TimeSpan.FromSeconds(30));
+        }
+
+        [Fact]
+        public async Task The_first_time_it_waits_for_Allow_and_says_so()
+        {
+            var tv = new FakeTv { Powered = true, Paired = false };
+            var (last, steps) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.Equal(PlayOnTv.AllowWaitFirst, tv.LastAllowWait);
+            Assert.Contains(steps, s => s.Step == PlayStep.Opening && s.Text.Contains("choose Allow"));
+        }
+
+        [Fact]
+        public async Task Nobody_choosing_Allow_moves_straight_to_the_remote_with_the_setting_named()
+        {
+            var tv = new FakeTv { Powered = true, Paired = false, OpensByHandAfter = TimeSpan.FromSeconds(5) };
+            tv.Launches.Enqueue(LaunchResult.NotAllowed);
+            var (last, steps) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.Single(tv.Log, l => l.StartsWith("launch"));
+            Assert.Contains(steps, s => s.Text.StartsWith("The TV is on", StringComparison.Ordinal) && s.Text.Contains("Device Connection Manager"));
         }
 
         [Fact]

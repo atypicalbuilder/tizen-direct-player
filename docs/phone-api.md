@@ -186,12 +186,23 @@ What the viewer does on the phone feeds the same taste profile as on the TV.
 1. **Wake-on-LAN** to the MAC: the magic packet (6 × `FF` + 16 × MAC) over UDP to 255.255.255.255 and to the TV's
    last address, ports 9 and 7.
 2. **Wait for the TV's own API:** poll `GET http://<tv>:8001/api/v2/` every 1 s, for up to 30 s.
-3. **Open Direct:** `POST http://<tv>:8001/api/v2/applications/org.dudi.ru7100probe` (empty body). If it fails,
-   `PUT` the same URL.
-4. **Wait for Direct:** poll `GET http://<tv>:45552/hello` every 1 s, for up to 30 s.
-5. **Play:** call `playback.play` and watch `status.wait` until `state` is playing.
+3. **Open Direct:** Samsung's remote socket,
+   `wss://<tv>:8002/api/v2/channels/samsung.remote.control?name=<base64 "Direct Phone">[&token=<token>]` (the TV's
+   certificate is self-signed). Wait for `ms.channel.connect`, keep the `token` it carries, then send
+   `{"method":"ms.channel.emit","params":{"event":"ed.apps.launch","to":"host","data":{"appId":"org.dudi.ru7100probe","action_type":"DEEP_LINK"}}}`.
+   The REST launch (`POST :8001/api/v2/applications/<id>`) answers 404 on the RU7100 for apps installed outside
+   the store, so it isn't used. The first connection makes the TV ask the viewer to Allow "Direct Phone"; the RU7100
+   sends `ms.channel.connect` anywhere from at once to 17 s later even with a token, so the phone waits up to 20 s
+   (40 s without a token). `ms.channel.unauthorized` means the phone was denied in the TV's Device Connection Manager.
+4. **Wait for Direct:** poll `GET http://<tv>:45552/hello` every 1 s, up to 20 s after a launch went through
+   (about 10 s from cold on the RU7100). A TV just woken may not take the launch yet: the phone sends it again
+   until Direct answers, for up to 60 s.
+5. **If the phone can't open Direct** (no socket, nobody chose Allow, or denied): it says "The TV is on. Open Direct
+   with the remote." and keeps polling `/hello` for 2 minutes, then carries on from step 6 when Direct answers.
+6. **Play:** call `playback.play` and watch `status.wait` until `state` is playing.
 
-Progress is reported to the user as "Waking the TV…", "Opening Direct…", "Playing". Android TV boxes come later (a
+Progress is reported to the user as "Waking the TV…", "Opening Direct…" (with "If the TV asks, choose Allow." before the
+first Allow), "Playing". Android TV boxes come later (a
 different launch path).
 
 ## 6. Milestone 1 scope

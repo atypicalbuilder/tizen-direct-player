@@ -1,5 +1,5 @@
 // Play on TV (docs/phone-api.md, section 5; docs/phone-companion.md "Play on TV, step by step"): wake the TV when it
-// is off, open Direct when it is closed, then play and watch status.wait until the TV reports the title playing.
+// is off, open Direct when it is closed (retrying while the TV finishes starting, else asking for the remote), then play and watch status.wait until the TV reports the title playing.
 // Every Play and Resume button, and the notification, run this one sequence.
 using System;
 using System.Threading;
@@ -26,7 +26,10 @@ namespace Direct.Phone.Client
         string Mac { get; }
         Task<TvHello> HelloAsync(TvAddress address, TimeSpan timeout, CancellationToken token);
         Task<SamsungInfo> SamsungInfoAsync(string host, TimeSpan timeout, CancellationToken token);
-        Task<bool> SamsungLaunchAsync(string host, CancellationToken token);
+        /// Opens Direct through Samsung's remote socket; allowWait is how long to wait for the TV to accept the phone.
+        Task<LaunchResult> SamsungLaunchAsync(string host, TimeSpan allowWait, CancellationToken token);
+        /// True once the TV has accepted the phone (it issued a token), so no "Allow" prompt is expected.
+        bool SamsungPaired { get; }
         int SendWakeOnLan(string mac, string host);
         Task<TvResult> PlayAsync(PlayArgs play, CancellationToken token);
         Task<TvResult> StatusWaitAsync(int? sinceSeq, int timeoutMs, CancellationToken token);
@@ -39,7 +42,17 @@ namespace Direct.Phone.Client
     {
         public static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(1);
         public static readonly TimeSpan WakeWait = TimeSpan.FromSeconds(30);
-        public static readonly TimeSpan OpenWait = TimeSpan.FromSeconds(30);
+        /// How long the phone keeps sending the launch: a TV just woken takes a while before its launcher takes commands.
+        public static readonly TimeSpan OpenWait = TimeSpan.FromSeconds(60);
+        /// How long Direct gets to answer after a launch went through (about 10 s from cold on the RU7100).
+        public static readonly TimeSpan AppStartWait = TimeSpan.FromSeconds(20);
+        /// How long the TV gets to accept the phone on its socket. The RU7100 answers anywhere from at once to 17 s
+        /// later even with a token (measured 2026-11-29), and the first time someone has to choose Allow.
+        public static readonly TimeSpan AllowWaitPaired = TimeSpan.FromSeconds(20);
+        public static readonly TimeSpan AllowWaitFirst = TimeSpan.FromSeconds(40);
+        /// When the phone can't open Direct, how long it waits for the viewer to open it with the remote.
+        public static readonly TimeSpan ManualWait = TimeSpan.FromSeconds(120);
+        public static readonly TimeSpan RetryEvery = TimeSpan.FromSeconds(2);
         public static readonly TimeSpan StartWait = TimeSpan.FromSeconds(90);
 
         private readonly IPlayOnTvHost host;
@@ -82,9 +95,7 @@ namespace Direct.Phone.Client
 
                 // 3. Open Direct, 4. wait for it.
                 state.TvOn = true;
-                Report(progress, Step(state, PlayStep.Opening, "Opening Direct…"));
-                await host.SamsungLaunchAsync(address.Host, token).ConfigureAwait(false);
-                hello = await WaitAsync(t => host.HelloAsync(address, TimeSpan.FromSeconds(1), t), OpenWait, token).ConfigureAwait(false);
+                hello = await OpenAsync(address, state, progress, token).ConfigureAwait(false);
                 if (hello == null) return Report(progress, Fail("Direct didn't open on the TV. Open it with the remote, then try again."));
             }
             else
@@ -133,6 +144,40 @@ namespace Direct.Phone.Client
                 }
             }
             return Report(progress, Fail("The TV is taking too long to start " + (play.Name ?? "playing") + "."));
+        }
+
+        /// Sends the launch until Direct answers, retrying while the TV finishes starting. When the phone can't open
+        /// it, says so plainly and waits for the viewer to open Direct with the remote, then carries on.
+        private async Task<TvHello> OpenAsync(TvAddress address, PlayProgress state, IProgress<PlayProgress> progress, CancellationToken token)
+        {
+            Report(progress, Step(state, PlayStep.Opening, host.SamsungPaired ? "Opening Direct…" : "Opening Direct… If the TV asks, choose Allow."));
+            var until = host.Now + OpenWait;
+            var allowMissing = false;
+            while (host.Now < until)
+            {
+                var paired = host.SamsungPaired;
+                var launch = await host.SamsungLaunchAsync(address.Host, paired ? AllowWaitPaired : AllowWaitFirst, token).ConfigureAwait(false);
+                if (launch == LaunchResult.Sent)
+                {
+                    var opened = await WaitAsync(t => host.HelloAsync(address, TimeSpan.FromSeconds(1), t), AppStartWait, token).ConfigureAwait(false);
+                    if (opened != null) return opened;
+                    continue;   // the TV took the command but Direct didn't come up: send it again
+                }
+                // Whatever happened, the viewer may have opened Direct meanwhile.
+                var hello = await host.HelloAsync(address, TimeSpan.FromSeconds(1), token).ConfigureAwait(false);
+                if (hello != null) return hello;
+                if (launch == LaunchResult.Denied || (launch == LaunchResult.NotAllowed && !paired))
+                {
+                    allowMissing = true;
+                    break;
+                }
+                await host.DelayAsync(RetryEvery, token).ConfigureAwait(false);
+            }
+
+            Report(progress, Step(state, PlayStep.Opening, allowMissing
+                ? "The TV is on. Open Direct with the remote. To let the phone open it, allow Direct Phone in the TV's Device Connection Manager."
+                : "The TV is on. Open Direct with the remote."));
+            return await WaitAsync(t => host.HelloAsync(address, TimeSpan.FromSeconds(1), t), ManualWait, token).ConfigureAwait(false);
         }
 
         public static bool Matches(TvSession session, PlayArgs play)

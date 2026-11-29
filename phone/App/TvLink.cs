@@ -40,7 +40,8 @@ namespace Direct.Phone.App
             this.context = context;
             Store = new PhoneStore(context);
             Client = new TvClient(PhoneKey.FromAssembly(typeof(TvLink).Assembly)) { Address = Store.CachedAddress ?? Store.ManualAddress };
-            Samsung = new SamsungTv();
+            Samsung = new SamsungTv { Token = Store.SamsungToken };
+            Samsung.TokenIssued += issued => Store.SamsungToken = issued;
             Snapshot = PhoneSnapshot.ParseJson(Store.SnapshotJson);
             TvClient.Trace += line => Log.Debug(Tag, line);
             State = Client.HasKey ? LinkState.Searching : LinkState.NotPaired;
@@ -547,7 +548,14 @@ namespace Direct.Phone.App
             }
 
             public Task<SamsungInfo> SamsungInfoAsync(string host, TimeSpan timeout, CancellationToken token) => link.Samsung.InfoAsync(host, timeout, token);
-            public Task<bool> SamsungLaunchAsync(string host, CancellationToken token) => link.Samsung.LaunchAsync(host, token);
+            public bool SamsungPaired => !string.IsNullOrEmpty(link.Samsung.Token);
+
+            public async Task<LaunchResult> SamsungLaunchAsync(string host, TimeSpan allowWait, CancellationToken token)
+            {
+                var result = await link.Samsung.LaunchAsync(host, allowWait, token).ConfigureAwait(false);
+                Log.Info(Tag, "Samsung launch: " + result);
+                return result;
+            }
 
             public int SendWakeOnLan(string mac, string host)
             {

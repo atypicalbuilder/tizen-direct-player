@@ -1,4 +1,4 @@
-// What the phone remembers between runs: where the TV was, its MAC for Wake-on-LAN, the address entered by hand, and
+// What the phone remembers between runs: where the TV was, its MAC for Wake-on-LAN, the token for Samsung's remote socket, the address entered by hand, and
 // the last snapshot (so Home shows something when the TV is unreachable).
 using System;
 using System.IO;
@@ -34,6 +34,13 @@ namespace Direct.Phone.App
         {
             get => prefs.GetString("tv.mac", null);
             set { if (!string.IsNullOrEmpty(value)) Put("tv.mac", value); }
+        }
+
+        /// The token the TV issued when someone chose Allow for the phone on Samsung's remote socket.
+        public string SamsungToken
+        {
+            get => prefs.GetString("tv.samsungToken", null);
+            set { if (!string.IsNullOrEmpty(value)) Put("tv.samsungToken", value); }
         }
 
         public string TvName

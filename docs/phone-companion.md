@@ -31,8 +31,10 @@ The phone runs this sequence, the same way from a notification, a button or the 
 1. **Home check.** Confirm the phone is on the Wi-Fi recorded when the TV was paired. If not, stop.
 2. **Is the TV app answering?** Make a signed `status` call to the TV app's API on the LAN. If it answers, go to step 5.
 3. **Is the TV on?** Call `GET http://<tv>:8001/api/v2/`, Samsung's own TV API. If it answers, ask it to open our app
-   with `POST http://<tv>:8001/api/v2/applications/<tizen app id>`. If that fails, use Samsung's remote-control
-   WebSocket on port 8002 (`ed.apps.launch`), which needs a one-time "Allow" on the TV.
+   with Samsung's remote-control WebSocket on port 8002 (`ed.apps.launch`), which needs a one-time "Allow" on the TV.
+   The REST launch (`POST :8001/api/v2/applications/<id>`) answers 404 on the RU7100 for apps installed outside the
+   store. The launch is retried while a just-woken TV starts up; if Direct still doesn't open, the phone tells the
+   viewer to open it with the remote and carries on once it answers (docs/phone-api.md, section 5).
 4. **Wake it.** Send a Wake-on-LAN packet to the TV's MAC address (we already wake the RU7100 this way from the Mac).
    Wait for port 8001, then open the app as in step 3.
 5. **Play.** Call `playback.play` (it already exists) with the show, season and episode, or "resume". The phone shows

@@ -61,7 +61,7 @@ namespace Direct.Phone.Ui
             var appOpen = progress.AppOpen || step == PlayStep.Starting || step == PlayStep.Playing;
             Step(tvOn ? "TV is on" : step == PlayStep.Waking && !failed ? "Waking the TV…" : "Waking the TV",
                 tvOn ? 2 : step == PlayStep.Waking && !failed ? 1 : 0, !tvOn && (step == PlayStep.Waking || failed));
-            Step(appOpen ? "Direct is open" : step == PlayStep.Opening && !failed ? "Opening Direct…" : "Opening Direct",
+            Step(appOpen ? "Direct is open" : step == PlayStep.Opening && !failed ? progress.Text : "Opening Direct",
                 appOpen ? 2 : step == PlayStep.Opening && !failed ? 1 : 0, tvOn && !appOpen);
             Step(step == PlayStep.Playing ? "Playing" : step == PlayStep.Starting && !failed ? progress.Text : "Playing",
                 step == PlayStep.Playing ? 2 : step == PlayStep.Starting && !failed ? 1 : 0, appOpen);
