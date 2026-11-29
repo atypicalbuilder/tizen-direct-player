@@ -78,6 +78,7 @@ namespace Ru7100Probe
                 }
                 try
                 {
+                    using (BlockingCalls.Enter("player state"))
                     switch (player.State)
                     {
                         case TizenPlayerState.Idle: return CorePlayerState.Idle;
@@ -101,9 +102,12 @@ namespace Ru7100Probe
                     return 0;
                 try
                 {
-                    var state = current.State;
-                    return state == TizenPlayerState.Playing || state == TizenPlayerState.Paused || state == TizenPlayerState.Ready
-                        ? current.GetPlayPosition() : 0;
+                    using (BlockingCalls.Enter("player position"))
+                    {
+                        var state = current.State;
+                        return state == TizenPlayerState.Playing || state == TizenPlayerState.Paused || state == TizenPlayerState.Ready
+                            ? current.GetPlayPosition() : 0;
+                    }
                 }
                 catch (Exception error) when (error is InvalidOperationException || error is ObjectDisposedException) { return 0; }
             }
@@ -117,7 +121,11 @@ namespace Ru7100Probe
         {
             get
             {
-                try { return audioTracks.Count == 0 ? (int?)null : player?.AudioTrackInfo.Selected; }
+                try
+                {
+                    using (BlockingCalls.Enter("player audio track"))
+                        return audioTracks.Count == 0 ? (int?)null : player?.AudioTrackInfo.Selected;
+                }
                 catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException || error is ObjectDisposedException) { return null; }
             }
         }

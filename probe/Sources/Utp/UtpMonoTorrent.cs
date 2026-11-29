@@ -246,6 +246,11 @@ namespace Ru7100Probe.Utp
 
         public async ReusableTask ConnectAsync()
         {
+            if (MeteredPeerConnection.SilencedForTests)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
+                throw new SocketException((int)SocketError.TimedOut);
+            }
             var memory = transport.Memory.Get(EndPoint);
             var useTcp = (memory & PeerTransportMemory.TcpFailed) == 0 || (memory & PeerTransportMemory.UtpFailed) != 0;
             var useUtp = (memory & PeerTransportMemory.UtpFailed) == 0 || (memory & PeerTransportMemory.TcpFailed) != 0;
@@ -491,11 +496,20 @@ namespace Ru7100Probe.Utp
         public bool IsIncoming => inner.IsIncoming;
         public Uri Uri => inner.Uri;
 
+        /// Tests only (the Mac stall soak): every peer goes silent, as when the TV loses its network. Open connections
+        /// receive nothing more (a read in progress never returns until the connection is closed), and new outgoing
+        /// connections time out.
+        internal static volatile bool SilencedForTests;
+
         public ReusableTask ConnectAsync() => inner.ConnectAsync();
 
         public async ReusableTask<int> ReceiveAsync(Memory<byte> buffer)
         {
             var n = await inner.ReceiveAsync(buffer).ConfigureAwait(false);
+            while (SilencedForTests && Volatile.Read(ref disposed) == 0)
+                await Task.Delay(250).ConfigureAwait(false);
+            if (Volatile.Read(ref disposed) != 0 && SilencedForTests)
+                return 0;
             if (n > 0)
             {
                 var before = received;
@@ -533,12 +547,22 @@ namespace Ru7100Probe.Utp
             this.transport = transport;
             this.diagnostics = diagnostics;
             tcp.ConnectionReceived += (sender, args) =>
+            {
+                if (Refuse?.Invoke(args.Connection.EndPoint?.Address) == true)
+                {
+                    args.Connection.Dispose();
+                    return;
+                }
                 ConnectionReceived?.Invoke(this, new PeerConnectionEventArgs(new MeteredPeerConnection(args.Connection, false, diagnostics), args.InfoHash));
+            };
             tcp.StatusChanged += (sender, args) => StatusChanged?.Invoke(this, args);
         }
 
         public event EventHandler<PeerConnectionEventArgs> ConnectionReceived;
         public event EventHandler<EventArgs> StatusChanged;
+
+        /// Addresses whose incoming connections are closed at once (banned peers).
+        public Func<IPAddress, bool> Refuse { get; set; }
 
         public IPEndPoint LocalEndPoint => tcp.LocalEndPoint;
         public IPEndPoint PreferredLocalEndPoint => tcp.PreferredLocalEndPoint;
@@ -579,7 +603,7 @@ namespace Ru7100Probe.Utp
         private void OnIncoming(UtpConnection connection)
         {
             var handler = ConnectionReceived;
-            if (handler == null)
+            if (handler == null || Refuse?.Invoke(connection.RemoteEndPoint?.Address) == true)
             {
                 connection.Abort();
                 return;

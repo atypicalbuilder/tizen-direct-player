@@ -102,7 +102,9 @@ namespace Ru7100Probe
                 await fallback.WriteAsync(file, offset, buffer);
                 return;
             }
-            cache.Write(file, offset, buffer);
+            var probe = LoopProbe.Disk.Enter("cache write");
+            try { cache.Write(file, offset, buffer); }
+            finally { LoopProbe.Disk.Leave(probe); }
         }
 
         public async ReusableTask<int> ReadAsync(ITorrentManagerFile file, long offset, Memory<byte> buffer)
@@ -110,7 +112,9 @@ namespace Ru7100Probe
             var cache = Find(file);
             if (cache == null)
                 return await fallback.ReadAsync(file, offset, buffer);
-            return cache.Read(file, offset, buffer);
+            var probe = LoopProbe.Disk.Enter("cache read");
+            try { return cache.Read(file, offset, buffer); }
+            finally { LoopProbe.Disk.Leave(probe); }
         }
 
         public async ReusableTask<bool> ExistsAsync(ITorrentManagerFile file)
@@ -118,7 +122,9 @@ namespace Ru7100Probe
             var cache = Find(file);
             if (cache == null)
                 return await fallback.ExistsAsync(file);
-            return cache.HasData;
+            var probe = LoopProbe.Disk.Enter("cache exists");
+            try { return cache.HasData; }
+            finally { LoopProbe.Disk.Leave(probe); }
         }
 
         public async ReusableTask CloseAsync(ITorrentManagerFile file)
@@ -222,7 +228,7 @@ namespace Ru7100Probe
                 return true;
             }
             internal volatile string GateHolder = "?";
-            private void Took(string site) => GateHolder = site + " on thread " + Environment.CurrentManagedThreadId + (Environment.CurrentManagedThreadId == Volatile.Read(ref MainLoopProbe.ThreadId) ? " (main loop)" : "");
+            private void Took(string site) => GateHolder = site + " on thread " + Environment.CurrentManagedThreadId + LoopProbe.Where();
 
             /// Bytes this cache holds right now: allocated RAM slot buffers (they are reused, not freed, on eviction), or
             /// stored pieces in disk mode.
@@ -361,7 +367,7 @@ namespace Ru7100Probe
                         // it lost an earlier slot while it was downloading, and its hash was taken from the arriving
                         // blocks. Forget it here. (A piece that is still downloading reads short without this.)
                         IncompleteReads++;
-                        owner.Log($"piece {missing} has bytes missing in its slot (it lost a slot while downloading); fetching it again");
+                        Note($"piece {missing} has bytes missing in its slot (it lost a slot while downloading); fetching it again");
                         BitfieldAccess.ClearPiece(manager, missing, owner.Log);
                     }
                     else if (missing >= 0)
@@ -376,12 +382,19 @@ namespace Ru7100Probe
                             // and the result then marked it present. Nothing else would ever clear it: the stream
                             // would fail on it at every attempt and the requester would never ask for it again.
                             OrphanReads++;
-                            owner.Log($"piece {missing} is marked present but is not stored (it lost its slot before it was verified); fetching it again");
+                            Note($"piece {missing} is marked present but is not stored (it lost its slot before it was verified); fetching it again");
                             BitfieldAccess.ClearPiece(manager, missing, owner.Log);
                         }
                     }
                     return total;
                 }
+            }
+
+            /// Rare cache events that reset a piece: logged, and kept in the playback timeline for stall diagnosis.
+            private void Note(string message)
+            {
+                owner.Log(message);
+                Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("watch", "cache: " + message);
             }
 
             private bool MarkedPresent(int piece)
@@ -699,7 +712,7 @@ namespace Ru7100Probe
                 }
                 void Clear(object _)
                 {
-                    var probe = MainLoopProbe.Enter("cache clears evicted piece bits");
+                    var probe = LoopProbe.Main.Enter("cache clears evicted piece bits");
                     try
                     {
                         if (TorrentBits.GetValue(manager) is BitField bits && piece < bits.Length)
@@ -717,7 +730,7 @@ namespace Ru7100Probe
                         }
                     }
                     catch (Exception error) { log?.Invoke("clear piece " + piece + ": " + error.Message); }
-                    finally { MainLoopProbe.Leave(probe); }
+                    finally { LoopProbe.Main.Leave(probe); }
                 }
                 if (MainLoop.GetValue(null) is SynchronizationContext loop)
                     loop.Post(Clear, null);
