@@ -42,6 +42,8 @@ namespace Direct.Phone.App
             Client = new TvClient(PhoneKey.FromAssembly(typeof(TvLink).Assembly)) { Address = Store.CachedAddress ?? Store.ManualAddress };
             Samsung = new SamsungTv { Token = Store.SamsungToken };
             Samsung.TokenIssued += issued => Store.SamsungToken = issued;
+            Keys = new SamsungKeys(Samsung, () => Client.Address?.Host);
+            Keys.Failed += OnKeysFailed;
             Snapshot = PhoneSnapshot.ParseJson(Store.SnapshotJson);
             TvClient.Trace += line => Log.Debug(Tag, line);
             State = Client.HasKey ? LinkState.Searching : LinkState.NotPaired;
@@ -57,6 +59,8 @@ namespace Direct.Phone.App
         public PhoneStore Store { get; }
         public TvClient Client { get; }
         public SamsungTv Samsung { get; }
+        /// The TV's own remote keys (volume), over one Samsung socket kept open while they're in use.
+        public SamsungKeys Keys { get; }
         public LinkState State { get; private set; }
         public string StateMessage { get; private set; }
         public TvHello Hello { get; private set; }
@@ -369,6 +373,31 @@ namespace Direct.Phone.App
                 Poke();
             }
             return result.Ok;
+        }
+
+        /// The TV's volume, one step like the remote's button: up for a positive direction, down for a negative one.
+        public void Volume(int direction)
+        {
+            if (direction == 0) return;
+            Keys.Press(direction > 0 ? TvKeys.VolumeUp : TvKeys.VolumeDown);
+        }
+
+        public void ToggleMute() => Keys.Press(TvKeys.Mute);
+
+        private void OnKeysFailed(LaunchResult result)
+        {
+            switch (result)
+            {
+                case LaunchResult.NotAllowed:
+                    Say("Choose Allow on the TV so the phone can change its volume.");
+                    break;
+                case LaunchResult.Denied:
+                    Say("The TV refused the phone. Allow \"" + SamsungRemote.ClientName + "\" in the TV's Device Connection Manager.");
+                    break;
+                default:
+                    Say("The TV's volume isn't reachable right now.");
+                    break;
+            }
         }
 
         public void TogglePause()

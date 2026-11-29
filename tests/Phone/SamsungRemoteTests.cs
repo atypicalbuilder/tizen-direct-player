@@ -163,5 +163,98 @@ namespace Ru7100.Tests.Phone
             using (var samsung = new SamsungTv { RemoteUrl = (host, token) => SamsungRemote.Url("127.0.0.1", token, port, "ws") })
                 Assert.Equal(LaunchResult.Unreachable, await samsung.LaunchAsync("tv", TimeSpan.FromSeconds(1), CancellationToken.None));
         }
+
+        [Fact]
+        public void A_key_press_is_sent_the_way_the_TVs_remote_sends_it()
+        {
+            var message = JObject.Parse(SamsungRemote.KeyMessage(TvKeys.VolumeUp));
+            Assert.Equal("ms.remote.control", (string)message["method"]);
+            Assert.Equal("Click", (string)message["params"]["Cmd"]);
+            Assert.Equal("KEY_VOLUP", (string)message["params"]["DataOfCmd"]);
+            Assert.Equal("SendRemoteKey", (string)message["params"]["TypeOfRemote"]);
+        }
+
+        private const string Accepted = "{\"data\":{\"clients\":[],\"id\":\"x\",\"token\":\"15275973\"},\"event\":\"ms.channel.connect\"}";
+
+        private static async Task<List<string>> WaitForKeys(FakeSocketTv tv, int count)
+        {
+            for (var i = 0; i < 150; i++)
+            {
+                lock (tv.Received) if (tv.Received.Count >= count) break;
+                await Task.Delay(20);
+            }
+            var keys = new List<string>();
+            lock (tv.Received)
+                foreach (var m in tv.Received) keys.Add((string)JObject.Parse(m)["params"]["DataOfCmd"]);
+            return keys;
+        }
+
+        [Fact]
+        public async Task Volume_presses_go_out_in_order_over_one_connection()
+        {
+            using (var tv = new FakeSocketTv(Accepted))
+            using (var samsung = tv.Client())
+            using (var keys = new SamsungKeys(samsung, () => "tv"))
+            {
+                keys.Press(TvKeys.VolumeUp);
+                keys.Press(TvKeys.VolumeUp);
+                keys.Press(TvKeys.VolumeDown);
+                Assert.Equal(new[] { "KEY_VOLUP", "KEY_VOLUP", "KEY_VOLDOWN" }, await WaitForKeys(tv, 3));
+                keys.Press(TvKeys.Mute);
+                Assert.Equal("KEY_MUTE", (await WaitForKeys(tv, 4))[3]);
+                lock (tv.Queries) Assert.Single(tv.Queries);   // the socket stayed open between presses
+                Assert.Equal("15275973", samsung.Token);
+            }
+        }
+
+        [Fact]
+        public async Task After_a_quiet_minute_the_socket_closes_and_the_next_press_reopens_it_with_the_token()
+        {
+            using (var tv = new FakeSocketTv(Accepted))
+            using (var samsung = tv.Client())
+            using (var keys = new SamsungKeys(samsung, () => "tv") { IdleClose = TimeSpan.FromMilliseconds(150) })
+            {
+                keys.Press(TvKeys.VolumeUp);
+                await WaitForKeys(tv, 1);
+                for (var i = 0; i < 50; i++) { lock (tv.Queries) if (tv.Queries.Count > 0) break; await Task.Delay(20); }
+                await Task.Delay(400);
+                keys.Press(TvKeys.VolumeDown);
+                Assert.Equal(new[] { "KEY_VOLUP", "KEY_VOLDOWN" }, await WaitForKeys(tv, 2));
+                lock (tv.Queries)
+                {
+                    Assert.Equal(2, tv.Queries.Count);
+                    Assert.Contains("token=15275973", tv.Queries[1]);
+                }
+            }
+        }
+
+        [Fact]
+        public async Task A_refused_phone_drops_the_presses_and_says_why()
+        {
+            using (var tv = new FakeSocketTv("{\"event\":\"ms.channel.unauthorized\"}"))
+            using (var samsung = tv.Client())
+            using (var keys = new SamsungKeys(samsung, () => "tv"))
+            {
+                var failed = new TaskCompletionSource<LaunchResult>();
+                keys.Failed += r => failed.TrySetResult(r);
+                keys.Press(TvKeys.VolumeUp);
+                keys.Press(TvKeys.VolumeUp);
+                Assert.Equal(LaunchResult.Denied, await failed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                lock (tv.Received) Assert.Empty(tv.Received);
+            }
+        }
+
+        [Fact]
+        public async Task No_TV_address_is_unreachable()
+        {
+            using (var samsung = new SamsungTv())
+            using (var keys = new SamsungKeys(samsung, () => null))
+            {
+                var failed = new TaskCompletionSource<LaunchResult>();
+                keys.Failed += r => failed.TrySetResult(r);
+                keys.Press(TvKeys.VolumeDown);
+                Assert.Equal(LaunchResult.Unreachable, await failed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            }
+        }
     }
 }
