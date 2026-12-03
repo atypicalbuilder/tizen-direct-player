@@ -123,17 +123,19 @@ namespace Ru7100.Tests.Phone
             public DateTimeOffset Clock = new DateTimeOffset(2026, 11, 28, 19, 0, 0, TimeSpan.Zero);
 
             public TvAddress Address { get; set; } = new TvAddress("192.0.2.40");
+            /// Where the TV really is; it answers nothing anywhere else.
+            public string RealHost = "192.0.2.40";
             public string Mac { get; set; } = "02:00:00:00:00:01";
             public DateTimeOffset Now => Clock;
 
             public Task<TvHello> HelloAsync(TvAddress address, TimeSpan timeout, CancellationToken token)
             {
                 if (askedAt != null && OpensByHandAfter != null && Clock - askedAt >= OpensByHandAfter) AppOpen = true;
-                return Task.FromResult(Powered && AppOpen ? new TvHello { App = "direct", Version = 1 } : null);
+                return Task.FromResult(Powered && AppOpen && address.Host == RealHost ? new TvHello { App = "direct", Version = 1 } : null);
             }
 
             public Task<SamsungInfo> SamsungInfoAsync(string host, TimeSpan timeout, CancellationToken token) =>
-                Task.FromResult(Powered || Standby ? new SamsungInfo { Mac = "02:00:00:00:00:01", PowerState = Powered ? "on" : "standby" } : null);
+                Task.FromResult((Powered || Standby) && host == RealHost ? new SamsungInfo { Mac = "02:00:00:00:00:01", PowerState = Powered ? "on" : "standby" } : null);
 
             /// What each launch attempt returns, in order; once used up, launches go through.
             public readonly Queue<LaunchResult> Launches = new Queue<LaunchResult>();
@@ -149,7 +151,7 @@ namespace Ru7100.Tests.Phone
             public Task<LaunchResult> SamsungLaunchAsync(string host, TimeSpan allowWait, CancellationToken token)
             {
                 LastAllowWait = allowWait;
-                var result = !Powered ? LaunchResult.Unreachable : Launches.Count > 0 ? Launches.Dequeue() : LaunchResult.Sent;
+                var result = !Powered || host != RealHost ? LaunchResult.Unreachable : Launches.Count > 0 ? Launches.Dequeue() : LaunchResult.Sent;
                 Log.Add("launch " + result);
                 if (result == LaunchResult.Sent)
                 {
@@ -166,6 +168,18 @@ namespace Ru7100.Tests.Phone
                 Log.Add("wol " + mac + " " + host);
                 Powered = true;
                 return 4;
+            }
+
+            public Task<TvAddress> FindByMacAsync(string mac, CancellationToken token)
+            {
+                Log.Add("find " + mac);
+                return Task.FromResult(Powered || Standby ? new TvAddress(RealHost) : null);
+            }
+
+            public void Moved(TvAddress address)
+            {
+                Log.Add("moved " + address);
+                Address = address;
             }
 
             public Task<TvResult> PlayAsync(PlayArgs play, CancellationToken token)
@@ -323,6 +337,70 @@ namespace Ru7100.Tests.Phone
             Assert.Equal(PlayStep.Failed, last.Step);
             Assert.Contains("remote", last.Text);
             Assert.Empty(tv.Log);
+        }
+
+        [Fact]
+        public async Task With_only_the_MAC_known_it_wakes_the_TV_and_finds_it_by_the_MAC()
+        {
+            // "Search again" used to wipe the address; a sleeping TV answers no search, so the phone could never wake it.
+            var tv = new FakeTv { Address = null };
+            var (last, steps) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.Equal("Waking the TV…", steps[0].Text);
+            Assert.Equal(new[] { "wol 02:00:00:00:00:01 ", "wol 02:00:00:00:00:01 ", "find 02:00:00:00:00:01", "moved 192.0.2.40", "learned 02:00:00:00:00:01", "launch Sent", "play" }, tv.Log);
+        }
+
+        [Fact]
+        public async Task A_TV_that_moved_to_a_new_address_while_asleep_is_found_there()
+        {
+            var tv = new FakeTv { RealHost = "192.0.2.77" };
+            var (last, _) = await Run(tv);
+            Assert.Equal(PlayStep.Playing, last.Step);
+            Assert.Contains("moved 192.0.2.77", tv.Log);
+            Assert.Equal("192.0.2.77", tv.Address.Host);
+        }
+
+        [Fact]
+        public async Task A_TV_found_nowhere_fails_after_the_wake_wait()
+        {
+            var tv = new FakeTv { Address = null, RealHost = "192.0.2.77" };
+            var dead = new DeadTv(tv);
+            var start = tv.Clock;
+            var last = await new PlayOnTv(dead).RunAsync(Severance, null, CancellationToken.None);
+            Assert.Equal(PlayStep.Failed, last.Step);
+            Assert.Contains("didn't wake", last.Text);
+            Assert.True(tv.Clock - start <= PlayOnTv.WakeWait + TimeSpan.FromSeconds(2));
+        }
+
+        [Fact]
+        public async Task Without_an_address_or_a_MAC_it_asks_for_the_remote()
+        {
+            var tv = new FakeTv { Address = null, Mac = null };
+            var (last, _) = await Run(tv);
+            Assert.Equal(PlayStep.Failed, last.Step);
+            Assert.Contains("remote", last.Text);
+            Assert.Empty(tv.Log);
+        }
+
+        /// A TV that is unplugged: the wake packet does nothing.
+        private sealed class DeadTv : IPlayOnTvHost
+        {
+            private readonly FakeTv tv;
+            public DeadTv(FakeTv tv) { this.tv = tv; }
+            public TvAddress Address => tv.Address;
+            public string Mac => tv.Mac;
+            public DateTimeOffset Now => tv.Now;
+            public bool SamsungPaired => true;
+            public Task<TvHello> HelloAsync(TvAddress address, TimeSpan timeout, CancellationToken token) => Task.FromResult<TvHello>(null);
+            public Task<SamsungInfo> SamsungInfoAsync(string host, TimeSpan timeout, CancellationToken token) => Task.FromResult<SamsungInfo>(null);
+            public Task<LaunchResult> SamsungLaunchAsync(string host, TimeSpan allowWait, CancellationToken token) => Task.FromResult(LaunchResult.Unreachable);
+            public int SendWakeOnLan(string mac, string host) => 4;
+            public Task<TvAddress> FindByMacAsync(string mac, CancellationToken token) => Task.FromResult<TvAddress>(null);
+            public void Moved(TvAddress address) => throw new InvalidOperationException();
+            public Task<TvResult> PlayAsync(PlayArgs play, CancellationToken token) => throw new InvalidOperationException();
+            public Task<TvResult> StatusWaitAsync(int? sinceSeq, int timeoutMs, CancellationToken token) => throw new InvalidOperationException();
+            public void Learned(SamsungInfo info) { }
+            public Task DelayAsync(TimeSpan delay, CancellationToken token) => tv.DelayAsync(delay, token);
         }
     }
 }

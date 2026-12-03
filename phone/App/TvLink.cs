@@ -602,6 +602,21 @@ namespace Direct.Phone.App
                 return sent;
             }
 
+            public async Task<TvAddress> FindByMacAsync(string mac, CancellationToken token)
+            {
+                var local = link.LocalWifiAddress();
+                if (local == null) return null;
+                var found = await TvDiscovery.FindSamsungByMacAsync(local, mac, (h, timeout, t) => link.Samsung.InfoAsync(h, timeout, t), token).ConfigureAwait(false);
+                if (found != null) Log.Info(Tag, "TV found by its MAC at " + found);
+                return found;
+            }
+
+            public void Moved(TvAddress address)
+            {
+                link.Client.Address = address;
+                link.Store.CachedAddress = address;
+            }
+
             public Task<TvResult> PlayAsync(PlayArgs play, CancellationToken token)
             {
                 if (link.Client.Address == null) link.Client.Address = Address;
@@ -636,10 +651,10 @@ namespace Direct.Phone.App
             return true;
         }
 
-        /// Forgets the cached address and searches again.
+        /// Searches again, the whole subnet included. The last address stays saved: it is tried first, and Play on TV
+        /// needs it (with the MAC) to wake a TV that is asleep, which no search can find.
         public void SearchAgain()
         {
-            Store.CachedAddress = null;
             Client.Address = null;
             searchedOnce = false;
             probeNext = true;

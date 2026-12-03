@@ -86,6 +86,39 @@ namespace Direct.Phone.Client
             }
         }
 
+        /// One sweep of the /24 around `local` on Samsung's port 8001 for the TV whose MAC is `mac` (a TV in standby
+        /// or just woken answers there before Direct runs). Its Direct address, or null.
+        public static async Task<TvAddress> FindSamsungByMacAsync(IPAddress local, string mac,
+            Func<string, TimeSpan, CancellationToken, Task<SamsungInfo>> info, CancellationToken token)
+        {
+            var wanted = MacAddress.Normalize(mac);
+            var hosts = SubnetHosts(local);
+            if (wanted == null || hosts.Count == 0) return null;
+            using (var done = CancellationTokenSource.CreateLinkedTokenSource(token))
+            using (var gate = new SemaphoreSlim(ProbeParallelism))
+            {
+                TvAddress winner = null;
+                var tasks = hosts.Select(async host =>
+                {
+                    try { await gate.WaitAsync(done.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                    try
+                    {
+                        var answer = await info(host.ToString(), ProbeTimeout, done.Token).ConfigureAwait(false);
+                        if (answer != null && string.Equals(MacAddress.Normalize(answer.Mac), wanted, StringComparison.OrdinalIgnoreCase)
+                            && Interlocked.CompareExchange(ref winner, new TvAddress(host.ToString()), null) == null)
+                            done.Cancel();
+                    }
+                    catch (OperationCanceledException) { }
+                    finally { gate.Release(); }
+                }).ToList();
+                try { await Task.WhenAll(tasks).ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                token.ThrowIfCancellationRequested();
+                return winner;
+            }
+        }
+
         /// Every host of the /24 around `local`: .1 to .254, without the phone itself. Empty for non-IPv4 or loopback.
         public static IReadOnlyList<IPAddress> SubnetHosts(IPAddress local)
         {

@@ -343,6 +343,18 @@ namespace Ru7100.Tests.Phone
         }
 
         [Fact]
+        public async Task The_MAC_sweep_finds_a_sleeping_Samsung_among_other_Samsungs()
+        {
+            Func<string, TimeSpan, CancellationToken, Task<SamsungInfo>> info = (host, timeout, token) => Task.FromResult(
+                host == "192.0.2.4" ? new SamsungInfo { Mac = "02:00:00:00:00:04", PowerState = "standby" }
+                : host == "192.0.2.9" ? new SamsungInfo { Mac = "02:00:00:00:00:09", PowerState = "on" }
+                : null);
+            var found = await TvDiscovery.FindSamsungByMacAsync(IPAddress.Parse("192.0.2.2"), "02-00-00-00-00-04", info, CancellationToken.None);
+            Assert.Equal(new TvAddress("192.0.2.4"), found);
+            Assert.Null(await TvDiscovery.FindSamsungByMacAsync(IPAddress.Parse("192.0.2.2"), "02:00:00:00:00:42", info, CancellationToken.None));
+        }
+
+        [Fact]
         public async Task Discovery_tries_the_cached_address_then_the_subnet_then_the_manual_one()
         {
             var asked = new List<string>();

@@ -31,6 +31,11 @@ namespace Direct.Phone.Client
         /// True once the TV has accepted the phone (it issued a token), so no "Allow" prompt is expected.
         bool SamsungPaired { get; }
         int SendWakeOnLan(string mac, string host);
+        /// One sweep of the phone's /24 on Samsung's port 8001 for the TV with this MAC (asleep in standby or just
+        /// woken); its Direct address, or null. Used when the address is unknown or the TV moved to a new one.
+        Task<TvAddress> FindByMacAsync(string mac, CancellationToken token);
+        /// The TV answered at a new address: remember it.
+        void Moved(TvAddress address);
         Task<TvResult> PlayAsync(PlayArgs play, CancellationToken token);
         Task<TvResult> StatusWaitAsync(int? sinceSeq, int timeoutMs, CancellationToken token);
         void Learned(SamsungInfo info);
@@ -42,6 +47,9 @@ namespace Direct.Phone.Client
     {
         public static readonly TimeSpan PollEvery = TimeSpan.FromSeconds(1);
         public static readonly TimeSpan WakeWait = TimeSpan.FromSeconds(30);
+        /// How long a TV that answered nothing at its known address gets before the phone looks for it elsewhere on
+        /// the network. The RU7100 answers on port 8001 about 2-5 s after the wake packet.
+        public static readonly TimeSpan WakeAtKnownAddress = TimeSpan.FromSeconds(12);
         /// How long the phone keeps sending the launch: a TV just woken takes a while before its launcher takes commands.
         public static readonly TimeSpan OpenWait = TimeSpan.FromSeconds(60);
         /// How long Direct gets to answer after a launch went through (about 10 s from cold on the RU7100).
@@ -66,30 +74,41 @@ namespace Direct.Phone.Client
         public async Task<PlayProgress> RunAsync(PlayArgs play, IProgress<PlayProgress> progress, CancellationToken token)
         {
             var address = host.Address;
-            if (address == null) return Report(progress, Fail("The TV hasn't been found yet. Check that the phone is on the home Wi-Fi."));
+            if (address == null && host.Mac == null)
+                return Report(progress, Fail("The TV hasn't been found yet. Turn it on with the remote and open Direct once, so the phone can learn it."));
             var state = new PlayProgress();
 
             // 1. Is Direct answering already?
-            var hello = await host.HelloAsync(address, TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+            var hello = address == null ? null : await host.HelloAsync(address, TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
             if (hello == null)
             {
                 // 2. Is the TV on? Samsung's own API answers while it is on (and on some models in standby).
                 Report(progress, Step(state, PlayStep.Waking, "Waking the TV…"));
-                var info = await host.SamsungInfoAsync(address.Host, TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+                var info = address == null ? null : await host.SamsungInfoAsync(address.Host, TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
                 if (info != null) host.Learned(info);
                 if (info == null || !info.IsOn)
                 {
                     var mac = info?.Mac ?? host.Mac;
                     if (mac == null)
                         return Report(progress, Fail("The phone doesn't know how to wake this TV yet. Turn it on with the remote, then try again."));
-                    host.SendWakeOnLan(mac, address.Host);
-                    info = await WaitAsync(async t =>
+                    host.SendWakeOnLan(mac, address?.Host);
+                    if (address != null)
+                        info = await WaitForOnAsync(address, mac, info == null ? WakeAtKnownAddress : WakeWait, token).ConfigureAwait(false);
+                    if (info == null)
                     {
-                        var answer = await host.SamsungInfoAsync(address.Host, TimeSpan.FromSeconds(1), t).ConfigureAwait(false);
-                        if (answer != null && !answer.IsOn) { host.SendWakeOnLan(mac, address.Host); return null; }
-                        return answer;
-                    }, WakeWait, token).ConfigureAwait(false);
-                    if (info == null) return Report(progress, Fail("The TV didn't wake up. Check that it's plugged in, then try again."));
+                        // Not at the address the phone knew (the router gave the TV a new one), or no address known:
+                        // look for the TV by its MAC, waking it again on every sweep.
+                        var moved = await WaitAsync(async t =>
+                        {
+                            host.SendWakeOnLan(mac, address?.Host);
+                            return await host.FindByMacAsync(mac, t).ConfigureAwait(false);
+                        }, WakeWait, token).ConfigureAwait(false);
+                        if (moved == null) return Report(progress, Fail("The TV didn't wake up. Check that it's plugged in, then try again."));
+                        address = moved;
+                        host.Moved(address);
+                        info = await WaitForOnAsync(address, mac, WakeWait, token).ConfigureAwait(false);
+                        if (info == null) return Report(progress, Fail("The TV didn't wake up. Check that it's plugged in, then try again."));
+                    }
                     host.Learned(info);
                 }
 
@@ -187,6 +206,15 @@ namespace Direct.Phone.Client
             if (play.Season != null && play.Episode != null) return session.Season == play.Season && session.Episode == play.Episode;
             return true;
         }
+
+        /// Waits for Samsung's API at this address to say the TV is on, re-sending the wake packet while it says standby.
+        private Task<SamsungInfo> WaitForOnAsync(TvAddress address, string mac, TimeSpan limit, CancellationToken token) =>
+            WaitAsync(async t =>
+            {
+                var answer = await host.SamsungInfoAsync(address.Host, TimeSpan.FromSeconds(1), t).ConfigureAwait(false);
+                if (answer != null && !answer.IsOn) { host.SendWakeOnLan(mac, address.Host); return null; }
+                return answer;
+            }, limit, token);
 
         private async Task<T> WaitAsync<T>(Func<CancellationToken, Task<T>> poll, TimeSpan limit, CancellationToken token) where T : class
         {
