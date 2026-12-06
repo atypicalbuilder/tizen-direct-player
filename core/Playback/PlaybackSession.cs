@@ -105,10 +105,36 @@ namespace Ru7100.Core.Playback
                 lastSession = saved;
             if (options.AutoMonitor)
             {
+                player.StateChanged += OnPlayerStateChanged;
                 _ = MonitorLoop();
                 _ = SubtitleLoop();
             }
         }
+
+        /// Monitor pass started by a player event (tests await it).
+        internal Task PendingStateTick { get; private set; } = Task.CompletedTask;
+
+        /// The end of the media and a player error are acted on when the player reports them, not at the next 5 s pass
+        /// (I1 still runs): an episode's end or a failed player no longer sits for up to 5 s before the next episode,
+        /// the end of the session or a recovery. A pass skips a session that is busy (a start's subtitle decision, a
+        /// seek), so this one waits a moment for it first; both states hold until the next open, so whatever it still
+        /// misses the 5 s pass sees.
+        private void OnPlayerStateChanged(object sender, PlayerState state)
+        {
+            if ((state != PlayerState.Completed && state != PlayerState.Error) || active == null || lifetime.IsCancellationRequested)
+                return;
+            PendingStateTick = Task.Run(async () =>   // off the player's thread
+            {
+                for (var waited = 0; gate.CurrentCount == 0 && waited < StateTickWaitMs; waited += StateTickStepMs)
+                {
+                    try { await clock.Delay(TimeSpan.FromMilliseconds(StateTickStepMs), lifetime.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { return; }
+                }
+                await TickAsync().ConfigureAwait(false);
+            });
+        }
+
+        private const int StateTickWaitMs = 2000, StateTickStepMs = 250;
 
         /// I10: resumes the session the app was playing before it was closed, at its last position.
         public async Task<PlayResult> RestoreAsync(CancellationToken token)
@@ -176,7 +202,10 @@ namespace Ru7100.Core.Playback
             {
                 try
                 {
-                    var meta = await ResolveMetaAsync(request.MetaId, request.Query, request.Type, linked.Token).ConfigureAwait(false);
+                    var known = request.Meta?.Summary;
+                    var meta = known != null && known.Id == request.MetaId && request.Type == known.Type
+                        ? new MetaLookup { Meta = request.Meta }
+                        : await ResolveMetaAsync(request.MetaId, request.Query, request.Type, linked.Token).ConfigureAwait(false);
                     Log($"timing: meta {timing.ElapsedMilliseconds} ms");
                     if (meta.Ambiguous != null)
                     {
@@ -189,8 +218,13 @@ namespace Ru7100.Core.Playback
                         return new PlayResult { Status = PlayStatus.NotFound, Error = "No title matched the request." };
                     }
                     var detail = meta.Meta;
-                    var existing = await services.Library.GetAsync(detail.Summary.Id, linked.Token).ConfigureAwait(false);
-                    Log($"timing: library {timing.ElapsedMilliseconds} ms");
+                    // The library entry only decides what to play and where to resume (H1-H3). A confirmed request that
+                    // names the episode (or a movie) and its start position has decided both, so the round trip to the
+                    // account is skipped; library writes fetch the remote item themselves.
+                    var decided = request.Confirmed && request.StartMs.HasValue
+                        && (detail.Summary.Type == MediaType.Movie || request.Season.HasValue && request.Episode.HasValue);
+                    var existing = decided ? null : await services.Library.GetAsync(detail.Summary.Id, linked.Token).ConfigureAwait(false);
+                    Log(decided ? "timing: library skipped (episode and start given)" : $"timing: library {timing.ElapsedMilliseconds} ms");
                     var resolution = PlayResolver.Resolve(detail, existing, services.Library, request.Season, request.Episode,
                         request.Confirmed, clock.UtcNow);
                     var mode = request.Mode == PlaybackMode.Binge ? PlaybackMode.Binge : PlaybackMode.Single;
@@ -1101,11 +1135,18 @@ namespace Ru7100.Core.Playback
 
         private async Task AdvanceBingeAsync(SessionRecord previous, long rev, CancellationToken token)
         {
-            MetaDetail meta;
-            try { meta = await services.Catalog.GetMetaAsync(previous.MediaType, previous.MetaId, token).ConfigureAwait(false); }
-            catch (Exception error) when (!(error is OperationCanceledException)) { meta = activeMeta; }
             var current = activeVideo ?? new VideoInfo { Id = previous.VideoId, Season = previous.Season ?? 0, Episode = previous.Episode ?? 0 };
-            var next = PlayResolver.NextReleasedVideoAfter(meta, current, clock.UtcNow);
+            // The episode list in memory already names the next released episode in almost every advance: use it, so the
+            // hand-over does not wait for a catalog round trip (the 5 min cache has usually expired over an episode).
+            // Only when it has none is the list fetched again, since an episode may have come out while this one played.
+            var meta = activeMeta != null && activeMeta.Summary?.Id == previous.MetaId ? activeMeta : null;
+            var next = meta == null ? null : PlayResolver.NextReleasedVideoAfter(meta, current, clock.UtcNow);
+            if (next == null || next.Id == previous.VideoId)
+            {
+                try { meta = await services.Catalog.GetMetaAsync(previous.MediaType, previous.MetaId, token).ConfigureAwait(false); }
+                catch (Exception error) when (!(error is OperationCanceledException)) { meta = meta ?? activeMeta; }
+                next = PlayResolver.NextReleasedVideoAfter(meta, current, clock.UtcNow);
+            }
             if (next == null || next.Id == previous.VideoId)
             {
                 await EndIfCurrentAsync(previous, rev, "binge_complete").ConfigureAwait(false);
@@ -1353,9 +1394,10 @@ namespace Ru7100.Core.Playback
                     }
                     else
                     {
-                        ranked = (await services.Resolver.GetRankedAsync(meta.Summary.Type, video.Id, sourceOptions, signal).ConfigureAwait(false)
-                            ?? Array.Empty<StreamCandidate>()).Where(c => c?.Identity != null).ToList();
-                        Log($"timing: sources {resolveTimer.ElapsedMilliseconds} ms, {ranked.Count} ranked");
+                        // F11: the ranking may find an ambiguous animation to be anime (a Japanese-audio stream); the
+                        // tiers it returns and the track rules below then follow the anime scale.
+                        (ranked, anime) = await RankSourcesAsync(meta, video, sourceOptions, signal).ConfigureAwait(false);
+                        Log($"timing: sources {resolveTimer.ElapsedMilliseconds} ms, {ranked.Count} ranked" + (anime && !sourceOptions.IsAnime ? ", anime by its streams" : ""));
                     }
                     if (plan.Forced?.Identity == null)
                         MoveToFront(ranked, preloadedIdentity ?? plan.PreferIdentity);
@@ -2196,6 +2238,7 @@ namespace Ru7100.Core.Playback
             }
             if (subtitlePlayer != null)
                 subtitlePlayer.SubtitleCue -= OnEmbeddedCue;
+            player.StateChanged -= OnPlayerStateChanged;
             SafeDispose(activeSource);
             activeSource = null;
         }

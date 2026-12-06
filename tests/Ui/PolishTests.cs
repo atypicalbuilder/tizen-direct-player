@@ -366,6 +366,76 @@ namespace Ru7100.Tests.Ui
             Assert.Contains("Refine: ", h.Text);
         }
 
+        private static CancellationTokenSource Inflight(SearchViewModel vm) =>
+            (CancellationTokenSource)typeof(SearchViewModel).GetField("inflight", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(vm);
+
+        private static SearchResults Found(string query) => new SearchResults
+        {
+            Query = query,
+            Items = new[] { new SearchItem { Meta = new MetaSummary { Id = "tt5753856", Name = "Dark", Type = MediaType.Series } } }
+        };
+
+        /// Each search's source is linked to the screen's lifetime; a superseded one is disposed (so its link is undone)
+        /// and its late answer is still dropped quietly.
+        [Fact]
+        public void ASupersededSearchReleasesItsSourceAndItsLateAnswerIsDropped()
+        {
+            var h = new UiHarness();
+            var search = new GatedSearch();
+            h.Shell.Services.Search = search;
+            h.Shell.Start(new HomeViewModel());
+            var vm = new SearchViewModel();
+            h.Shell.Push(vm);
+            vm.Keyboard.FocusLabel("d");
+            h.Press(RemoteKey.Select);
+            var first = Inflight(vm);
+            Assert.NotNull(first);
+            vm.Keyboard.FocusLabel("a");
+            h.Shell.HandleKey(RemoteKey.Select);
+            h.Wait(400);                        // "da" supersedes "d"
+            Assert.Equal(2, search.Calls.Count);
+            Assert.NotSame(first, Inflight(vm));
+            Assert.Throws<ObjectDisposedException>(() => first.Token);
+            search.Calls[0].Gate.TrySetResult(Found("d"));   // the old answer arrives late: nothing happens
+            Assert.Equal("", vm.ShownQuery);
+            search.Calls[1].Gate.SetResult(Found("da"));
+            Assert.Equal("da", vm.ShownQuery);
+        }
+
+        /// Clearing the query below the minimum, typing again and closing the screen each end the running search once;
+        /// none of them touches a source that is already disposed.
+        [Fact]
+        public void ClearingRetypingAndClosingEndTheRunningSearchWithoutErrors()
+        {
+            var h = new UiHarness();
+            var search = new GatedSearch();
+            h.Shell.Services.Search = search;
+            h.Shell.Start(new HomeViewModel());
+            var vm = new SearchViewModel();
+            h.Shell.Push(vm);
+            vm.Keyboard.FocusLabel("d");
+            h.Press(RemoteKey.Select);
+            var first = Inflight(vm);
+            vm.Keyboard.FocusLabel("Del");
+            h.Press(RemoteKey.Select);          // empty query: the "d" search ends
+            Assert.Equal("", vm.Query);
+            Assert.Null(Inflight(vm));
+            Assert.Throws<ObjectDisposedException>(() => first.Token);
+            vm.Keyboard.FocusLabel("e");
+            h.Press(RemoteKey.Select);          // searched again after the debounce
+            Assert.Equal(2, search.Calls.Count);
+            var second = Inflight(vm);
+            Assert.NotNull(second);
+            h.Press(RemoteKey.Back);            // closed with "e" still on its way
+            Assert.NotSame(vm, h.Shell.Current);
+            Assert.Null(Inflight(vm));
+            Assert.Throws<ObjectDisposedException>(() => second.Token);
+            Assert.True(search.Calls[1].Token.IsCancellationRequested);
+            search.Calls[0].Gate.TrySetResult(Found("d"));
+            search.Calls[1].Gate.TrySetResult(Found("e"));
+            Assert.Equal("", vm.ShownQuery);
+        }
+
         [Fact]
         public void SearchMergeDedupesMarksLibraryAndRanksExactFirst()
         {

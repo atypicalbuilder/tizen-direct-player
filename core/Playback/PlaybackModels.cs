@@ -30,6 +30,9 @@ namespace Ru7100.Core.Playback
         public long? StartMs { get; set; }
         /// A source the user picked in the source list: only this candidate is tried (no ranking or failover).
         public StreamCandidate Source { get; set; }
+        /// Metadata the caller has loaded already (the remote UI): used instead of a catalog lookup when its id and type
+        /// match MetaId and Type.
+        public MetaDetail Meta { get; set; }
     }
 
     public static class PlayStatus

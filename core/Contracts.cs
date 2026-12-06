@@ -172,6 +172,21 @@ namespace Ru7100.Core
         Task<IReadOnlyList<SubtitleCandidate>> GetSubtitlesAsync(MediaType type, string videoId, StreamCandidate source, CancellationToken token);
     }
 
+    /// Optional on an ISourceResolver: ranking for a title, with F11 anime detection from its metadata and the streams
+    /// found (ambiguous animation is anime when a stream has Japanese audio). It says which scale it ranked on, so a
+    /// start reads the language tiers and picks audio and subtitle tracks by the same rules.
+    public interface ITitleSourceResolver   // area: addons
+    {
+        Task<RankedSources> GetRankedForTitleAsync(MetaDetail meta, string videoId, SourceOptions options, CancellationToken token);
+    }
+
+    public sealed class RankedSources
+    {
+        public IReadOnlyList<StreamCandidate> Candidates { get; set; } = Array.Empty<StreamCandidate>();
+        /// Ranked with the anime rules (F7): LanguageTier is on the anime scale.
+        public bool Anime { get; set; }
+    }
+
     public interface IStremioAccount     // area: account
     {
         bool IsSignedIn { get; }

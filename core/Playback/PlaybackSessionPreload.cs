@@ -114,9 +114,8 @@ namespace Ru7100.Core.Playback
                 if (video == null)
                     return;
                 record.VideoId = video.Id;
-                var ranked = (await services.Resolver.GetRankedAsync(meta.Summary.Type, video.Id,
-                    SourceOptionsFor(meta, quality, maxSizeGb, Array.Empty<string>()), token).ConfigureAwait(false)
-                    ?? Array.Empty<StreamCandidate>()).Where(c => c?.Identity != null && !blacklist.IsStalled(c.InfoHash)).ToList();
+                var ranked = (await RankSourcesAsync(meta, video, SourceOptionsFor(meta, quality, maxSizeGb, Array.Empty<string>()), token)
+                    .ConfigureAwait(false)).Ranked.Where(c => !blacklist.IsStalled(c.InfoHash)).ToList();
                 // What is playing holds the next episode too (a season pack): its peers are connected already.
                 if (preferHash != null)
                     preferIdentity = ranked.FirstOrDefault(c => string.Equals(c.InfoHash, preferHash, StringComparison.OrdinalIgnoreCase))?.Identity ?? preferIdentity;
@@ -213,6 +212,25 @@ namespace Ru7100.Core.Playback
                 return null;
             var next = PlayResolver.NextReleasedVideoAfter(activeMeta, activeVideo, clock.UtcNow);
             return next == null || next.Id == session.VideoId ? ((string, string)?)null : (session.MetaId, next.Id);
+        }
+
+        /// Ranks a title's sources the way a start reads them. A resolver that knows the title applies F11 (ambiguous
+        /// animation with a Japanese-audio stream is anime) and says so, and the start then reads the language tiers and
+        /// picks tracks by the anime rules; otherwise anime is what the metadata alone says (options.IsAnime).
+        private async Task<(List<StreamCandidate> Ranked, bool Anime)> RankSourcesAsync(MetaDetail meta, VideoInfo video,
+            SourceOptions options, CancellationToken token)
+        {
+            IReadOnlyList<StreamCandidate> ranked;
+            var anime = options.IsAnime;
+            if (services.Resolver is ITitleSourceResolver titles)
+            {
+                var result = await titles.GetRankedForTitleAsync(meta, video.Id, options, token).ConfigureAwait(false);
+                ranked = result?.Candidates;
+                anime = result?.Anime ?? anime;
+            }
+            else
+                ranked = await services.Resolver.GetRankedAsync(meta.Summary.Type, video.Id, options, token).ConfigureAwait(false);
+            return ((ranked ?? Array.Empty<StreamCandidate>()).Where(c => c?.Identity != null).ToList(), anime);
         }
 
         private static SourceOptions SourceOptionsFor(MetaDetail meta, string quality, double? maxSizeGb, IEnumerable<string> exclude) => new SourceOptions

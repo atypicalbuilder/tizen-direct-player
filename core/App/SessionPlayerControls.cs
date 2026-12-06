@@ -141,6 +141,7 @@ namespace Ru7100.Core.App
                 Quality = string.IsNullOrEmpty(request.Quality) ? "auto" : request.Quality,
                 StartMs = Math.Max(0, request.ResumeMs),
                 Source = request.Source,
+                Meta = meta,   // loaded by the screen that asked: no second catalog lookup
             }, token).ConfigureAwait(false);
             ThrowUnlessStarted(result);
         }

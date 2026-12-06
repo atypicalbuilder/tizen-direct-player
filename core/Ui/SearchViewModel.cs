@@ -243,7 +243,7 @@ namespace Ru7100.Core.Ui
             if (Query.Trim().Length < MinQueryLength)
             {
                 searchDueMs = -1;
-                inflight?.Cancel();
+                CancelInflight();
                 Searching = false;
                 Items = popular;
                 ShownQuery = "";
@@ -279,7 +279,7 @@ namespace Ru7100.Core.Ui
 
         protected override void OnClosed()
         {
-            inflight?.Cancel();
+            CancelInflight();
             var memory = Services.Memory;
             memory.SearchQuery = Query.Trim();
             memory.SearchIndex = ResultIndex;
@@ -293,7 +293,7 @@ namespace Ru7100.Core.Ui
             if (query.Length < MinQueryLength || query == lastQuery)
                 return;
             lastQuery = query;
-            inflight?.Cancel();
+            CancelInflight();
             // Extras still on their way for the old results are dropped with it; let them be asked again if needed.
             extrasRequested.RemoveWhere(id => !extras.ContainsKey(id));
             var cts = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
@@ -330,6 +330,20 @@ namespace Ru7100.Core.Ui
                 Searching = false;
                 Error = error.Message;
             }, cts.Token);   // superseded searches end silently
+        }
+
+        /// Ends the running search. Its source is linked to Lifetime, and that link is undone only by Dispose: without
+        /// it every search typed on this screen stayed registered on Lifetime until the screen closed. Cancelled before
+        /// it is disposed, so the search's own loads end; its callbacks only read IsCancellationRequested, which a
+        /// disposed source still answers, and nothing reads the old Token once inflight is cleared.
+        private void CancelInflight()
+        {
+            var cts = inflight;
+            if (cts == null)
+                return;
+            inflight = null;
+            cts.Cancel();
+            cts.Dispose();
         }
 
         /// Shows a batch of results. A partial batch (more catalogs still answering) keeps the focused poster on the

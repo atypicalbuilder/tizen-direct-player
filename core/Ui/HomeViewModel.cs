@@ -447,7 +447,11 @@ namespace Ru7100.Core.Ui
             // Each chip change starts a new batch: the previous batch's requests are cancelled, and its answers are
             // dropped even when the viewer has come back to the same chip (Series → Movies → Series used to accept the
             // first Series batch's late rows).
-            serviceRowsBatch?.Cancel();
+            // The old batch is also disposed: a linked source stays registered on Lifetime until then. Its callbacks only
+            // read IsCancellationRequested, which a disposed source still answers.
+            var previous = serviceRowsBatch;
+            previous?.Cancel();
+            previous?.Dispose();
             var batch = serviceRowsBatch = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
             var cancel = batch.Token;
             Func<bool> current = () => batch == serviceRowsBatch && !cancel.IsCancellationRequested;
@@ -900,11 +904,16 @@ namespace Ru7100.Core.Ui
             }).ToList(), TileStyle.Landscape);
         }
 
+        private int shortEpisodesBatch;
+
         /// "Short episodes": library and feed series whose runtime is under 30 minutes (runtime from IMetaExtras). Shows
         /// in Continue watching are left out (they already have a card), and series not already at the front of the
         /// discovery rows or in Start something new are asked about first.
         private void LoadShortEpisodes()
         {
+            // Each call supersedes the previous one (library, then feed, then the next reload): a batch that answers
+            // after a newer one started is dropped, so an earlier library-only batch never replaces the fuller row.
+            var batch = ++shortEpisodesBatch;
             if (Services.Extras == null)
                 return;
             var inContinue = RowIds("continue");
@@ -931,7 +940,11 @@ namespace Ru7100.Core.Ui
                         Id = f.c.Item1, Type = MediaType.Series, Title = f.c.Item2, Poster = f.c.Item3,
                         Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = Tr.F("home.short.runtime", "{0} episodes", UiFormat.RuntimeText(f.Item2.Runtime))
                     }).ToList();
-            }, tiles => SetRow("short", Tr.T("home.row.short", "Short episodes"), tiles, TileStyle.Landscape), _ => { });
+            }, tiles =>
+            {
+                if (batch != shortEpisodesBatch) return;
+                SetRow("short", Tr.T("home.row.short", "Short episodes"), tiles, TileStyle.Landscape);
+            }, _ => { });
         }
 
         private void LoadNewEpisodes(IReadOnlyList<LibraryEntry> live, DateTimeOffset now)

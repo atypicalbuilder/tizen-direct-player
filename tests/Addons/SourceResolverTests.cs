@@ -192,6 +192,27 @@ namespace Ru7100.Core.Tests.Addons
         }
 
         [Fact]
+        public async Task TitleRankingSaysWhenAmbiguousAnimationIsAnimeByItsStreams()
+        {
+            var (resolver, handler, _) = Create(Fixtures.TorrentioDescriptor());
+            handler.Fixture("https://torrentio.strem.fun/stream/series/tt2560140:1:1.json", "torrentio-series-tt2560140-1-1.json");
+            MetaDetail Meta(string country) => new MetaDetail
+            {
+                Summary = new MetaSummary { Id = "tt2560140", Type = MediaType.Series, Name = "Attack on Titan" },
+                Genres = new[] { "Animation" },
+                Country = country,
+            };
+            var ambiguous = await resolver.GetRankedForTitleAsync(Meta(""), "tt2560140:1:1", new SourceOptions(), CancellationToken.None);
+            Assert.True(ambiguous.Anime);   // F11: no country, and a stream has Japanese audio
+            Assert.NotEmpty(ambiguous.Candidates);
+            var same = await resolver.GetRankedAsync(MediaType.Series, "tt2560140:1:1", new SourceOptions(), Meta(""), CancellationToken.None);
+            Assert.Equal(same.Select(c => c.Identity), ambiguous.Candidates.Select(c => c.Identity));
+
+            var western = await resolver.GetRankedForTitleAsync(Meta("United States"), "tt2560140:1:1", new SourceOptions(), CancellationToken.None);
+            Assert.False(western.Anime);
+        }
+
+        [Fact]
         public void AnimeDetectionRules()
         {
             MetaDetail M(string country, params string[] genres) => new MetaDetail

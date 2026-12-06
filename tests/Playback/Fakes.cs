@@ -119,8 +119,11 @@ namespace Ru7100.Tests.Playback
         public Task<IReadOnlyList<MetaSummary>> SearchAsync(string query, MediaType? type, int limit, CancellationToken token) =>
             Task.FromResult<IReadOnlyList<MetaSummary>>(SearchResults);
 
+        public int MetaCalls;
+
         public Task<MetaDetail> GetMetaAsync(MediaType type, string id, CancellationToken token)
         {
+            Interlocked.Increment(ref MetaCalls);
             if (Metas.TryGetValue(id, out var meta) && meta.Summary.Type == type)
                 return Task.FromResult(meta);
             throw new InvalidOperationException("No meta " + id + " " + type);
@@ -159,8 +162,12 @@ namespace Ru7100.Tests.Playback
 
         public Task<IReadOnlyList<LibraryEntry>> GetAllAsync(CancellationToken token) =>
             Task.FromResult<IReadOnlyList<LibraryEntry>>(Entries.Values.ToList());
-        public Task<LibraryEntry> GetAsync(string id, CancellationToken token) =>
-            Task.FromResult(Entries.TryGetValue(id, out var entry) ? entry : null);
+        public int Gets;
+        public Task<LibraryEntry> GetAsync(string id, CancellationToken token)
+        {
+            Interlocked.Increment(ref Gets);
+            return Task.FromResult(Entries.TryGetValue(id, out var entry) ? entry : null);
+        }
         public Task AddAsync(MetaDetail meta, CancellationToken token) => Task.CompletedTask;
         public Task RemoveAsync(string id, CancellationToken token) => Task.CompletedTask;
         public Task SetNotificationsAsync(string id, bool enabled, CancellationToken token) => Task.CompletedTask;
@@ -387,6 +394,8 @@ namespace Ru7100.Tests.Playback
         public void SelectEmbeddedSubtitle(int? index) => SelectedSubtitle = index;
         public void SetEmbeddedSubtitleOffset(int offsetMs) => SubtitleOffset = offsetMs;
         public void RaiseCue(SubtitleCue cue) => SubtitleCue?.Invoke(this, cue);
+        /// The native player moves to `state` on its own (end of stream, a decoder error) and says so.
+        public void RaiseState(PlayerState state) { State = state; StateChanged?.Invoke(this, state); }
     }
 
     internal sealed class FakeProgress : IProgressSink

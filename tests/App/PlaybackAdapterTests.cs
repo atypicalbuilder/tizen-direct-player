@@ -63,6 +63,19 @@ namespace Ru7100.Tests.App
         }
 
         [Fact]
+        public async Task AnEpisodeFromTheScreensStartsWithoutAnotherCatalogOrLibraryLookup()
+        {
+            using (var h = ShowHarness(out var show))
+            {
+                await h.StartAsync();
+                await Controls(h).PlayAsync(new UiPlayRequest { Meta = show, Video = show.Videos[1], ResumeMs = 61_000 }, None);
+                Assert.Equal(61_000, h.Player.Opens.Single().StartMs);
+                Assert.Equal(0, h.Catalog.MetaCalls);
+                Assert.Equal(0, h.Library.Gets);
+            }
+        }
+
+        [Fact]
         public async Task PlayFailureThrowsSoThePlayerScreenCanReportIt()
         {
             using (var h = ShowHarness(out var show))

@@ -8,7 +8,7 @@ namespace Ru7100.Core.Addons
 {
     /// Source discovery across every stream add-on (F1, F13) plus ranking (StreamRanking) and
     /// external subtitles (F14).
-    public sealed class SourceResolver : ISourceResolver
+    public sealed class SourceResolver : ISourceResolver, ITitleSourceResolver
     {
         private static readonly TimeSpan StreamCacheTtl = TimeSpan.FromMinutes(2);
         private static readonly TimeSpan EmptyStreamCacheTtl = TimeSpan.FromSeconds(5);
@@ -40,13 +40,21 @@ namespace Ru7100.Core.Addons
 
         /// With meta, anime is detected per F11 (including the ambiguous-animation wait); otherwise options.IsAnime.
         public async Task<IReadOnlyList<StreamCandidate>> GetRankedAsync(MediaType type, string videoId, SourceOptions options,
-            MetaDetail meta, CancellationToken token)
+            MetaDetail meta, CancellationToken token) =>
+            (await RankAsync(type, videoId, options, meta, token).ConfigureAwait(false)).Candidates;
+
+        /// F11 for a start: the ranking and whether it used the anime rules.
+        public Task<RankedSources> GetRankedForTitleAsync(MetaDetail meta, string videoId, SourceOptions options, CancellationToken token) =>
+            RankAsync(meta?.Summary?.Type ?? throw new ArgumentException("A title is required.", nameof(meta)), videoId, options, meta, token);
+
+        private async Task<RankedSources> RankAsync(MediaType type, string videoId, SourceOptions options, MetaDetail meta, CancellationToken token)
         {
             options = options ?? new SourceOptions();
             var streams = await DiscoverAsync(type, videoId, current => IsViable(current, type, options, meta), token).ConfigureAwait(false);
-            var rankOptions = ToRankOptions(type, options, AnimeFor(options, meta, streams));
+            var anime = AnimeFor(options, meta, streams);
+            var rankOptions = ToRankOptions(type, options, anime);
             rankOptions.EnglishOriginal = options.EnglishOriginal || SourceOptions.IsEnglishOriginal(meta);
-            return StreamRanking.Rank(streams, rankOptions);
+            return new RankedSources { Candidates = StreamRanking.Rank(streams, rankOptions), Anime = anime };
         }
 
         /// Whether the title has a source the TV accepts. True as soon as one is found; false only when every stream add-on
