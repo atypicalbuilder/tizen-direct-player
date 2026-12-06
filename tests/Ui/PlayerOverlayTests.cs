@@ -312,7 +312,7 @@ namespace Ru7100.Tests.Ui
             Assert.Equal("−36:40", nodes.Single(n => n.Key == "transport:duration").Text);
             Assert.Contains(nodes, n => n.Key == "transport:back" && n.Text == "−10");
             Assert.Contains(nodes, n => n.Key == "transport:forward" && n.Text == "+10");
-            h.Shell.HandleKey(RemoteKey.Right);
+            h.Shell.HandleKey(RemoteKey.FastForward);
             nodes = UiLayout.Build(h.Shell).Nodes;
             Assert.Equal("10:10", nodes.Single(n => n.Key == "transport:seek").Text);
             h.Player.Snapshot.DurationMs = 0;
@@ -394,7 +394,8 @@ namespace Ru7100.Tests.Ui
             h.Shell.HandleKey(RemoteKey.Select);
             h.Wait(7000);
             Assert.True(vm.OverlayVisible);
-            h.Shell.HandleKey(RemoteKey.Left);   // interaction resets the timer
+            h.Shell.HandleKey(RemoteKey.Up);
+            h.Shell.HandleKey(RemoteKey.Down);   // interaction resets the timer and returns to Transport
             h.Wait(7500);
             Assert.True(vm.OverlayVisible);
             h.Wait(700);
@@ -439,29 +440,49 @@ namespace Ru7100.Tests.Ui
         }
 
         [Fact]
-        public void OneTapLeftOrRightSeeksTenSecondsWhenOverlayHidden()
+        public void LeftOrRightEntersScrubPreviewAndWaitsForOkOrBack()
         {
             var h = new UiHarness();
             var vm = h.StartEpisode(600_000);
             h.Shell.HandleKey(RemoteKey.Left);
-            Assert.True(vm.SeekIndicatorVisible);
+            Assert.True(vm.ScrubActive);
             Assert.False(vm.OverlayVisible);
-            h.Wait(800);
-            Assert.Equal(new[] { "seek-to 590000" }, h.Player.Commands);
+            Assert.Equal(590_000, vm.ScrubTargetMs);
+            // Paused automatically for faster scene decoding; does not auto-commit while waiting for OK.
+            Assert.Contains("pause", h.Player.Commands);
+            h.Wait(1200);
+            Assert.True(vm.ScrubActive);
+            Assert.DoesNotContain(h.Player.Commands, c => c.StartsWith("seek-to"));
+
+            // OK jumps to the scrubbed target and resumes playback.
+            h.Shell.HandleKey(RemoteKey.Select);
+            Assert.False(vm.ScrubActive);
+            Assert.Contains("seek-to 590000", h.Player.Commands);
+            Assert.Contains("play", h.Player.Commands);
+
+            // Back cancels scrub without seeking and resumes playback.
+            h.Player.Commands.Clear();
+            h.Player.Snapshot.State = PlayerState.Playing;
             h.Shell.HandleKey(RemoteKey.Right);
-            h.Wait(800);
-            Assert.Equal(new[] { "seek-to 590000", "seek-to 600000" }, h.Player.Commands);
+            Assert.True(vm.ScrubActive);
+            Assert.Equal(600_000, vm.ScrubTargetMs);
+            h.Shell.HandleKey(RemoteKey.Back);
+            Assert.False(vm.ScrubActive);
+            Assert.DoesNotContain(h.Player.Commands, c => c.StartsWith("seek-to"));
+            Assert.Contains("play", h.Player.Commands);
         }
 
         [Fact]
-        public void HeldSeekAcceleratesAndCommitsOnce()
+        public void HeldScrubAcceleratesAndCommitsOnceOnOk()
         {
             var h = new UiHarness();
-            h.StartEpisode(600_000);
+            var vm = h.StartEpisode(600_000);
             h.Hold(RemoteKey.Right, 6);   // 10+10+10+30+30+30 = 120 s
-            Assert.Empty(h.Player.Commands);
-            h.Wait(800);
-            Assert.Equal(new[] { "seek-to 720000" }, h.Player.Commands);
+            Assert.True(vm.ScrubActive);
+            Assert.Equal(720_000, vm.ScrubTargetMs);
+            Assert.DoesNotContain(h.Player.Commands, c => c.StartsWith("seek-to"));
+            h.Shell.HandleKey(RemoteKey.Select);
+            Assert.Contains("seek-to 720000", h.Player.Commands);
         }
 
         [Fact]
@@ -471,8 +492,9 @@ namespace Ru7100.Tests.Ui
             var vm = h.StartEpisode(600_000);
             h.Shell.HandleKey(RemoteKey.Right);
             h.Shell.HandleKey(RemoteKey.Select);
-            Assert.Equal(new[] { "seek-to 610000" }, h.Player.Commands);
+            Assert.Contains("seek-to 610000", h.Player.Commands);
             Assert.False(vm.OverlayVisible);
+            Assert.False(vm.ScrubActive);
         }
 
         [Fact]

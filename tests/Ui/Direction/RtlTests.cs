@@ -127,9 +127,16 @@ namespace Ru7100.Tests.Ui.Direction
                 {
                     var h = new UiHarness();
                     h.StartEpisode(start);
-                    h.Shell.HandleKey(RemoteKey.Left);   // overlay hidden: physical seek, the bubble shows
+                    h.Shell.HandleKey(RemoteKey.Left);   // overlay hidden: physical scrub preview
                     var f = UiLayout.Build(h.Shell);
-                    var track = f.Nodes.Single(n => n.Key == "transport:bar:track");
+                    var track = f.Nodes.Single(n => n.Key == "scrub:bar:track");
+                    Assert.Equal(UiScale.SafeX, track.X);
+                    Assert.Contains(f.Nodes, n => n.Key == "scrub:time");
+
+                    h.Shell.HandleKey(RemoteKey.Back);
+                    h.Shell.HandleKey(RemoteKey.Rewind); // dedicated media key: seek bubble
+                    f = UiLayout.Build(h.Shell);
+                    track = f.Nodes.Single(n => n.Key == "transport:bar:track");
                     Assert.Equal(UiScale.SafeX, track.X);
                     Assert.Contains(f.Nodes, n => n.Key == "transport:seek");
                 }
@@ -159,7 +166,7 @@ namespace Ru7100.Tests.Ui.Direction
                 var p = new UiHarness();
                 p.StartEpisode(600_000);
                 p.Shell.HandleKey(RemoteKey.Right);         // physical right seeks forward in any UI
-                p.Wait(3000);
+                p.Shell.HandleKey(RemoteKey.Select);        // OK commits scrub
                 Assert.Contains(p.Player.Commands, c => c.StartsWith("seek-to ", StringComparison.Ordinal) && long.Parse(c.Substring(8)) > 600_000);
             }
         }

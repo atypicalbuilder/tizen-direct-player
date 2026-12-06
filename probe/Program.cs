@@ -57,6 +57,7 @@ namespace Ru7100Probe
         private AppHost app;
         private ITvUiHost ui;
         private Ru7100Probe.Trailer.TizenTrailerPlayer trailers;
+        private Ru7100.Core.Playback.SeekPreviewService seekPreview;
         private ApiHttpServer api;
         /// The phone companion's listener on the LAN (port 45552, lan keys only); null without a lan key.
         private ApiHttpServer lan;
@@ -472,6 +473,9 @@ namespace Ru7100Probe
                 id => app?.Ui.ReportTrailerEnded(id), line => Trace(line), id => app?.Ui.ReportTrailerStarted(id));
             app.Ui.ResourceUrl = relative => "file://" + Path.Combine(DirectoryInfo.SharedResource, relative);
             app.Ui.LaunchSound = () => Task.Run(() => LaunchSound.Play());
+            seekPreview = new Ru7100.Core.Playback.SeekPreviewService(() => app?.Session?.ActiveMedia, () => player?.PositionMs ?? 0,
+                new TizenSeekFrameDecoder(data), line => Trace("seek-preview: " + line));
+            app.Ui.SeekPreview = seekPreview;
             ui = new NuiUiHost(window, dispatcher, app.Ui, Path.Combine(data, "posters"), ToBackground, trailers: trailers, mainPlayer: player);
 #else
             trailers = new Ru7100Probe.Trailer.TizenTrailerPlayer(window, dispatcher.Post, () => player.IsBusy, player.ReleaseIfIdle,
@@ -480,6 +484,9 @@ namespace Ru7100Probe
             app.Ui.ResourceUrl = relative => "file://" + Path.Combine(DirectoryInfo.SharedResource, relative);
             // Off the UI thread: the first use loads Tizen's audio library (~0.2 s), which must not hold the intro's frames.
             app.Ui.LaunchSound = () => Task.Run(() => LaunchSound.Play());
+            seekPreview = new Ru7100.Core.Playback.SeekPreviewService(() => app?.Session?.ActiveMedia, () => player?.PositionMs ?? 0,
+                new TizenSeekFrameDecoder(data), line => Trace("seek-preview: " + line));
+            app.Ui.SeekPreview = seekPreview;
             ui = new TvUiHost(window, app.Ui, Path.Combine(data, "posters"), ToBackground, trailers: trailers);
 #endif
             app.AttachShell(ui.Shell);
@@ -692,6 +699,7 @@ namespace Ru7100Probe
                 catch (Exception error) { Tizen.Log.Warn(LogTag, "shutdown: " + error.Message); }
             }
             ui?.Dispose();
+            seekPreview?.Dispose();
             trailers?.Dispose();
             app?.Dispose();
 #if REMOTE_UI

@@ -88,6 +88,8 @@ namespace Ru7100.Core.Playback
         public StreamCandidate CurrentCandidate => active != null ? activeCandidate : null;
         /// The playing file's subtitle tracks as read from its bytes (Matroska sources only), or null.
         public Matroska.MatroskaSubtitleScanner EmbeddedSubtitles => active != null ? (activeSource as IEmbeddedSubtitles)?.EmbeddedSubtitles : null;
+        /// Non-disruptive random-access reader for the active video file (seek-bar scene previews), or null.
+        public IRandomAccessMedia ActiveMedia => active != null ? activeSource as IRandomAccessMedia : null;
 
         // ================= lifecycle =================
 

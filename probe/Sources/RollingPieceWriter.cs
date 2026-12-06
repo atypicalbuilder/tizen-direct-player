@@ -183,6 +183,7 @@ namespace Ru7100Probe
             private Stack<int> free;
             private readonly HashSet<int> pinned = new HashSet<int>();
             private readonly HashSet<int> prefetched = new HashSet<int>();
+            private readonly HashSet<int> transient = new HashSet<int>();
             private CancellationToken prefetchHold;
             private long readPosition = -1;
             private int lastWritten = -1;
@@ -320,8 +321,31 @@ namespace Ru7100Probe
                     target.Add(piece);
             }
 
+            public bool HasPiece(int piece)
+            {
+                lock (gate)
+                    return !disposed && pieceSlot != null && pieceSlot.ContainsKey(piece);
+            }
+
+            /// Temporarily protects a 1-2 piece range (e.g., an uncached seek-preview keyframe) from eviction while it downloads.
+            public void SetTransientPins(int firstPiece, int lastPiece)
+            {
+                lock (gate)
+                {
+                    transient.Clear();
+                    for (var p = firstPiece; p <= lastPiece; p++)
+                        transient.Add(p);
+                }
+            }
+
+            public void ClearTransientPins()
+            {
+                lock (gate)
+                    transient.Clear();
+            }
+
             private bool IsPinned(int piece) =>
-                pinned.Contains(piece) || (!prefetchHold.IsCancellationRequested && prefetched.Contains(piece));
+                pinned.Contains(piece) || transient.Contains(piece) || (!prefetchHold.IsCancellationRequested && prefetched.Contains(piece));
 
             public void Write(ITorrentManagerFile file, long offset, ReadOnlyMemory<byte> buffer)
             {

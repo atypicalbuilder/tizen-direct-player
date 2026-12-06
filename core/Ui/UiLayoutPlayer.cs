@@ -56,6 +56,12 @@ namespace Ru7100.Core.Ui
                 f.GlyphIn("player:resumed:icon", UiGlyphs.Play, UiFrame.Width / 2 - 72 + 4, UiFrame.Height / 2 - 72, 144, 144, 84, UiTheme.Text);
             }
 
+            if (vm.ScrubActive)
+            {
+                ScrubOverlay(f, vm, s);
+                return;
+            }
+
             if (vm.PauseStripVisible)
             {
                 // Paused by the Play/Pause key: where you are, what is playing and how much is left.
@@ -587,6 +593,140 @@ namespace Ru7100.Core.Ui
             UiDirection.TextDir(f, transportStart, UiTextDir.Ltr);
             if (Tr.Rtl)
                 f.DeclareMirrorGroup("transport", M, right - M);
+        }
+
+        private const int ScrubCardW = 432;   // 16:9 scene preview (22.5% of 1920)
+        private const int ScrubCardH = 243;
+        private const int ScrubBarY = 956;
+
+        /// Scrub-preview overlay: floating 16:9 scene card anchored above the white scrub thumb, optional MKV chapter
+        /// label, target timestamp + delta, amber origin marker on the seek bar, and OK/Back footer hint.
+        private static void ScrubOverlay(UiFrame f, PlayerViewModel vm, PlayerSnapshot s)
+        {
+            f.VerticalGradient("scrub:top", 0, 0, UiFrame.Width, TopFadeH, "#000000", TopFadeAlpha, 0);
+            var sourceW = string.IsNullOrEmpty(s.SourceLabel) ? 0 : 560;
+            var titleW = RightEdge - M - sourceW - 40;
+            Line(f, "scrub:title", M, UiScale.SafeTop, titleW, s.Title ?? vm.Title, UiScale.Title, bold: true);
+            Line(f, "scrub:episode", M, UiScale.SafeTop + UiScale.LineH(UiScale.Title), titleW, s.EpisodeLabel ?? "", UiScale.Prose);
+            if (sourceW > 0)
+                Line(f, "scrub:source", RightEdge - sourceW, UiScale.SafeTop + 20, sourceW, s.SourceLabel, UiScale.Meta, UiTheme.TextDim, align: UiAlign.End);
+
+            f.VerticalGradient("scrub:bottom", 0, BottomFadeY - 80, UiFrame.Width, UiFrame.Height - (BottomFadeY - 80), "#000000", 0, 240);
+
+            var duration = Math.Max(0, s.DurationMs);
+            var originMs = Math.Max(0, vm.ScrubOriginMs);
+            var targetMs = Math.Max(0, vm.ScrubTargetMs);
+            var originRatio = duration > 0 ? Math.Max(0, Math.Min(1, originMs / (double)duration)) : 0;
+            var targetRatio = duration > 0 ? Math.Max(0, Math.Min(1, targetMs / (double)duration)) : 0;
+            var barW = RightEdge - M;
+            var originX = M + (int)Math.Round(barW * originRatio);
+            var targetX = M + (int)Math.Round(barW * targetRatio);
+
+            // Media timeline keeps physical tape direction even in RTL UIs.
+            var timelineStart = f.Nodes.Count;
+
+            // Floating 16:9 preview card clamped cleanly inside the safe horizontal margins.
+            var cardX = Math.Max(M, Math.Min(targetX - ScrubCardW / 2, RightEdge - ScrubCardW));
+            var timeH = UiScale.LineH(UiScale.Prose);
+            var timeY = ScrubBarY - 26 - timeH;
+            var hasChapter = !string.IsNullOrEmpty(vm.ScrubChapter);
+            var chapH = UiScale.LineH(UiScale.Meta);
+            var chapY = timeY - chapH - 2;
+            var cardY = (hasChapter ? chapY : timeY) - 14 - ScrubCardH;
+
+            f.Shadow("scrub:card:shadow", cardX, cardY, ScrubCardW, ScrubCardH, UiTheme.RadiusCard).MoveMs = 110;
+            f.Box("scrub:card:ring", cardX - 4, cardY - 4, ScrubCardW + 8, ScrubCardH + 8, UiTheme.Focus).R(UiTheme.RadiusCard + 3).MoveMs = 110;
+            f.Box("scrub:card:bg", cardX, cardY, ScrubCardW, ScrubCardH, UiTheme.CardPanel).R(UiTheme.RadiusCard).MoveMs = 110;
+
+            var thumbUrl = vm.ScrubThumbnailUrl;
+            if (!string.IsNullOrEmpty(thumbUrl))
+            {
+                var img = f.Image("scrub:card:img", cardX, cardY, ScrubCardW, ScrubCardH, thumbUrl, UiTheme.CardPanel);
+                if (img != null) { img.Radius = UiTheme.RadiusCard; img.CornerMask = UiTheme.Focus; img.MoveMs = 110; img.Enter = UiEnter.None; }
+            }
+            else if (vm.ScrubThumbnailLoading)
+            {
+                LineIn(f, "scrub:card:loading", cardX + 20, cardY, ScrubCardH, ScrubCardW - 40,
+                    Tr.T("player.scrub.loading", "Loading scene…"), UiScale.Meta, UiTheme.TextDim, align: UiAlign.Center).MoveMs = 110;
+            }
+            else
+            {
+                LineIn(f, "scrub:card:clock", cardX + 20, cardY, ScrubCardH, ScrubCardW - 40,
+                    UiFormat.Clock(targetMs), UiScale.Head, UiTheme.TextDim, bold: true, align: UiAlign.Center).MoveMs = 110;
+            }
+
+            if (hasChapter)
+            {
+                var chapW = Math.Min(barW, ScrubCardW + 120);
+                var chapX = Math.Max(M, Math.Min(cardX + (ScrubCardW - chapW) / 2, RightEdge - chapW));
+                Line(f, "scrub:chapter", chapX, chapY, chapW, vm.ScrubChapter, UiScale.Meta, "#C8D0DC", align: UiAlign.Center).MoveMs = 110;
+            }
+
+            var deltaMs = targetMs - originMs;
+            var clockText = UiFormat.Clock(targetMs);
+            var deltaText = deltaMs == 0 ? null : (deltaMs > 0 ? "+" : "−") + UiFormat.Clock(Math.Abs(deltaMs));
+            if (deltaText == null)
+            {
+                LineIn(f, "scrub:time", cardX, timeY, timeH, ScrubCardW, clockText, UiScale.Prose, UiTheme.Text, bold: true, align: UiAlign.Center).MoveMs = 110;
+            }
+            else
+            {
+                var clockW = UiScale.TextW(clockText, UiScale.Prose) + 8;
+                var deltaW = UiScale.TextW(deltaText, UiScale.Meta) + 8;
+                var totalW = clockW + 12 + deltaW;
+                var tx = cardX + (ScrubCardW - totalW) / 2;
+                LineIn(f, "scrub:time", tx, timeY, timeH, clockW, clockText, UiScale.Prose, UiTheme.Text, bold: true).MoveMs = 110;
+                LineIn(f, "scrub:delta", tx + clockW + 12, timeY + 3, timeH - 3, deltaW, deltaText, UiScale.Meta, deltaMs > 0 ? UiTheme.Accent : UiTheme.TextDim, bold: true).MoveMs = 110;
+            }
+
+            // Seek bar: track, buffered range, played amber fill, scrub highlight segment, chapter ticks, origin dot, white thumb.
+            const int barH = 10;
+            f.Box("scrub:bar:track", M, ScrubBarY - barH / 2, barW, barH, "#FFFFFF38").R(UiTheme.RadiusPill);
+            var bufFrac = vm.BufferedFraction;
+            if (bufFrac > 0)
+            {
+                var bufW = (int)Math.Round(barW * Math.Max(0, Math.Min(1, bufFrac)));
+                if (bufW > 0)
+                    f.Box("scrub:bar:buf", M, ScrubBarY - barH / 2, bufW, barH, "#FFFFFF66").R(UiTheme.RadiusPill);
+            }
+            var playedEnd = Math.Min(originX, targetX);
+            if (playedEnd > M)
+                f.Box("scrub:bar:played", M, ScrubBarY - barH / 2, playedEnd - M, barH, UiTheme.Accent).R(UiTheme.RadiusPill);
+            var segStart = Math.Min(originX, targetX);
+            var segW = Math.Abs(targetX - originX);
+            if (segW > 0)
+                f.Box("scrub:bar:seg", segStart, ScrubBarY - barH / 2, segW, barH, targetX >= originX ? "#FFFFFFC7" : "#FFB23E80").R(UiTheme.RadiusPill).MoveMs = 110;
+
+            if (duration > 0)
+            {
+                var chaps = vm.ScrubChapters;
+                for (var i = 0; i < chaps.Count && i < 40; i++)
+                {
+                    var st = chaps[i].StartMs;
+                    if (st <= 0 || st >= duration) continue;
+                    var cx = M + (int)Math.Round(barW * (st / (double)duration));
+                    f.Box("scrub:chap:" + i, cx - 1, ScrubBarY - barH / 2 - 1, 3, barH + 2, "#0B0E14CC");
+                }
+            }
+
+            const int originRing = 20, originDot = 14, thumbSize = 28;
+            f.Box("scrub:bar:origin:ring", originX - originRing / 2, ScrubBarY - originRing / 2, originRing, originRing, "#0B0E14D9").R(UiTheme.RadiusPill);
+            f.Box("scrub:bar:origin", originX - originDot / 2, ScrubBarY - originDot / 2, originDot, originDot, UiTheme.Accent).R(UiTheme.RadiusPill);
+            f.Box("scrub:bar:thumb", targetX - thumbSize / 2, ScrubBarY - thumbSize / 2, thumbSize, thumbSize, UiTheme.Text).R(UiTheme.RadiusPill).MoveMs = 110;
+
+            var footY = ScrubBarY + 24;
+            var footH = UiScale.LineH(UiScale.Meta);
+            LineIn(f, "scrub:pos", M, footY, footH, 220, UiFormat.Clock(originMs), UiScale.Meta, "#E2E7EE", bold: true);
+            if (duration > 0)
+                LineIn(f, "scrub:rem", RightEdge - 220, footY, footH, 220, "−" + UiFormat.Clock(Math.Max(0, duration - originMs)), UiScale.Meta, "#E2E7EE", bold: true, align: UiAlign.End);
+
+            UiDirection.Rigid(f, timelineStart, "scrub-timeline");
+            UiDirection.TextDir(f, timelineStart, UiTextDir.Ltr);
+            if (Tr.Rtl)
+                f.DeclareMirrorGroup("scrub-timeline", M, barW);
+
+            LineIn(f, "scrub:hint", M + 240, footY, footH, barW - 480,
+                Tr.T("player.scrub.hint", "OK: jump here  ·  Back: cancel"), UiScale.Meta, UiTheme.TextDim, align: UiAlign.Center);
         }
 
         private const int SubtitleWidth = 1280;   // about 42 characters at the default size: no head-turn reading

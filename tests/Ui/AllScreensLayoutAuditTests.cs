@@ -756,6 +756,10 @@ namespace Ru7100.Tests.Ui
             Audit(h, "credits with a long cue");
             h.Press(RemoteKey.Back);
             h.Press(RemoteKey.Left);
+            Assert.True(vm.ScrubActive);
+            Audit(h, "scrub preview");
+            h.Press(RemoteKey.Back);
+            h.Press(RemoteKey.Rewind);
             Assert.True(vm.SeekIndicatorVisible);
             Audit(h, "seek indicator with a cue");
             h.Wait(5000);

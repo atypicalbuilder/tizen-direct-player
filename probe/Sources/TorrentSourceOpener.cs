@@ -1689,7 +1689,7 @@ namespace Ru7100Probe
 
         // ---------------- opened sources ----------------
 
-        private sealed class OpenedTorrent : IOpenedSource, IPreemptibleSource, IPlayheadSource, IFileEnds, IEmbeddedSubtitles
+        private sealed class OpenedTorrent : IOpenedSource, IPreemptibleSource, IPlayheadSource, IFileEnds, IEmbeddedSubtitles, IRandomAccessMedia
         {
             /// The file's subtitle tracks, read from the bytes the player fetches (Matroska files only).
             public Ru7100.Core.Playback.Matroska.MatroskaSubtitleScanner EmbeddedSubtitles { get; }
@@ -1874,6 +1874,120 @@ namespace Ru7100Probe
                 head = first;
                 tail = last;
                 return true;
+            }
+
+            // ---- IRandomAccessMedia (seek-bar scene previews) ----
+
+            public string FileName => File?.Path;
+
+            public double BufferedFraction
+            {
+                get
+                {
+                    var len = File?.Length ?? 0;
+                    if (len <= 0) return -1;
+                    var ready = ReadyThroughBytes;
+                    return ready < 0 ? -1 : Math.Max(0, Math.Min(1, ready / (double)len));
+                }
+            }
+
+            public bool IsRangeCached(long offset, int count)
+            {
+                if (count <= 0 || offset < 0 || File == null || offset >= File.Length || Volatile.Read(ref closed) == 1)
+                    return false;
+                var manager = Entry.Manager;
+                var torrent = manager?.Torrent;
+                if (torrent == null) return false;
+                var end = Math.Min(File.Length, offset + count) - 1;
+                var firstPiece = torrent.ByteOffsetToPieceIndex(File.OffsetInTorrent + offset);
+                var lastPiece = torrent.ByteOffsetToPieceIndex(File.OffsetInTorrent + end);
+                var bits = manager.Bitfield;
+                var cache = Entry.Cache;
+                for (var p = firstPiece; p <= lastPiece; p++)
+                {
+                    if (!bits[p]) return false;
+                    if (cache != null && !cache.HasPiece(p)) return false;
+                }
+                return true;
+            }
+
+            public async Task<byte[]> ReadRangeAsync(long offset, int count, CancellationToken token)
+            {
+                if (count <= 0 || offset < 0 || File == null || offset >= File.Length || Volatile.Read(ref closed) == 1 || Preempted)
+                    return null;
+                var manager = Entry.Manager;
+                var torrent = manager?.Torrent;
+                if (torrent == null) return null;
+                var want = (int)Math.Min(count, File.Length - offset);
+                var firstPiece = torrent.ByteOffsetToPieceIndex(File.OffsetInTorrent + offset);
+                var lastPiece = torrent.ByteOffsetToPieceIndex(File.OffsetInTorrent + offset + want - 1);
+                var cache = Entry.Cache;
+
+                // Fast path (0 ms): every required piece is already verified and sitting in RAM / disk.
+                if (IsRangeCached(offset, want))
+                    return ReadVerifiedRange(cache, offset, want);
+
+                // Uncached path: prioritize just this 1-2 piece range via EdgeStreamingPieceRequester without
+                // moving the player's read stream, and protect it transiently from rolling eviction.
+                var requester = EdgeStreamingPieceRequester.Of(manager);
+                if (requester == null)
+                    return null;
+                var edge = (firstPiece, lastPiece);
+                cache?.SetTransientPins(firstPiece, lastPiece);
+                requester.AddEdges(edge);
+                try
+                {
+                    var deadline = Environment.TickCount + 8000;
+                    while (!token.IsCancellationRequested && Volatile.Read(ref closed) == 0 && !Preempted)
+                    {
+                        if (IsRangeCached(offset, want))
+                            return ReadVerifiedRange(cache, offset, want);
+                        if (Environment.TickCount - deadline >= 0)
+                            return null;
+                        await Task.Delay(50, token).ConfigureAwait(false);
+                    }
+                    return null;
+                }
+                catch (OperationCanceledException) { return null; }
+                finally
+                {
+                    requester.RemoveEdges(edge);
+                    cache?.ClearTransientPins();
+                }
+            }
+
+            private byte[] ReadVerifiedRange(RollingPieceWriter.Cache cache, long offset, int want)
+            {
+                try
+                {
+                    var buf = new byte[want];
+                    if (cache != null)
+                    {
+                        var read = cache.Read(File, offset, buf);
+                        if (read <= 0) return null;
+                        if (read < want) Array.Resize(ref buf, read);
+                        return buf;
+                    }
+                    if (!string.IsNullOrEmpty(File.FullPath) && System.IO.File.Exists(File.FullPath))
+                    {
+                        using (var fs = new FileStream(File.FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                        {
+                            fs.Seek(offset, SeekOrigin.Begin);
+                            var got = 0;
+                            while (got < want)
+                            {
+                                var r = fs.Read(buf, got, want - got);
+                                if (r <= 0) break;
+                                got += r;
+                            }
+                            if (got <= 0) return null;
+                            if (got < want) Array.Resize(ref buf, got);
+                            return buf;
+                        }
+                    }
+                    return null;
+                }
+                catch (Exception) { return null; }
             }
 
             /// Verified bytes in a row from the player's read position (the media server's stream cursor), up to 1024

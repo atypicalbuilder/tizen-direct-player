@@ -302,6 +302,20 @@ namespace Ru7100.Core
         bool TryReadEnds(int count, out byte[] head, out byte[] tail);
     }
 
+    /// Optional on an IOpenedSource: non-disruptive random-access byte reads for seek-bar scene previews.
+    public interface IRandomAccessMedia
+    {
+        long LengthBytes { get; }
+        string FileName { get; }
+        /// True when every byte of [offset, offset + count) is already in RAM / local cache (instant read).
+        bool IsRangeCached(long offset, int count);
+        /// Reads up to `count` bytes starting at `offset` without moving the player's read stream.
+        /// Returns null when the range cannot be read or is cancelled.
+        Task<byte[]> ReadRangeAsync(long offset, int count, CancellationToken token);
+        /// Approximate buffered reach from the start of the file (0..1), or -1 when unknown.
+        double BufferedFraction { get; }
+    }
+
     /// A player that can say the frame rate of the video it opened (whole frames per second, as Tizen reports it).
     public interface IVideoFormatSource
     {

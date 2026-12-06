@@ -232,6 +232,40 @@ namespace Ru7100.Core.Ui
         void KeepWatchingCredits();
     }
 
+    /// One chapter marker for the seek bar and scrub preview card.
+    public sealed class SeekChapter
+    {
+        public long StartMs { get; set; }
+        public long? EndMs { get; set; }
+        public string Title { get; set; }
+    }
+
+    /// A decoded seek-bar scene preview frame.
+    public sealed class SeekPreviewResult
+    {
+        public string ImagePath { get; set; }
+        public long ActualTimeMs { get; set; }
+        public string ChapterTitle { get; set; }
+    }
+
+    /// Optional service that turns seek-bar scrub positions into scene preview thumbnails and chapter markers.
+    public interface ISeekPreviewService
+    {
+        bool Available { get; }
+        IReadOnlyList<SeekChapter> Chapters { get; }
+        /// Approximate buffered fraction of the file (0..1), or -1 when unknown.
+        double BufferedFraction { get; }
+        string ChapterAt(long positionMs);
+        /// Instant 0-ms cache hit for `positionMs`, or null when the scene still needs decoding.
+        string TryGetCached(long positionMs, out long actualTimeMs);
+        /// Decodes the scene at `positionMs` and speculatively prefetches cached neighbors in `scrubDirection` (-1/0/+1).
+        Task<SeekPreviewResult> RequestAsync(long positionMs, int scrubDirection, long stepMs, CancellationToken token);
+        /// Tells the background buffer pre-warmer to pause while the viewer is actively scrubbing.
+        void SetScrubbing(bool active);
+        /// Raised once the current video's keyframe index and chapters finish loading.
+        event Action IndexReady;
+    }
+
     /// Everything the screens use. Optional services (Recommendations, Queue, Sources) may be null; their UI hides.
     /// Partial: optional private extensions add their own services in another file.
     public sealed partial class UiServices
@@ -305,6 +339,9 @@ namespace Ru7100.Core.Ui
             StartedTrailerId = videoId;
             TrailerStartCount++;
         }
+
+        /// Optional seek-bar scene preview service (decodes keyframes from the active video on demand).
+        public ISeekPreviewService SeekPreview { get; set; }
 
         /// Whether previews start by themselves and whether they start with sound (PlayerSettings; on without one).
         public bool AutoplayPreviews => Player?.Settings?.AutoplayPreviews ?? true;

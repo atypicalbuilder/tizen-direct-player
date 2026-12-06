@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace Ru7100.Core.Ui
 {
@@ -62,6 +63,19 @@ namespace Ru7100.Core.Ui
         public const int SeekLandToleranceMs = 3000;
         private long lastSeekKeyMs;
         private long seekIndicatorUntilMs;
+        private bool scrubActive;
+        private bool scrubWasPlaying;
+        private long scrubOriginMs;
+        private string scrubThumbUrl;
+        private bool scrubLoading;
+        private string scrubChapter;
+        private int lastScrubDirection;
+        private long lastScrubStepMs;
+        private long scrubRequestDueMs = -1;
+        private int scrubRequestGen;
+        private CancellationTokenSource scrubCts;
+        private bool scrubIndexSubscribed;
+        public const int ScrubDebounceMs = 90;
         private bool sawActive;
         private bool startReturned;
         /// An episode chosen in the player (Episodes panel, Previous) is starting while the old one may still show as
@@ -119,8 +133,17 @@ namespace Ru7100.Core.Ui
         public StyleRow FocusedStyleRow { get; private set; }
         public MoreRow FocusedMoreRow { get; private set; }
         public long? PendingSeekMs => pendingSeekMs;
-        /// Small transport strip shown while seeking with the overlay hidden.
-        public bool SeekIndicatorVisible => !OverlayVisible && (pendingSeekMs != null || NowMs < seekIndicatorUntilMs);
+        /// Scrub preview mode: Left/Right moves along the timeline showing scene frames; OK jumps, Back cancels.
+        public bool ScrubActive => scrubActive;
+        public long ScrubOriginMs => scrubOriginMs;
+        public long ScrubTargetMs => pendingSeekMs ?? scrubOriginMs;
+        public string ScrubThumbnailUrl => scrubThumbUrl;
+        public bool ScrubThumbnailLoading => scrubLoading;
+        public string ScrubChapter => scrubChapter;
+        public IReadOnlyList<SeekChapter> ScrubChapters => Services.SeekPreview?.Chapters ?? Array.Empty<SeekChapter>();
+        public double BufferedFraction => Services.SeekPreview?.BufferedFraction ?? -1;
+        /// Small transport strip shown while seeking with dedicated Rewind/FastForward keys (overlay hidden).
+        public bool SeekIndicatorVisible => !OverlayVisible && !scrubActive && (pendingSeekMs != null || NowMs < seekIndicatorUntilMs);
         public long DisplayPositionMs => pendingSeekMs ?? committedSeekMs ?? Snapshot.PositionMs;
         public bool IsSeries => CurrentVideo != null;
 
@@ -152,8 +175,8 @@ namespace Ru7100.Core.Ui
         // ---- pause feedback and the two-step exit ----
 
         /// Paused with the overlay hidden: the transport strip stays up with the title and time left, so a frozen
-        /// picture never looks like a stall.
-        public bool PauseStripVisible => !OverlayVisible && !Loading && Card == PlayerCard.None && Snapshot.State == PlayerState.Paused;
+        /// picture never looks like a stall. Hidden while scrubbing (the scrub preview bar owns the bottom stage).
+        public bool PauseStripVisible => !OverlayVisible && !scrubActive && !Loading && Card == PlayerCard.None && Snapshot.State == PlayerState.Paused;
         public bool ResumeFlashVisible => NowMs < resumeFlashUntilMs;
         public bool ExitHintVisible => OverlayVisible && NowMs < exitArmedUntilMs;
 
@@ -390,8 +413,31 @@ namespace Ru7100.Core.Ui
         {
             lastInteractionMs = NowMs;
             startedMs = NowMs;
+            if (!scrubIndexSubscribed && Services.SeekPreview != null)
+            {
+                scrubIndexSubscribed = true;
+                var preview = Services.SeekPreview;
+                Action onReady = () => Services.Dispatcher?.Post(() =>
+                {
+                    if (Lifetime.IsCancellationRequested) return;
+                    if (scrubActive && pendingSeekMs != null)
+                    {
+                        scrubChapter = preview.ChapterAt(pendingSeekMs.Value);
+                        RequestScrubThumbnail(pendingSeekMs.Value, lastScrubDirection, lastScrubStepMs);
+                    }
+                    Changed();
+                });
+                preview.IndexReady += onReady;
+                Lifetime.Register(() => preview.IndexReady -= onReady);
+            }
             if (request != null)
                 Start(request);
+        }
+
+        protected override void OnClosed()
+        {
+            ExitScrubState();
+            base.OnClosed();
         }
 
         private void Start(PlayRequest play, bool switchingEpisode = false)
@@ -602,6 +648,8 @@ namespace Ru7100.Core.Ui
                 return HandleCardKey(key);
             if (Loading)
                 return HandleLoadingKey(key);
+            if (scrubActive)
+                return HandleScrubKey(key);
             var controls = Services.Player;
             var armed = key.AtMs < exitArmedUntilMs;
             if (key.Key != RemoteKey.Back)
@@ -648,7 +696,7 @@ namespace Ru7100.Core.Ui
                         return true;
                     case RemoteKey.Left:
                     case RemoteKey.Right:
-                        Seek(SeekDirection(key), key);   // the timeline keeps tape direction in any UI
+                        EnterScrub(SeekDirection(key), key);   // the timeline keeps tape direction in any UI
                         return true;
                     case RemoteKey.Back:
                         // First Back shows where you are and how to leave; the second one leaves. Progress is saved.
@@ -753,7 +801,7 @@ namespace Ru7100.Core.Ui
                     // logically, like every other mirrored row.
                     var direction = key.Key == RemoteKey.Left ? -1 : 1;
                     if (FocusedRow == OverlayRow.Transport || index < 0)
-                        Seek(SeekDirection(key), key);
+                        EnterScrub(SeekDirection(key), key);
                     else
                     {
                         FocusedRow = actions[Math.Max(0, Math.Min(actions.Count - 1, index + direction))];
@@ -926,6 +974,196 @@ namespace Ru7100.Core.Ui
         /// -1 for the physical left arrow, 1 for the right one.
         private static int SeekDirection(KeyPress key) => (key.Physical == RemoteKey.None ? key.Key : key.Physical) == RemoteKey.Left ? -1 : 1;
 
+        private bool HandleScrubKey(KeyPress key)
+        {
+            switch (key.Key)
+            {
+                case RemoteKey.Left:
+                case RemoteKey.Right:
+                    EnterScrub(SeekDirection(key), key);
+                    return true;
+                case RemoteKey.Rewind:
+                    EnterScrub(-1, key);
+                    return true;
+                case RemoteKey.FastForward:
+                    EnterScrub(1, key);
+                    return true;
+                case RemoteKey.Select:
+                case RemoteKey.PlayPause:
+                    CommitScrub(forcePlay: false);
+                    return true;
+                case RemoteKey.Play:
+                    CommitScrub(forcePlay: true);
+                    return true;
+                case RemoteKey.Pause:
+                    // Stay paused at the origin (cancel scrub without resuming).
+                    scrubWasPlaying = false;
+                    CancelScrub();
+                    return true;
+                case RemoteKey.Back:
+                    CancelScrub();
+                    return true;
+                case RemoteKey.Stop:
+                    scrubWasPlaying = false;
+                    ExitScrubState();
+                    Exit();
+                    return true;
+                case RemoteKey.Up:
+                case RemoteKey.Down:
+                case RemoteKey.Menu:
+                case RemoteKey.Info:
+                    CancelScrub();
+                    OpenOverlay();
+                    if (key.Key == RemoteKey.Up && Actions.Count > 0)
+                        FocusedRow = Actions.Contains(lastAction) ? lastAction : Actions[0];
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        private void EnterScrub(int direction, KeyPress key)
+        {
+            var s = Snapshot;
+            var preview = Services.SeekPreview;
+            if (!scrubActive)
+            {
+                scrubActive = true;
+                scrubOriginMs = committedSeekMs ?? s.PositionMs;
+                scrubWasPlaying = s.State == PlayerState.Playing || s.State == PlayerState.Buffering;
+                if (scrubWasPlaying)
+                    Services.Player.Pause();
+                preview?.SetScrubbing(true);
+                OverlayVisible = false;
+                Panel = PlayerPanel.None;
+                exitArmedUntilMs = 0;
+            }
+            var basis = pendingSeekMs ?? scrubOriginMs;
+            var step = SeekStepMs(key.RepeatCount);
+            var target = basis + direction * step;
+            if (s.DurationMs > 0)
+                target = Math.Min(target, Math.Max(0, s.DurationMs - 5000));
+            target = Math.Max(0, target);
+            pendingSeekMs = target;
+            lastSeekKeyMs = key.AtMs;
+            lastScrubDirection = direction;
+            lastScrubStepMs = step;
+            scrubChapter = preview?.ChapterAt(target);
+
+            if (preview == null)
+            {
+                scrubThumbUrl = null;
+                scrubLoading = false;
+                scrubRequestDueMs = -1;
+                return;
+            }
+
+            // 0-ms fast path when this keyframe is already decoded in the LRU cache.
+            var cached = preview.TryGetCached(target, out _);
+            if (!string.IsNullOrEmpty(cached))
+            {
+                scrubThumbUrl = cached;
+                scrubLoading = false;
+                scrubRequestDueMs = -1;
+                // Still trigger speculative neighbor prefetch for the next Left/Right step.
+                RequestScrubThumbnail(target, direction, step, alreadyShowing: true);
+                return;
+            }
+
+            // Cache miss: clear stale frame and decode immediately on single tap, or debounce 90 ms while held.
+            CancelScrubRequest();
+            scrubThumbUrl = null;
+            scrubLoading = true;
+            if (key.RepeatCount == 0)
+            {
+                scrubRequestDueMs = -1;
+                RequestScrubThumbnail(target, direction, step, alreadyShowing: false);
+            }
+            else
+            {
+                scrubRequestDueMs = key.AtMs + ScrubDebounceMs;
+            }
+        }
+
+        private void RequestScrubThumbnail(long targetMs, int direction, long stepMs, bool alreadyShowing = false)
+        {
+            var preview = Services.SeekPreview;
+            if (preview == null || !scrubActive)
+                return;
+            CancelScrubRequest();
+            var cts = scrubCts = CancellationTokenSource.CreateLinkedTokenSource(Lifetime);
+            var gen = ++scrubRequestGen;
+            if (!alreadyShowing)
+                scrubLoading = true;
+            _ = preview.RequestAsync(targetMs, direction, stepMs, cts.Token).ContinueWith(t =>
+            {
+                SeekPreviewResult res = null;
+                if (!t.IsFaulted && !t.IsCanceled)
+                    res = t.Result;
+                var dispatch = Services.Dispatcher;
+                Action apply = () =>
+                {
+                    if (!scrubActive || gen != scrubRequestGen || Lifetime.IsCancellationRequested)
+                        return;
+                    scrubLoading = false;
+                    if (res != null)
+                    {
+                        if (!string.IsNullOrEmpty(res.ImagePath))
+                            scrubThumbUrl = res.ImagePath;
+                        if (!string.IsNullOrEmpty(res.ChapterTitle))
+                            scrubChapter = res.ChapterTitle;
+                    }
+                    Changed();
+                };
+                if (dispatch != null) dispatch.Post(apply);
+                else apply();
+            }, System.Threading.Tasks.TaskScheduler.Default);
+        }
+
+        private void CommitScrub(bool forcePlay)
+        {
+            var target = pendingSeekMs ?? scrubOriginMs;
+            var resume = forcePlay || scrubWasPlaying;
+            ExitScrubState();
+            HoldSeekTarget(target);
+            seekIndicatorUntilMs = NowMs + SeekIndicatorMs;
+            Services.Player.SeekTo(target);
+            if (resume)
+                Services.Player.Play();
+        }
+
+        private void CancelScrub()
+        {
+            var resume = scrubWasPlaying;
+            ExitScrubState();
+            if (resume)
+                Services.Player.Play();
+        }
+
+        private void ExitScrubState()
+        {
+            scrubActive = false;
+            scrubWasPlaying = false;
+            pendingSeekMs = null;
+            scrubThumbUrl = null;
+            scrubLoading = false;
+            scrubChapter = null;
+            scrubRequestDueMs = -1;
+            CancelScrubRequest();
+            Services.SeekPreview?.SetScrubbing(false);
+        }
+
+        private void CancelScrubRequest()
+        {
+            scrubRequestGen++;
+            var cts = scrubCts;
+            scrubCts = null;
+            if (cts != null)
+            {
+                try { cts.Cancel(); cts.Dispose(); } catch (Exception) { }
+            }
+        }
+
         private void Seek(int direction, KeyPress key)
         {
             var s = Snapshot;
@@ -986,7 +1224,12 @@ namespace Ru7100.Core.Ui
                 Changed();
             }
             var changed = false;
-            if (pendingSeekMs != null && nowMs - lastSeekKeyMs >= SeekCommitDelayMs)
+            if (scrubActive && scrubRequestDueMs > 0 && nowMs >= scrubRequestDueMs && pendingSeekMs != null)
+            {
+                scrubRequestDueMs = -1;
+                RequestScrubThumbnail(pendingSeekMs.Value, lastScrubDirection, lastScrubStepMs);
+            }
+            if (!scrubActive && pendingSeekMs != null && nowMs - lastSeekKeyMs >= SeekCommitDelayMs)
             {
                 CommitSeek();
                 changed = true;
