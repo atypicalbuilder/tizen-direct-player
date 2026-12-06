@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from the phone mocks' icon sprite (docs/design/mock.js, docs/design/phone/phone.js). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+  <path android:fillColor="#FFFFFFFF" android:pathData="M13.2 3a1.2 1.2 0 0 0-2.4 0v8a1.2 1.2 0 0 0 2.4 0z" />
+  <path android:fillColor="#FFFFFFFF" android:pathData="M7.4 6.3a1.2 1.2 0 0 0-1.6-1.8 9 9 0 1 0 12.4 0 1.2 1.2 0 1 0-1.6 1.8 6.6 6.6 0 1 1-9.2 0z" />
+</vector>

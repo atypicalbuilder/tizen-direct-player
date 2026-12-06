@@ -86,6 +86,8 @@ namespace Ru7100.Core.Playback
         public MetaDetail CurrentMeta => active != null ? activeMeta : null;
         public VideoInfo CurrentVideo => active != null ? activeVideo : null;
         public StreamCandidate CurrentCandidate => active != null ? activeCandidate : null;
+        /// The playing file's subtitle tracks as read from its bytes (Matroska sources only), or null.
+        public Matroska.MatroskaSubtitleScanner EmbeddedSubtitles => active != null ? (activeSource as IEmbeddedSubtitles)?.EmbeddedSubtitles : null;
 
         // ================= lifecycle =================
 

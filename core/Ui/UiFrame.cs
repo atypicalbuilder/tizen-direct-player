@@ -10,8 +10,58 @@ namespace Ru7100.Core.Ui
 
     public enum UiAlign { Start, Center, End }
 
-    /// How a node appears when it is new in a frame (UiAnimator).
-    public enum UiEnter { Fade, None, SlideUp, SlideLeft, Grow }
+    /// How a node appears when it is new in a frame (UiAnimator). SlideRight is SlideLeft mirrored for
+    /// right-to-left layouts (appended so the existing values keep their numbers).
+    public enum UiEnter { Fade, None, SlideUp, SlideLeft, Grow, SlideRight }
+
+    /// Paragraph direction of a text node. Auto: from its first strong character, else the UI direction.
+    /// Ui: the UI direction. PerLine: each paragraph from its own first strong character (subtitles).
+    public enum UiTextDir { Auto, Ui, Ltr, Rtl, PerLine }
+
+    /// How a node moves when the frame is mirrored for a right-to-left UI. Flip: mirrored around the stage
+    /// centre. Rigid: nodes sharing a MirrorGroup move as one block without being flipped inside it (media
+    /// timelines, progress bars, the wordmark). None: stays where it is.
+    public enum UiMirror { Flip, Rigid, None }
+
+    /// One styled stretch of a rich text node (styled subtitles). Text may hold "\n" line breaks. Sizes and widths are
+    /// px at 1080p; colours are "#RRGGBBAA" (alpha 00 = invisible).
+    public sealed class UiTextRun
+    {
+        public string Text { get; set; }
+        public int FontSize { get; set; } = 42;
+        public string Color { get; set; } = "#FFFFFFFF";
+        public bool Bold { get; set; }
+        public bool Italic { get; set; }
+        public bool Underline { get; set; }
+        public bool Strike { get; set; }
+        /// Outline around the glyphs; null or width 0 = none.
+        public string OutlineColor { get; set; }
+        public double OutlineWidth { get; set; }
+        /// Shadow offset down and right; null or depth 0 = none.
+        public string ShadowColor { get; set; }
+        public double ShadowDepth { get; set; }
+        /// Soft edges (ASS \blur and \be).
+        public double Blur { get; set; }
+        /// Font family the author named; painters map it to a font the device has (null = the UI font).
+        public string Font { get; set; }
+
+        public UiTextRun Clone() => (UiTextRun)MemberwiseClone();
+
+        public bool SameAs(UiTextRun other) => other != null && Text == other.Text && FontSize == other.FontSize
+            && Color == other.Color && Bold == other.Bold && Italic == other.Italic && Underline == other.Underline
+            && Strike == other.Strike && OutlineColor == other.OutlineColor && OutlineWidth.Equals(other.OutlineWidth)
+            && ShadowColor == other.ShadowColor && ShadowDepth.Equals(other.ShadowDepth) && Blur.Equals(other.Blur)
+            && Font == other.Font;
+
+        public static bool SameRuns(IReadOnlyList<UiTextRun> a, IReadOnlyList<UiTextRun> b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (var i = 0; i < a.Count; i++)
+                if (!a[i].SameAs(b[i])) return false;
+            return true;
+        }
+    }
 
     /// One absolutely positioned element on the 1920x1080 stage. Painters (ElmSharp on the TV, HTML in the
     /// browser preview) draw nodes in list order; later nodes are on top. Key is stable across frames, so the
@@ -71,6 +121,23 @@ namespace Ru7100.Core.Ui
         /// Fade-out time once the node leaves the frame; 0 = remove at once.
         public int ExitMs { get; set; }
 
+        // Direction (right-to-left UI languages). Layouts author left-to-right; the mirror pass at the end of a
+        // build maps nodes to physical positions, so painters read Align as physical left/centre/right.
+        public UiTextDir TextDir { get; set; }
+        /// Resolved paragraph direction of a text node (set by the mirror pass; painters read only this).
+        public bool Rtl { get; set; }
+        public UiMirror Mirror { get; set; }
+        public string MirrorGroup { get; set; }
+        /// Contain images: the fitted picture hugs the right edge of the box instead of the left.
+        public bool AnchorRight { get; set; }
+        /// Text: styled runs drawn instead of Text (styled subtitles). Text keeps the plain words for diagnostics and
+        /// tests. Fill, Align, Wrap and Opacity still apply to the whole node; Color, FontSize, Bold, Outline and Stroke
+        /// do not. Painters without rich text draw Text with the first run's size and colour.
+        public IReadOnlyList<UiTextRun> Runs { get; set; }
+        /// Rich text: line advance as a multiple of the first run's size (styled subtitles step by the authored font's
+        /// height). 0 = the painters' usual 1.45.
+        public double LineHeight { get; set; }
+
         public UiNode Clone() => (UiNode)MemberwiseClone();
 
         /// Sets the corner radius (UiTheme.Radius* tokens; RadiusPill = half the height). Returns the node.
@@ -98,9 +165,25 @@ namespace Ru7100.Core.Ui
 
         /// Null means transparent, so the hardware video plane shows through (player screen).
         public string Background { get; set; } = UiTheme.Background;
+        /// The frame was laid out for a right-to-left UI language (screen slides come from the left).
+        public bool Rtl { get; set; }
+        /// Tr.Version when the frame was built. When it differs from the previous frame's (the language changed),
+        /// animators jump: every node lands at once, with no glide or screen slide.
+        public int LanguageVersion { get; set; }
         /// Changes when the visible screen changes; the animator plays a screen transition.
         public string ScreenKey { get; set; }
         public List<UiNode> Nodes { get; } = new List<UiNode>();
+
+        /// Declared extents of rigid mirror groups (UiDirection): a group whose members come and go (a seek bubble, a
+        /// partial fill) still moves as the whole block. A field, not a property, so frame serializers skip it.
+        internal Dictionary<string, (int Min, int Max)> GroupBounds;
+
+        /// Declares the horizontal extent [x, x + w] of a rigid mirror group for this frame.
+        public void DeclareMirrorGroup(string group, int x, int w)
+        {
+            GroupBounds = GroupBounds ?? new Dictionary<string, (int Min, int Max)>();
+            GroupBounds[group] = (x, x + w);
+        }
 
         public UiNode Box(string key, int x, int y, int w, int h, string fill)
         {

@@ -40,6 +40,14 @@ if (args.Length >= 2 && args[0] == "--reopen-check")
     Environment.Exit(await ReopenCheck.RunAsync(args[1], args.Length > 2 ? int.Parse(args[2]) : 0, args.Length > 3 ? int.Parse(args[3]) : 3,
         args.Length > 4 ? double.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture) : 2));
 }
+if (args.Length >= 5 && args[0] == "--ass-check")
+    Environment.Exit(await AssCheck.RunAsync(args[1], int.Parse(args[2]), double.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture), int.Parse(args[4])));
+if (args.Length >= 6 && args[0] == "--stall-check")
+{
+    var ci = System.Globalization.CultureInfo.InvariantCulture;
+    Environment.Exit(await StallCheck.RunAsync(args[1], int.Parse(args[2]), double.Parse(args[3], ci), int.Parse(args[4]), double.Parse(args[5], ci),
+        args.Length > 6 && args[6] == "prefetch"));
+}
 if (args.Length == 1 && args[0] == "--cache-check")
 {
     await CacheCheck.RunAsync();

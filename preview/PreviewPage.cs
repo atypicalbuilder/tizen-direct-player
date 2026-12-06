@@ -250,12 +250,43 @@ function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').
 function textHtml(n) {
   const lines = String(n.s || '').split('\n');
   return lines.map(l => {
-    if (!n.f && !n.ol) return esc(l);
+    if (!n.f && !n.ol && !n.pl) return esc(l);
     let st = '';
     if (n.f) st += 'background:' + css(n.f) + ';padding:2px 12px;box-decoration-break:clone;-webkit-box-decoration-break:clone;';
     if (n.ol) st += 'text-shadow:-2px -2px 0 #000,2px -2px 0 #000,-2px 2px 0 #000,2px 2px 0 #000,3px 4px 6px rgba(0,0,0,.8);';
     return '<span dir=auto style=' + JSON.stringify(st) + '>' + esc(l) + '</span>';
   }).join('<br>');
+}
+// A picture that failed to load: the server checks it, and a not-found answer makes layouts use the next picture
+// (UiMissingImages), as the TV's image cache does.
+const ruReported = new Set();
+window.ruReportMissing = url => { if (!url || ruReported.has(url)) return; ruReported.add(url); fetch('/missing-image', { method: 'POST', body: url }).catch(() => {}); };
+
+// Rich text (UiNode.Runs, styled subtitles; rules in UiRichText): one span per visual line (its own direction for
+// per-line nodes, the node's backing) holding one span per run piece. Same CSS as UiHtml.RunCss. Fields left out of the
+// JSON are 0, false or none.
+function runCss(r) {
+  let st = 'font-size:' + (r.fs || 0) + 'px;color:' + css(r.c || '#FFFFFFFF') + ';font-weight:' + (r.b ? '700' : '400') + ';font-style:' + (r.i ? 'italic' : 'normal') + ';';
+  if (r.u || r.st) st += 'text-decoration:' + (r.u && r.st ? 'underline line-through' : r.u ? 'underline' : 'line-through') + ';';
+  if (r.ow) st += '-webkit-text-stroke:' + (2 * r.ow) + 'px ' + css(r.oc) + ';paint-order:stroke fill;';
+  const shadows = [];
+  if (r.sd) shadows.push(r.sd + 'px ' + r.sd + 'px ' + (r.bl || 0) + 'px ' + css(r.sc));
+  if (r.ow && r.bl) shadows.push('0 0 ' + r.bl + 'px ' + css(r.oc));
+  if (shadows.length) st += 'text-shadow:' + shadows.join(',') + ';';
+  return st;
+}
+function runsHtml(n) {
+  const lines = [[]];
+  n.ru.forEach(r => {
+    if (!r.t) return;
+    r.t.replace(/\r\n/g, '\n').split('\n').forEach((part, i) => {
+      if (i > 0) lines.push([]);
+      if (part) lines[lines.length - 1].push('<span style=' + JSON.stringify(runCss(r)) + '>' + esc(part) + '</span>');
+    });
+  });
+  let open = n.pl ? '<span dir=auto' : '<span';
+  if (n.f) open += ' style=' + JSON.stringify('background:' + css(n.f) + ';padding:2px 12px;box-decoration-break:clone;-webkit-box-decoration-break:clone;');
+  return lines.map(l => open + '>' + l.join('') + '</span>').join('<br>');
 }
 function ytSrc(id, muted) { var m = (muted || !(navigator.userActivation && navigator.userActivation.hasBeenActive)) ? 1 : 0; return 'https://www.youtube-nocookie.com/embed/' + id + '?autoplay=1&mute=' + m + '&controls=0&loop=1&playlist=' + id + '&modestbranding=1&playsinline=1&enablejsapi=1&rel=0&cc_load_policy=0&iv_load_policy=3&disablekb=1&fs=0&origin=' + encodeURIComponent(location.origin); }
 function ytCommand(frameEl, func) { try { frameEl.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: [] }), '*'); } catch (e) {} }
@@ -292,6 +323,9 @@ function applyTrailerMute(box, muted) {
 }
 function paint(state) {
   stage.style.background = state.background ? css(state.background) : 'transparent';
+  // Frames arrive mirrored and animated by the server (UiDirection, UiAnimator: screens slide in from the left in a
+  // right-to-left UI); the page only marks the direction.
+  stage.dataset.rtl = state.rtl ? '1' : '';
   const seen = new Set();
   (state.nodes || []).forEach((n, i) => {
     seen.add(n.k);
@@ -310,7 +344,7 @@ function paint(state) {
     s.opacity = n.o || 0; s.zIndex = i + 1;
     s.borderRadius = (n.r || 0) + 'px'; s.overflow = n.r || kind === 1 ? 'hidden' : '';   // every frame: text clips (ellipsis) even when its content is unchanged
     if (kind === 2 && n.ct) ruFitLogo(el.firstChild);   // logos follow their box as it moves (opaque-part fit, TrimScript)
-    const sig = JSON.stringify([kind === 1 ? n.h : 0, n.sk, n.f, n.s, n.fs, n.c, n.b, n.a, n.wr, n.ol, n.img, n.ct, n.ab, n.cx, n.cy, n.v, n.ti, n.m, n.hz, n.mk, n.sh]);
+    const sig = JSON.stringify([kind === 1 ? n.h : 0, n.sk, n.f, n.s, n.fs, n.c, n.b, n.a, n.wr, n.ol, n.img, n.ct, n.ab, n.cx, n.cy, n.v, n.ti, n.m, n.hz, n.mk, n.sh, n.rtl, n.pl, n.ar, n.ru, n.lh]);
     if (el._sig === sig) return;
     el._sig = sig;
     if (kind === 0) s.background = css(n.f);
@@ -321,7 +355,7 @@ function paint(state) {
       el.innerHTML = '<div style=""' + n.sh + '""></div>'; s.overflow = 'visible';
     } else if (kind === 2) {
       const img = el.firstChild;
-      img.dataset.ct = n.ct ? '1' : ''; img.dataset.ab = n.ab ? '1' : '';
+      img.dataset.ct = n.ct ? '1' : ''; img.dataset.ab = n.ab ? '1' : ''; img.dataset.ar = n.ar ? '1' : '';
       if (!n.ct) { const hidden = img.style.visibility; img.style.cssText = 'width:100%;height:100%;display:block;object-fit:cover;object-position:' + ((n.cx ?? 0.5) * 100) + '% ' + ((n.cy ?? 0.5) * 100) + '%'; img.style.visibility = hidden; }
       if (img.getAttribute('src') !== n.img) {
         img.style.visibility = 'visible';
@@ -336,15 +370,20 @@ function paint(state) {
       else applyTrailerMute(el, !!n.m);
     } else {
       const align = n.a === 1 ? 'center' : n.a === 2 ? 'right' : 'left';
-      s.fontSize = (n.fs || 32) + 'px'; s.color = css(n.c); s.fontWeight = n.b ? '700' : '400'; s.textAlign = align;
-      s.webkitTextStroke = n.sk ? '4px ' + css(n.sk) : ''; s.paintOrder = n.sk ? 'stroke fill' : '';
-      s.lineHeight = n.wr ? '1.45' : (n.h || 0) + 'px'; s.overflow = 'hidden';   // one-line text is centred in its box, as on the TV
-      s.whiteSpace = n.wr ? 'pre-wrap' : 'nowrap'; s.textOverflow = n.wr ? 'clip' : 'ellipsis';
+      // Rich text: the runs carry size, colour, weight and effects; the first run's size is the base. Never cut;
+      // wrapped runs sit at the top, unwrapped ones are centred as a block (several lines included).
+      const rich = !!(n.ru && n.ru.length), centred = rich && !n.wr;
+      s.fontSize = (rich ? n.ru[0].fs || 0 : n.fs || 32) + 'px'; s.color = css(n.c); s.fontWeight = n.b && !rich ? '700' : '400'; s.textAlign = align;
+      s.direction = n.rtl ? 'rtl' : 'ltr'; s.unicodeBidi = n.pl ? 'plaintext' : '';   // physical align; resolved direction
+      s.webkitTextStroke = n.sk && !rich ? '4px ' + css(n.sk) : ''; s.paintOrder = n.sk && !rich ? 'stroke fill' : '';
+      s.lineHeight = rich && n.lh ? (n.lh * (n.ru[0].fs || n.fs || 32)) + 'px' : n.wr || rich ? '1.45' : (n.h || 0) + 'px'; s.overflow = 'hidden';   // one-line text is centred in its box, as on the TV
+      s.whiteSpace = n.wr ? 'pre-wrap' : rich ? 'pre' : 'nowrap'; s.textOverflow = n.wr || rich ? 'clip' : 'ellipsis';
       // Wrapped text shows whole lines only (same 1.45 line height as the TV); extra lines end in an ellipsis.
-      const clamp = n.wr && !n.f && !n.ol;
-      s.display = clamp ? '-webkit-box' : ''; s.webkitBoxOrient = clamp ? 'vertical' : '';
+      const clamp = n.wr && !n.f && !n.ol && !rich;
+      s.display = clamp ? '-webkit-box' : centred ? 'flex' : ''; s.webkitBoxOrient = clamp ? 'vertical' : '';
+      s.flexDirection = centred ? 'column' : ''; s.justifyContent = centred ? 'center' : '';
       s.webkitLineClamp = clamp ? String(Math.max(1, Math.floor(((n.h || 0) + (n.fs || 32) * 0.2) / ((n.fs || 32) * 1.45)))) : '';
-      el.innerHTML = textHtml(n);
+      el.innerHTML = !rich ? textHtml(n) : centred ? '<div style=width:100%>' + runsHtml(n) + '</div>' : runsHtml(n);
     }
   });
   for (const [k, el] of els) if (!seen.has(k)) { el.remove(); els.delete(k); }

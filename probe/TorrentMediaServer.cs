@@ -26,6 +26,9 @@ namespace Ru7100Probe
         private int disposed;
 
         public long LastUncachedRange => Interlocked.Read(ref lastUncachedRange);
+        /// Sees every chunk handed to the player as (file offset, buffer, index, count), on the read loop, before it is
+        /// written: the Matroska subtitle scanner reads styled tracks this way. A tap that throws is switched off.
+        public Action<long, byte[], int, int> Tap { get; set; }
         public string Diagnostics => string.Join("\n", recentRanges.ToArray());
 
         public string Url { get; }
@@ -160,6 +163,12 @@ namespace Ru7100Probe
                                 break;
                             misses = 0;   // the budget is for one stuck position, not for a whole (hours-long) range
                             cancellation.ThrowIfCancellationRequested();
+                            var tap = Tap;
+                            if (tap != null)
+                            {
+                                try { tap(start + delivered, buffer, 0, count); }
+                                catch (Exception error) { Tap = null; Trace("subtitle tap off: " + error.Message); }
+                            }
                             // The idle deadline covers waiting for data only: a paused AVPlay stops reading and this
                             // write may block for as long as the viewer pauses.
                             idle.CancelAfter(Timeout.Infinite);

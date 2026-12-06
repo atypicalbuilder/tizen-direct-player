@@ -1,0 +1,6 @@
+.gradle/
+build/
+app/build/
+local.properties
+# The owner's TV address and MAC (home network details): never committed.
+tv.properties

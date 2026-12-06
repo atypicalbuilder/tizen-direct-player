@@ -13,6 +13,7 @@ namespace Ru7100.Core.Ui
         /// Left edge of the tile's whole slot (a Top 10 tile's numeral included); the card of a ranked tile starts here.
         public int SlotX;
         public string RowTitle;
+        public string RankScope;
     }
 
     /// Popped card geometry: the 16:9 video area on top, the panel under it.
@@ -75,7 +76,12 @@ namespace Ru7100.Core.Ui
 
             f.Shadow(key + ":shadow", c.X, c.Y, c.W, c.H, UiTheme.RadiusCard);   // soft lift, mostly below
             f.Box(key + ":ph", c.X, c.Y, c.W, c.H, CardPanel).R(UiTheme.RadiusCard);
-            Line(f, key + ":alt", c.X + CardPad, c.Y + c.VideoH - UiScale.LineH(UiScale.Heading) - 20, c.W - 2 * CardPad, tile.Title, UiScale.Heading, UiTheme.Text, true);
+            // The title once: its logo when there is one, else text (seen while the art loads or when there is none).
+            var logoUrl = landscape ? tile.Logo : extras?.Logo ?? UiFormat.LogoFor(tile.Id);
+            if (UiMissingImages.IsMissing(logoUrl))
+                logoUrl = null;
+            if (logoUrl == null)
+                Line(f, key + ":alt", c.X + CardPad, c.Y + c.VideoH - UiScale.LineH(UiScale.Heading) - 20, c.W - 2 * CardPad, tile.Title, UiScale.Heading, UiTheme.Text, true);
             if (landscape)
             {
                 var cardArt = HomeCardArt(TileStyle.Landscape, tile);
@@ -83,7 +89,8 @@ namespace Ru7100.Core.Ui
                 // The row card's art is card-sized (480x270 art, a w500 still); grown to the popped size it would be
                 // soft, so sharper art fades in over it once focus has rested: the title's full backdrop (the
                 // billboard shows the same file, so it is already decoded) or the full-size still.
-                var sharpUrl = UiFormat.IsCardArt(tile.Image) ? UiFormat.BackgroundFor(tile.Id) : cardArt != (tile.Image ?? tile.Poster) ? tile.Image ?? tile.Poster : null;
+                var source = LandscapeArt(tile);
+                var sharpUrl = UiFormat.IsCardArt(source) ? UiFormat.BackgroundFor(tile.Id) : cardArt != source ? source : null;
                 if (sharpUrl != null)
                 {
                     var sharp = CardStill(f, key + ":card-art", c, sharpUrl, 0.5);
@@ -121,7 +128,6 @@ namespace Ru7100.Core.Ui
 
             var over = f.Nodes.Count;
             f.VerticalGradient(key + ":scrim", c.X, c.Y + c.VideoH / 2, c.W, c.VideoH - c.VideoH / 2, "#000000", 0, 200);
-            var logoUrl = landscape ? tile.Logo : extras?.Logo ?? UiFormat.LogoFor(tile.Id);
             var logo = f.Image(key + (landscape ? ":logo" : ":card-logo"), c.X + CardPad, c.Y + c.VideoH - 24 - 96, (int)(c.W * 0.5), 96, logoUrl);
             if (logo != null)
             {
@@ -139,7 +145,7 @@ namespace Ru7100.Core.Ui
 
             // Top 10: the card covers its numeral, so it carries the rank itself.
             if (tile.Rank > 0)
-                Badge(f, key + ":card:rank", c.X + 12, c.Y + 12, "#" + tile.Rank + (string.IsNullOrEmpty(a.RowTitle) ? "" : " in " + RankScope(a.RowTitle)), UiTheme.Accent, UiTheme.TextOnAccent);
+                Badge(f, key + ":card:rank", c.X + 12, c.Y + 12, string.IsNullOrEmpty(a.RankScope) ? Tr.F("pop.rank", "#{0}", tile.Rank) : Tr.F("pop.rank-in", "#{0} in {1}", tile.Rank, a.RankScope), UiTheme.Accent, UiTheme.TextOnAccent);
 
             // Panel: Play, My List, Rate, and More info on the right; then facts and genres. The filled button is the
             // one OK activates now: on the card itself that is what OK does on the tile (resume, or the title page);
@@ -214,12 +220,8 @@ namespace Ru7100.Core.Ui
             }
         }
 
-        /// "Top 10 series today" → "series today".
-        internal static string RankScope(string rowTitle)
-        {
-            var text = rowTitle ?? "";
-            return text.StartsWith("Top 10 ", StringComparison.OrdinalIgnoreCase) ? text.Substring(7) : text;
-        }
+        /// What a ranked row's badge counts within: the row's own scope ("series today") or else its title.
+        internal static string RankScope(HomeRow row) => row == null ? null : row.RankScope ?? row.Title;
 
         private static UiNode CardStill(UiFrame f, string key, PopCardRect c, string url, double cropY)
         {
@@ -251,8 +253,8 @@ namespace Ru7100.Core.Ui
                 return UiFormat.Facts(progress, Rating(extras));
             string length = progress;
             if (length == null && extras != null)
-                length = series ? extras.Seasons > 0 ? extras.Seasons + (extras.Seasons == 1 ? " Season" : " Seasons") : null : extras.Runtime;
-            return UiFormat.Facts(series ? "Series" : "Movie", length, Rating(extras));
+                length = series ? extras.Seasons > 0 ? Tr.P("facts.seasons", extras.Seasons, one: "{0} Season", other: "{0} Seasons") : null : UiFormat.RuntimeText(extras.Runtime);
+            return UiFormat.Facts(TypeName(tile.Type == MediaType.Series ? MediaType.Series : MediaType.Movie), length, Rating(extras));
         }
 
         /// HD / 4K only when the best playable source is already known (never resolves sources on a dwell).

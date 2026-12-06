@@ -71,8 +71,14 @@ namespace Ru7100.Preview
                 if (args[i] == "--live") liveArg = true;
                 else if (args[i] == "--fake") liveArg = false;
                 else if (args[i] == "--port" && i + 1 < args.Length) port = int.Parse(args[++i]);
+                else if (args[i] == "--account") Composition.Options.RealAccount = true;
+                else if (args[i] == "--netflix-seed" && i + 1 < args.Length) Composition.Options.NetflixSeedPath = args[++i];
+                else if (args[i] == "--feedback" && i + 1 < args.Length) Composition.Options.FeedbackPath = args[++i];
+                else if (args[i] == "--no-discovery") Composition.Options.DisableDiscovery = true;
+                else if (args[i] == "--data" && i + 1 < args.Length) dataDirectory = Path.GetFullPath(args[++i]);
             }
-            dataDirectory = Path.Combine(Path.GetTempPath(), "ru7100-ui-preview");
+            if (dataDirectory == null)
+                dataDirectory = Path.Combine(Path.GetTempPath(), "ru7100-ui-preview");
             // Each preview serves torrent streams on its own loopback port: several previews on one Mac (yours, a
             // reviewer's) used to fight over the TV's fixed port, and every source of the loser failed to start.
             if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RU7100_MEDIA_PORT")))
@@ -168,6 +174,14 @@ namespace Ru7100.Preview
                     while (request.QueryString["since"] != null && FrameVersion() == since && DateTime.UtcNow < deadline)
                         await Task.Delay(15).ConfigureAwait(false);
                     Write(response, "application/json", State());
+                }
+                else if (request.HttpMethod == "POST" && path == "/missing-image")
+                {
+                    string url;
+                    using (var reader = new System.IO.StreamReader(request.InputStream))
+                        url = await reader.ReadToEndAsync().ConfigureAwait(false);
+                    Write(response, "text/plain", "ok");
+                    _ = CheckMissingImageAsync(url);
                 }
                 else if (request.HttpMethod == "POST" && path == "/video-report")
                 {
@@ -281,6 +295,17 @@ namespace Ru7100.Preview
                         Console.WriteLine("Back on the root screen: the TV app would exit here.");
                     Write(response, "text/plain; charset=utf-8", Text());
                 }
+                else if (request.HttpMethod == "POST" && path == "/discovery/refresh")
+                {
+                    // Rebuilds the discovery rows now (Home reloads them when done) and returns the report.
+                    if (app?.Discovery == null) { response.StatusCode = 409; Write(response, "text/plain", "Discovery is off (fake data or --no-discovery)."); }
+                    else Write(response, "application/json", Newtonsoft.Json.JsonConvert.SerializeObject(await app.Discovery.RefreshNowAsync(CancellationToken.None).ConfigureAwait(false), Newtonsoft.Json.Formatting.Indented));
+                }
+                else if (request.HttpMethod == "GET" && path == "/discovery/report")
+                {
+                    var report = app == null ? null : await app.Store.ReadAsync(Ru7100.Core.Discovery.DiscoveryKeys.Report, CancellationToken.None).ConfigureAwait(false);
+                    Write(response, "application/json", report ?? "{}");
+                }
                 else if (request.HttpMethod == "POST" && path == "/reset")
                 {
                     Reset();
@@ -304,6 +329,26 @@ namespace Ru7100.Preview
                 {
                 }
             }
+        }
+
+        private static readonly System.Net.Http.HttpClient ImageCheck = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+
+        /// A picture the page could not load: a "not found" from its host makes layouts use the next picture
+        /// (UiMissingImages), as the TV's image cache does. Network trouble is not reported.
+        private static async Task CheckMissingImageAsync(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("http", StringComparison.Ordinal))
+                return;
+            try
+            {
+                using (var answer = await ImageCheck.GetAsync(url, System.Net.Http.HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false))
+                {
+                    var code = (int)answer.StatusCode;
+                    if (code == 404 || code == 410)
+                        UiMissingImages.Report(url);
+                }
+            }
+            catch (Exception) { }
         }
 
         /// Same-origin proxy for the torrent engine's loopback stream (range requests pass through).
@@ -382,18 +427,30 @@ namespace Ru7100.Preview
                     screen,
                     live,
                     background = frame.Background,
+                    rtl = frame.Rtl,
                     nodes = frame.Nodes.Select(n => new
                     {
                         k = n.Key, t = (int)n.Kind, x = n.X, y = n.Y, w = n.W, h = n.H, o = n.Opacity,
                         f = n.Fill, s = n.Text, fs = n.FontSize, c = n.Color, b = n.Bold, a = (int)n.Align,
                         wr = n.Wrap, ol = n.Outline, sk = n.Stroke, img = PreviewImage(n), mk = UiGlyphs.IsGlyph(n.ImageUrl, out _), sh = PreviewShadow(n), ct = n.Contain, ab = n.AnchorBottom, cx = n.CropX == 0.5 ? (double?)null : n.CropX, cy = n.CropY == 0.5 ? (double?)null : n.CropY, v = n.VideoId, ti = n.TitleId, m = n.Muted,
-                        r = n.EffectiveRadius, hz = !n.Vertical
+                        r = n.EffectiveRadius, hz = !n.Vertical,
+                        rtl = n.Rtl, pl = n.TextDir == UiTextDir.PerLine, ar = n.AnchorRight, ru = PreviewRuns(n), lh = UiRichText.Has(n) && n.LineHeight > 0 ? n.LineHeight : (double?)null
                     }),
                     text = UiText.RenderText(shell),
                     video = screen == "Player" ? video.VideoState : null
                 }, new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore, DefaultValueHandling = DefaultValueHandling.Ignore });
             }
         }
+
+        /// Rich text runs (UiRichText), compact: zero, false and null fields are left out (the page reads them as 0, false
+        /// and none), and an outline or shadow the TV would not draw (no width, no colour, alpha 00) is dropped.
+        private static object PreviewRuns(UiNode n) =>
+            !UiRichText.Has(n) ? null : n.Runs.Select(r => new
+            {
+                t = r.Text, fs = r.FontSize, c = r.Color, b = r.Bold, i = r.Italic, u = r.Underline, st = r.Strike,
+                oc = UiRichText.HasOutline(r) ? r.OutlineColor : null, ow = UiRichText.HasOutline(r) ? r.OutlineWidth : 0,
+                sc = UiRichText.HasShadow(r) ? r.ShadowColor : null, sd = UiRichText.HasShadow(r) ? r.ShadowDepth : 0, bl = r.Blur
+            }).ToList();
 
         /// Glyphs reach the page as an SVG mask (same shapes as the TV's PNG); shadows carry only their CSS.
         private static string PreviewImage(UiNode n) =>

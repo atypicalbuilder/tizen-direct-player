@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 
 namespace Ru7100.Core.Ui
 {
-    /// Extension: a card owned by an optional extension (HomeViewModel partial hooks), which decides what OK opens.
     /// Service: a Services-row card (opens that service's page). SeeAll: the last card of a service row (opens Browse
     /// with Tile.BrowsePreset). ServiceChip: a chip of a service page's header (Home, Series, Movies).
     public enum TileAction { Details, Resume, PlayFirst, Search, Browse, Queue, Addons, SignIn, Account, Motion, Home, Service, SeeAll, ServiceChip }
@@ -57,6 +56,8 @@ namespace Ru7100.Core.Ui
     {
         public string Key { get; set; }
         public string Title { get; set; }
+        /// Ranked rows: what the rank badge on a popped card counts within ("series today"); null: the row title.
+        public string RankScope { get; set; }
         public bool IsMenu { get; set; }
         public TileStyle Style { get; set; }
         public IReadOnlyList<Tile> Items { get; set; } = Array.Empty<Tile>();
@@ -101,8 +102,17 @@ namespace Ru7100.Core.Ui
             Intro = new LaunchIntro();
             this.afterIntro = afterIntro;
             this.loadAfter = loadAfter;
+            startupReads = loadAfter;
             return this;
         }
+
+        /// The start-up reads, kept for the intro's language gate (loadAfter is cleared once Home's first load waits).
+        private System.Threading.Tasks.Task startupReads;
+
+        /// The UI language the intro is drawn in is final: always, unless this build offers another language and the
+        /// start-up reads (which apply the saved choice) are still running. Never parses a pack (UI thread).
+        private bool IntroLanguageSettled =>
+            startupReads == null || startupReads.IsCompleted || UiLanguages.StartupSettled || !UiLanguages.MayOfferChoice;
 
         /// The app's start-up reads (settings, sign-in, library): Home's first loads wait for them, while the intro
         /// plays straight away (lean start).
@@ -116,7 +126,7 @@ namespace Ru7100.Core.Ui
         {
             if (Intro == null || Intro.Started || Intro.Done)
                 return;
-            if (!Intro.TryStart(nowMs, Services.LaunchIntroReady?.Invoke() ?? true))
+            if (!Intro.TryStart(nowMs, Services.LaunchIntroReady?.Invoke() ?? true, IntroLanguageSettled))
                 return;
             Services.LaunchTrace?.Invoke("intro: start");
             if (Services.LaunchSoundEnabled)
@@ -125,7 +135,7 @@ namespace Ru7100.Core.Ui
 
         /// Clock time for the layout (the intro's timeline).
         public long LayoutNowMs => NowMs;
-        public override string Title => Service?.Name ?? "Home";
+        public override string Title => Service?.Name ?? Tr.T("home.title", "Home");
 
         /// Home (null), or one streaming service's page (docs/streaming-services.md): the same rows, billboard and
         /// pop-out cards, scoped to that service, with a chip bar instead of the menu and the service's tint.
@@ -295,27 +305,27 @@ namespace Ru7100.Core.Ui
         {
             var tiles = new List<Tile>
             {
-                new Tile { Id = "home", Title = "Home", Action = TileAction.Home },
-                new Tile { Id = "search", Title = "Search", Action = TileAction.Search }
+                new Tile { Id = "home", Title = Tr.T("home.menu.home", "Home"), Action = TileAction.Home },
+                new Tile { Id = "search", Title = Tr.T("home.menu.search", "Search"), Action = TileAction.Search }
             };
             if (Services.Browse != null)
-                tiles.Add(new Tile { Id = "browse", Title = "Browse", Action = TileAction.Browse });
+                tiles.Add(new Tile { Id = "browse", Title = Tr.T("home.menu.browse", "Browse"), Action = TileAction.Browse });
             if (Services.Queue != null)
-                tiles.Add(new Tile { Id = "queue", Title = "Queue", Action = TileAction.Queue });
+                tiles.Add(new Tile { Id = "queue", Title = Tr.T("home.menu.queue", "Queue"), Action = TileAction.Queue });
             if (Services.Account != null && !Services.Account.IsSignedIn)
-                tiles.Add(new Tile { Id = "signin", Title = "Sign in to Stremio", Action = TileAction.SignIn });
+                tiles.Add(new Tile { Id = "signin", Title = Tr.T("signin.title", "Sign in to Stremio"), Action = TileAction.SignIn });
             if (Services.Player?.Settings != null || Services.Addons != null || Services.Account != null)
-                tiles.Add(new Tile { Id = "settings", Title = "Settings", Action = TileAction.Motion });
+                tiles.Add(new Tile { Id = "settings", Title = Tr.T("home.menu.settings", "Settings"), Action = TileAction.Motion });
             return tiles;
         }
 
         /// Service page header: Home, Series and Movies switch the rows' type; Genres opens the service in Browse.
         private IReadOnlyList<Tile> ChipTiles() => new[]
         {
-            new Tile { Id = "all", Title = "Home", Action = TileAction.ServiceChip },
-            new Tile { Id = "series", Title = "Series", Action = TileAction.ServiceChip },
-            new Tile { Id = "movie", Title = "Movies", Action = TileAction.ServiceChip },
-            new Tile { Id = "genres", Title = "Genres", Action = TileAction.SeeAll, BrowsePreset = Preset(null) }
+            new Tile { Id = "all", Title = Tr.T("home.menu.home", "Home"), Action = TileAction.ServiceChip },
+            new Tile { Id = "series", Title = Tr.T("service.chip.series", "Series"), Action = TileAction.ServiceChip },
+            new Tile { Id = "movie", Title = Tr.T("service.chip.movies", "Movies"), Action = TileAction.ServiceChip },
+            new Tile { Id = "genres", Title = Tr.T("service.chip.genres", "Genres"), Action = TileAction.SeeAll, BrowsePreset = Preset(null) }
         };
 
         private MediaType? ModeType => ServiceMode == "series" ? MediaType.Series : ServiceMode == "movie" ? MediaType.Movie : (MediaType?)null;
@@ -334,7 +344,7 @@ namespace Ru7100.Core.Ui
         }
 
         private static Tile SeeAll(IDictionary<BrowseFilter, string> preset) =>
-            new Tile { Id = "seeall", Title = "See all", Action = TileAction.SeeAll, BrowsePreset = preset };
+            new Tile { Id = "seeall", Title = Tr.T("service.see-all", "See all"), Action = TileAction.SeeAll, BrowsePreset = preset };
 
         private static Tile TitleTile(Ru7100.Core.Addons.ServiceTitle t) => new Tile
         {
@@ -371,7 +381,7 @@ namespace Ru7100.Core.Ui
                         if (!current()) return;
                         var tiles = page.Titles.Select(TitleTile).ToList();
                         if (tiles.Count > 0) tiles.Add(SeeAll(Preset(g)));
-                        SetRow("svc:genre:" + g, g, tiles, TileStyle.Landscape);
+                        SetRow("svc:genre:" + g, BrowseViewModel.GenreLabel(g), tiles, TileStyle.Landscape);
                     }, _ => { }, cancel);
                 }
             };
@@ -382,7 +392,7 @@ namespace Ru7100.Core.Ui
                 if (!current()) return;
                 var tiles = page.Titles.Select((t, i) => { var tile = TitleTile(t); tile.Rank = i + 1; return tile; }).ToList();
                 if (tiles.Count > 0) tiles.Add(SeeAll(Preset(null)));
-                SetRow("svc:popular", "Popular in the " + Ru7100.Core.Addons.StreamingServices.Region, tiles, TileStyle.Ranked);
+                SetRow("svc:popular", Tr.F("service.popular-in", "Popular in the {0}", UiFormat.RegionName(Ru7100.Core.Addons.StreamingServices.Region)), tiles, TileStyle.Ranked);
                 startGenres();
             }, _ => startGenres(), cancel);
             Load(token => catalog.GetNewAsync(service, now, ServiceRows.NewDays, ServiceRows.RowCount * 2, token), titles =>
@@ -390,7 +400,7 @@ namespace Ru7100.Core.Ui
                 if (!current()) return;
                 var tiles = titles.Where(t => type == null || t.Meta.Type == type).Take(ServiceRows.RowCount).Select(TitleTile).ToList();
                 if (tiles.Count > 0) tiles.Add(SeeAll(Preset(null)));
-                SetRow("svc:new", "New on " + service.Name, tiles, TileStyle.Landscape);
+                SetRow("svc:new", Tr.F("service.new-on", "New on {0}", service.Name), tiles, TileStyle.Landscape);
             }, _ => { }, cancel);
         }
 
@@ -412,7 +422,7 @@ namespace Ru7100.Core.Ui
                 {
                     if (card == null) return;
                     serviceCards[service.Id] = card;
-                    SetRow("services", "Services", Ru7100.Core.Addons.StreamingServices.All.Where(x => serviceCards.ContainsKey(x.Id)).Select(x =>
+                    SetRow("services", Tr.T("home.row.services", "Services"), Ru7100.Core.Addons.StreamingServices.All.Where(x => serviceCards.ContainsKey(x.Id)).Select(x =>
                     {
                         var c = serviceCards[x.Id];
                         return new Tile { Id = "service:" + x.Id, Title = x.Name, Action = TileAction.Service, ServiceCard = c, Image = c.CardArt };
@@ -428,13 +438,15 @@ namespace Ru7100.Core.Ui
                 return;
             LoadServicesRow();
             var now = Services.Clock.UtcNow;
-            if (Services.Library != null && (Services.Account == null || Services.Account.IsSignedIn))
+            // Signed out keeps the library rows: the library then holds only what was played on this TV (signing out
+            // clears the account's copy), and it syncs to the account once one is linked.
+            if (Services.Library != null)
             {
                 Load(token => Services.Library.GetAllAsync(token), entries =>
                 {
                     libraryEntries = (entries ?? Array.Empty<LibraryEntry>()).Where(e => !e.Removed && !e.Temp).ToList();
                     SetContinueRow();
-                    SetRow("library", "Your library", libraryEntries.OrderByDescending(e => e.Modified).Select(e => new Tile
+                    SetRow("library", Tr.T("home.row.library", "Your library"), libraryEntries.OrderByDescending(e => e.Modified).Select(e => new Tile
                     {
                         Id = e.Id, Type = e.Type, Title = e.Name, Poster = e.Poster,
                         Image = UiFormat.CardArtFor(e.Id), Logo = UiFormat.LogoFor(e.Id),
@@ -446,21 +458,79 @@ namespace Ru7100.Core.Ui
                     BuildFirstEpisodes();
                 }, _ => { });
             }
-            if (Services.Recommendations != null)
-            {
-                Load(token => Services.Recommendations.GetAsync(token), items =>
-                {
-                    feed = (items ?? Array.Empty<RecommendationItem>()).Where(i => i?.Meta != null).ToList();
-                    SetRow("foryou", "For you", feed.Select(i => new Tile
-                    {
-                        Id = i.Meta.Id, Type = i.Meta.Type, Title = i.Meta.Name, Subtitle = i.Reason, Poster = i.Meta.Poster,
-                        Image = UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id)
-                    }).ToList(), TileStyle.Landscape);
-                    BuildFirstEpisodes();
-                    LoadShortEpisodes();
-                }, _ => { });
-            }
+            LoadFeed();
         }
+
+        private bool feedSubscribed;
+
+        /// The recommendation feed: one "For you" row, or, when the feed keeps its rows (the TV's discovery engine),
+        /// its first row in the "For you" place and the others after the Services row. Reloads when a new feed is stored.
+        private void LoadFeed()
+        {
+            if (Services.Recommendations == null)
+                return;
+            if (!feedSubscribed)
+            {
+                feedSubscribed = true;
+                Action changed = () => Services.Dispatcher?.Post(() => { if (!Lifetime.IsCancellationRequested) LoadFeed(); });
+                Services.RecommendationsChanged += changed;
+                Lifetime.Register(() => Services.RecommendationsChanged -= changed);
+            }
+            if (Services.Recommendations is IRecommendationRowsFeed rowsFeed)
+            {
+                Load(token => rowsFeed.GetRowsAsync(token), list => ApplyFeedRows(list ?? Array.Empty<RecommendationRowView>()), _ => { });
+                return;
+            }
+            Load(token => Services.Recommendations.GetAsync(token), items =>
+            {
+                feed = (items ?? Array.Empty<RecommendationItem>()).Where(i => i?.Meta != null).ToList();
+                SetRow("foryou", Tr.T("home.row.for-you", "For you"), feed.Select(FeedTile).ToList(), TileStyle.Landscape);
+                BuildFirstEpisodes();
+                LoadShortEpisodes();
+            }, _ => { });
+        }
+
+        /// A recommendation card (also the phone snapshot's For you and Your shows tiles, core/App/SyncSnapshot.cs).
+        public static Tile FeedTile(RecommendationItem i) => new Tile
+        {
+            Id = i.Meta.Id, Type = i.Meta.Type, Title = i.Meta.Name, Subtitle = i.Reason, Poster = i.Meta.Poster,
+            Image = UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id)
+        };
+
+        private void ApplyFeedRows(IReadOnlyList<RecommendationRowView> list)
+        {
+            var shown = list.Where(r => r?.Items != null && r.Items.Any(i => i?.Meta != null)).ToList();
+            feed = shown.SelectMany(r => r.Items).Where(i => i?.Meta != null).ToList();
+            if (shown.Count == 0)
+                SetRow("foryou", Tr.T("home.row.for-you", "For you"), Array.Empty<Tile>(), TileStyle.Landscape);
+            else
+                SetRow("foryou", shown[0].Title == null ? Tr.T("home.row.for-you", "For you") : Tr.Data(shown[0].TitleKey, shown[0].Title, shown[0].TitleArgs), RowTiles(shown[0]), TileStyle.Landscape);
+            var keys = shown.Skip(1).Select(r => "feed:" + r.Id).ToList();
+            foreach (var stale in order.Where(k => k.StartsWith("feed:", StringComparison.Ordinal) && !keys.Contains(k)).ToList())
+            {
+                order.Remove(stale);
+                rows.Remove(stale);
+            }
+            var at = order.IndexOf("services") + 1;
+            foreach (var row in shown.Skip(1))
+            {
+                var key = "feed:" + row.Id;
+                order.Remove(key);
+                order.Insert(Math.Min(at++, order.Count), key);
+                SetRow(key, Tr.Data(row.TitleKey, row.Title, row.TitleArgs), RowTiles(row));
+            }
+            BuildFirstEpisodes();
+            LoadShortEpisodes();
+        }
+
+        /// The "Your shows" row's reasons are short status labels ("New Season", "Season 3 · Jan 14"): shown as the
+        /// card's corner badge, like the New episodes row.
+        public static List<Tile> RowTiles(RecommendationRowView row) => row.Items.Where(i => i?.Meta != null).Select(i =>
+        {
+            var tile = FeedTile(i);
+            if (row.Id == "your-shows") tile.Badge = i.Reason;
+            return tile;
+        }).ToList();
 
         /// Shows with episodes that came out since the viewer last watched them (filled by the new-episodes check;
         /// kept between reloads so Continue watching keeps its labels at once).
@@ -472,27 +542,50 @@ namespace Ru7100.Core.Ui
             public VideoInfo First, Latest;
             public int Count;
             public bool NewSeason => First != null && First.Episode == 1 && First.Season > 1;
-            public string Badge => NewSeason ? "New Season" : "New Episode";
+            public string Badge => NewSeason ? Tr.T("home.badge.new-season", "New Season") : Tr.T("home.badge.new-episode", "New Episode");
         }
 
+        /// A new episode moves its show up only when the viewer was watching it within this long before it came out.
+        public static readonly TimeSpan FollowingWindow = TimeSpan.FromDays(30);
+
         /// Continue watching: titles stopped part-way, and series whose next episode is up (after an episode is
-        /// finished the library points at the next released one with a 1 ms offset, Stremio's "up next"). A show with
-        /// a new episode carries a "New Episode" / "New Season" label and moves up as if watched when it came out.
+        /// finished the library points at the next released one with a 1 ms offset, Stremio's "up next"). Most recent
+        /// activity first: the library item's modified time, which every play, progress save and watched mark moves
+        /// (a series' lastWatched is the release date of its last watched episode, Stremio's rule for new-episode
+        /// checks, so it cannot order by recency). A show with a new episode carries a "New Episode" / "New Season"
+        /// label; if the viewer was following it (active within FollowingWindow before the episode came out) it moves
+        /// up as if watched when the episode came out, so a show dropped long ago keeps its place.
         public static IReadOnlyList<Tile> ContinueTiles(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
         {
             fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
-            DateTimeOffset SortKey(LibraryEntry e)
-            {
-                var watched = e.State.LastWatched ?? e.Modified;
-                return fresh.TryGetValue(e.Id, out var f) && f.Latest?.Released > watched ? f.Latest.Released.Value : watched;
-            }
-            return entries.Where(IsContinue).OrderByDescending(SortKey).Select(e =>
+            return ContinueOrder(entries, fresh).Select(e =>
             {
                 var tile = ContinueTile(e);
                 if (fresh.TryGetValue(e.Id, out var f))
                     tile.Badge = f.Badge;
                 return tile;
             }).ToList();
+        }
+
+        /// The entries of Continue watching in its order (see ContinueTiles).
+        public static IReadOnlyList<LibraryEntry> ContinueOrder(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
+        {
+            fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
+            DateTimeOffset SortKey(LibraryEntry e) =>
+                fresh.TryGetValue(e.Id, out var f) && Following(e, f) ? f.Latest.Released.Value : LastActive(e);
+            return entries.Where(IsContinue).OrderByDescending(SortKey).ToList();
+        }
+
+        /// The viewer's latest activity on a title: the library item's modified time, or lastWatched when later.
+        public static DateTimeOffset LastActive(LibraryEntry e) =>
+            e.State?.LastWatched > e.Modified ? e.State.LastWatched.Value : e.Modified;
+
+        /// The viewer was following the show: active on it within FollowingWindow before its newest new episode came out.
+        public static bool Following(LibraryEntry e, FreshEpisodes fresh)
+        {
+            var released = fresh?.Latest?.Released;
+            var active = LastActive(e);
+            return released > active && released.Value - active <= FollowingWindow;
         }
 
         /// Stopped part-way (over a second in), or a series whose next episode is up.
@@ -503,7 +596,7 @@ namespace Ru7100.Core.Ui
             e.Type == MediaType.Series && e.State.TimeOffsetMs > 0 && e.State.TimeOffsetMs <= 1000 && !string.IsNullOrEmpty(e.State.VideoId);
 
         private void SetContinueRow() =>
-            SetRow("continue", "Continue watching", ContinueTiles(libraryEntries, freshShows), TileStyle.Landscape);
+            SetRow("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(libraryEntries, freshShows), TileStyle.Landscape);
 
         private static Tile ContinueTile(LibraryEntry e)
         {
@@ -512,7 +605,7 @@ namespace Ru7100.Core.Ui
             var isEpisode = e.Type == MediaType.Series && parts.Length >= 3
                 && int.TryParse(parts[parts.Length - 2], out season) && int.TryParse(parts[parts.Length - 1], out episode);
             var upNext = IsUpNext(e);
-            var left = upNext ? "Up next" : e.State.DurationMs > 0 ? UiFormat.Remaining(e.State.DurationMs - e.State.TimeOffsetMs) : null;
+            var left = upNext ? Tr.T("home.up-next", "Up next") : e.State.DurationMs > 0 ? UiFormat.Remaining(e.State.DurationMs - e.State.TimeOffsetMs) : null;
             return new Tile
             {
                 Id = e.Id, Type = e.Type, Title = e.Name, Poster = e.Poster,
@@ -528,11 +621,11 @@ namespace Ru7100.Core.Ui
         private void BuildFirstEpisodes()
         {
             var started = new HashSet<string>(libraryEntries.Where(e => e.State != null && (e.State.TimeOffsetMs > 0 || e.State.TimesWatched > 0 || !string.IsNullOrEmpty(e.State.Watched))).Select(e => e.Id));
-            SetRow("firsteps", "Start something new", feed.Where(i => i.Meta.Type == MediaType.Series && !started.Contains(i.Meta.Id)).Take(12).Select(i => new Tile
+            SetRow("firsteps", Tr.T("home.row.first-episodes", "Start something new"), feed.Where(i => i.Meta.Type == MediaType.Series && !started.Contains(i.Meta.Id)).Take(12).Select(i => new Tile
             {
                 Id = i.Meta.Id, Type = MediaType.Series, Title = i.Meta.Name, Poster = i.Meta.Poster,
                 Image = UiFormat.EpisodeStill(i.Meta.Id, 1, 1) ?? UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id),
-                Subtitle = "S1:E1 · " + (i.Reason ?? "Pilot"), Action = TileAction.PlayFirst, VideoId = i.Meta.Id + ":1:1"
+                Subtitle = "S1:E1 · " + (i.Reason ?? Tr.T("home.pilot", "Pilot")), Action = TileAction.PlayFirst, VideoId = i.Meta.Id + ":1:1"
             }).ToList(), TileStyle.Landscape);
         }
 
@@ -558,9 +651,9 @@ namespace Ru7100.Core.Ui
                     .Select(f => new Tile
                     {
                         Id = f.c.Item1, Type = MediaType.Series, Title = f.c.Item2, Poster = f.c.Item3,
-                        Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = f.Item2.Runtime + " episodes"
+                        Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = Tr.F("home.short.runtime", "{0} episodes", UiFormat.RuntimeText(f.Item2.Runtime))
                     }).ToList();
-            }, tiles => SetRow("short", "Short episodes", tiles, TileStyle.Landscape), _ => { });
+            }, tiles => SetRow("short", Tr.T("home.row.short", "Short episodes"), tiles, TileStyle.Landscape), _ => { });
         }
 
         private void LoadNewEpisodes(IReadOnlyList<LibraryEntry> live, DateTimeOffset now)
@@ -576,7 +669,7 @@ namespace Ru7100.Core.Ui
                 // A show already in Continue watching carries its label there; this row keeps the others and the
                 // episodes coming this week.
                 var inContinue = new HashSet<string>(libraryEntries.Where(IsContinue).Select(e => e.Id));
-                SetRow("new", "New episodes of your shows", NewEpisodeTiles(found.Where(r => r.Fresh == null || !inContinue.Contains(r.Entry.Id))), TileStyle.Landscape);
+                SetRow("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r.Fresh == null || !inContinue.Contains(r.Entry.Id))), TileStyle.Landscape);
             }, _ => { });
         }
 
@@ -640,7 +733,7 @@ namespace Ru7100.Core.Ui
                 Id = c.Entry.Id, Type = MediaType.Series, Title = c.Entry.Name, Poster = c.Entry.Poster,
                 Image = UiFormat.EpisodeStill(c.Entry.Id, c.Fresh.First.Season, c.Fresh.First.Episode) ?? UiFormat.CardArtFor(c.Entry.Id),
                 Logo = UiFormat.LogoFor(c.Entry.Id),
-                Subtitle = UiFormat.EpisodeColon(c.Fresh.Latest) + (c.Fresh.Count > 1 ? " · " + c.Fresh.Count + " new episodes" : ""),
+                Subtitle = UiFormat.EpisodeColon(c.Fresh.Latest) + (c.Fresh.Count > 1 ? " · " + Tr.P("home.new-episodes-count", c.Fresh.Count, one: "{0} new episode", other: "{0} new episodes") : ""),
                 Badge = c.Fresh.Badge, VideoId = c.Fresh.First.Id
             });
             var upcoming = list.Where(c => c.Fresh == null && c.Upcoming != null).OrderBy(c => c.Upcoming.Released).Select(c => new Tile
@@ -648,7 +741,7 @@ namespace Ru7100.Core.Ui
                 Id = c.Entry.Id, Type = MediaType.Series, Title = c.Entry.Name, Poster = c.Entry.Poster,
                 Image = UiFormat.CardArtFor(c.Entry.Id), Logo = UiFormat.LogoFor(c.Entry.Id),
                 Subtitle = UiFormat.EpisodeColon(c.Upcoming),
-                Badge = "Next episode · " + c.Upcoming.Released.Value.ToString("ddd", CultureInfo.InvariantCulture), VideoId = c.Upcoming.Id
+                Badge = Tr.F("home.badge.next-episode-day", "Next episode · {0}", Tr.Day(c.Upcoming.Released.Value.DayOfWeek)), VideoId = c.Upcoming.Id
             });
             return fresh.Concat(upcoming).ToList();
         }
@@ -672,8 +765,9 @@ namespace Ru7100.Core.Ui
                     {
                         var list = (items ?? Array.Empty<MetaSummary>()).ToList();
                         if (top)
-                            SetRow(key, "Top 10 " + (captured.Type == MediaType.Movie ? "movies" : "series") + " today",
-                                list.Take(10).Select((m, i) => new Tile { Id = m.Id, Type = m.Type, Title = m.Name, Subtitle = m.ReleaseInfo, Poster = m.Poster, Rank = i + 1 }).ToList(), TileStyle.Ranked);
+                            SetRow(key, captured.Type == MediaType.Movie ? Tr.T("home.row.top-movies", "Top 10 movies today") : Tr.T("home.row.top-series", "Top 10 series today"),
+                                list.Take(10).Select((m, i) => new Tile { Id = m.Id, Type = m.Type, Title = m.Name, Subtitle = m.ReleaseInfo, Poster = m.Poster, Rank = i + 1 }).ToList(), TileStyle.Ranked,
+                                rankScope: captured.Type == MediaType.Movie ? Tr.T("home.rank-scope.movies", "movies today") : Tr.T("home.rank-scope.series", "series today"));
                         else
                             SetRow(key, captured.Title, list.Select(m => new Tile { Id = m.Id, Type = m.Type, Title = m.Name, Subtitle = m.ReleaseInfo, Poster = m.Poster }).ToList(), TileStyle.Portrait);
                     }, _ => { });
@@ -681,13 +775,13 @@ namespace Ru7100.Core.Ui
             }, _ => { });
         }
 
-        private void SetRow(string key, string title, IReadOnlyList<Tile> items, TileStyle style = TileStyle.Portrait, bool menu = false)
+        private void SetRow(string key, string title, IReadOnlyList<Tile> items, TileStyle style = TileStyle.Portrait, bool menu = false, string rankScope = null)
         {
             // Keep focus on the same tile when a row reloads.
             string focusedId = null;
             if (rows.TryGetValue(key, out var old) && columns.TryGetValue(key, out var col) && col < old.Items.Count)
                 focusedId = old.Items[col].Id;
-            rows[key] = new HomeRow { Key = key, Title = title, Items = items, IsMenu = menu, Style = style };
+            rows[key] = new HomeRow { Key = key, Title = title, Items = items, IsMenu = menu, Style = style, RankScope = rankScope };
             if (focusedId != null)
             {
                 var index = items.ToList().FindIndex(t => t.Id == focusedId);
@@ -703,7 +797,7 @@ namespace Ru7100.Core.Ui
 
         /// Trailer view buttons, as on Netflix: 0 = Play, 1 = More info (the title page).
         public int HeroButton { get; private set; }
-        public static readonly string[] HeroButtons = { "Play", "More info" };
+        public static string[] HeroButtons => new[] { Tr.T("home.hero.play", "Play"), Tr.T("home.hero.more-info", "More info") };
 
         public override bool HandleKey(KeyPress key)
         {
@@ -857,13 +951,13 @@ namespace Ru7100.Core.Ui
             if (Services.Library == null || Services.Catalog == null)
                 return;
             if (InLibrary(tile.Id))
-                Run(token => Services.Library.RemoveAsync(tile.Id, token), () => { Shell.ShowToast("Removed from my library"); Reload(); });
+                Run(token => Services.Library.RemoveAsync(tile.Id, token), () => { Shell.ShowToast(Tr.T("library.removed", "Removed from my library")); Reload(); });
             else
                 Run(async token =>
                 {
                     var meta = await Services.Catalog.GetMetaAsync(tile.Type, tile.Id, token).ConfigureAwait(false);
                     await Services.Library.AddAsync(meta, token).ConfigureAwait(false);
-                }, () => { Shell.ShowToast("Added to my library"); Reload(); });
+                }, () => { Shell.ShowToast(Tr.T("library.added", "Added to my library")); Reload(); });
         }
 
         private void ShrinkCard()
@@ -1170,54 +1264,14 @@ namespace Ru7100.Core.Ui
             });
         }
 
-        /// Settings list: the rarely used destinations (Add-ons, account) and the switches. Choosing a switch flips it
-        /// and keeps the list open with the new value.
-        private void ShowSettings()
+        /// After signing out (Settings or the account dialog): the account's rows go, and Home reloads when it shows.
+        internal void ForgetAccountRows()
         {
-            var settings = Services.Player?.Settings;
-            var buttons = new List<DialogButton>();
-            if (Services.Addons != null)
-                buttons.Add(new DialogButton("Add-ons", () => Shell.Push(new AddonsViewModel())));
-            if (Services.Account != null)
-                buttons.Add(Services.Account.IsSignedIn
-                    ? new DialogButton("Stremio account", () => Open(new Tile { Action = TileAction.Account }))
-                    : new DialogButton("Sign in to Stremio", () => Shell.Push(new SignInViewModel())));
-            if (settings != null)
-            {
-                buttons.Add(new DialogButton("Reduced motion: " + (settings.ReducedMotion ? "On" : "Off"), () =>
-                {
-                    settings.SetReducedMotion(!settings.ReducedMotion);
-                    ShowSettings(2);
-                }));
-                buttons.Add(new DialogButton("Autoplay previews: " + (settings.AutoplayPreviews ? "On" : "Off"), () =>
-                {
-                    settings.SetAutoplayPreviews(!settings.AutoplayPreviews);
-                    ShowSettings(3);
-                }));
-                buttons.Add(new DialogButton("Preview sound: " + (settings.PreviewSound ? "On" : "Off"), () =>
-                {
-                    settings.SetPreviewSound(!settings.PreviewSound);
-                    ShowSettings(4);
-                }));
-                buttons.Add(new DialogButton("Launch sound: " + (settings.LaunchSound ? "On" : "Off"), () =>
-                {
-                    settings.SetLaunchSound(!settings.LaunchSound);
-                    ShowSettings(5);
-                }));
-            }
-            buttons.Add(new DialogButton("Done", null));
-            Shell.ShowDialog(new ConfirmDialog("Settings", "Previews are trailers that play on a title you rest on. Reduced motion turns off animations.", buttons.ToArray()) { Focus = Math.Min(settingsFocus, buttons.Count - 1) });
-            settingsFocus = 0;
-        }
-
-        private int settingsFocus;
-
-        /// Reopens the list on the switch that was just flipped (counted from the end, so missing rows don't shift it).
-        private void ShowSettings(int switchRow)
-        {
-            var leading = (Services.Addons != null ? 1 : 0) + (Services.Account != null ? 1 : 0);
-            settingsFocus = leading + switchRow - 2;
-            ShowSettings();
+            rows.Remove("continue");
+            rows.Remove("library");
+            rows.Remove("new");
+            if (Shell?.Current == this)
+                OnResumed();
         }
 
         private void Open(Tile tile)
@@ -1256,18 +1310,10 @@ namespace Ru7100.Core.Ui
                     }
                     break;
                 case TileAction.Motion:
-                    ShowSettings();
+                    Shell.Push(new SettingsViewModel());
                     break;
                 case TileAction.Account:
-                    Shell.ShowDialog(new ConfirmDialog("Stremio account", "Signed in. Library and progress sync with Stremio.",
-                        new DialogButton("Done", null),
-                        new DialogButton("Sign out", () => Run(token => Services.Account.SignOutAsync(token), () =>
-                        {
-                            rows.Remove("continue");
-                            rows.Remove("library");
-                            rows.Remove("new");
-                            OnResumed();
-                        }))));
+                    AccountDialog.Show(Shell, ForgetAccountRows);
                     break;
                 default:
                     OpenDetails(tile);

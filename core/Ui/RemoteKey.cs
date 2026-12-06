@@ -87,16 +87,26 @@ namespace Ru7100.Core.Ui
 
     /// One key event as seen by a screen. RepeatCount counts consecutive presses of the same key
     /// arriving within TvShell.RepeatWindowMs of each other (held key auto-repeat).
+    /// Key is logical: in a right-to-left UI the shell swaps Left and Right, so moving along a mirrored row needs no
+    /// direction checks. Physical is the key as pressed, for what keeps tape direction (seeking).
     public struct KeyPress
     {
         public KeyPress(RemoteKey key, int repeatCount, long atMs)
+            : this(key, repeatCount, atMs, key)
+        {
+        }
+
+        public KeyPress(RemoteKey key, int repeatCount, long atMs, RemoteKey physical)
         {
             Key = key;
             RepeatCount = repeatCount;
             AtMs = atMs;
+            Physical = physical;
         }
 
         public RemoteKey Key { get; }
+        /// The key as pressed on the remote (Left is always the left arrow).
+        public RemoteKey Physical { get; }
         public int RepeatCount { get; }
         public long AtMs { get; }
         public bool IsRepeat => RepeatCount > 0;

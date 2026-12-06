@@ -64,6 +64,44 @@ namespace Ru7100.Tests.Utp
         }
 
         [Fact]
+        public async Task TheListenerClosesUtpAndTcpConnectionsFromABannedAddress()
+        {
+            var clientDiagnostics = new ConnectionDiagnostics();
+            var serverDiagnostics = new ConnectionDiagnostics();
+            using var client = new UtpTransport(new IPEndPoint(IPAddress.Any, 0), clientDiagnostics);
+            using var server = new UtpTransport(new IPEndPoint(IPAddress.Any, 0), serverDiagnostics);
+            var tcpListener = new PeerConnectionListener(new IPEndPoint(IPAddress.Loopback, 0));
+            var listener = new DualPeerConnectionListener(tcpListener, server, serverDiagnostics) { Refuse = IPAddress.IsLoopback };
+            var received = new TaskCompletionSource<IPeerConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
+            listener.ConnectionReceived += (_, args) => received.TrySetResult(args.Connection);
+            listener.Start();
+            try
+            {
+                using (var outgoing = new RacingPeerConnection(new Uri("ipv4://127.0.0.1:" + server.LocalEndPoint.Port), client, clientDiagnostics))
+                {
+                    try { await outgoing.ConnectAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)); }
+                    catch (Exception) { }   // refused or reset: either way the engine never sees it
+                }
+                using (var tcp = new TcpClient())
+                {
+                    await tcp.ConnectAsync(IPAddress.Loopback, tcpListener.LocalEndPoint.Port);
+                    Assert.NotSame(received.Task, await Task.WhenAny(received.Task, Task.Delay(1000)));
+                }
+
+                // The same listener lets an address through once Refuse does not name it.
+                listener.Refuse = _ => false;
+                using (var tcp = new TcpClient())
+                {
+                    await tcp.ConnectAsync(IPAddress.Loopback, tcpListener.LocalEndPoint.Port);
+                    var incoming = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.True(incoming.IsIncoming);
+                    incoming.Dispose();
+                }
+            }
+            finally { listener.Stop(); }
+        }
+
+        [Fact]
         public async Task RaceAgainstADeadAddressFailsWhenDisposed()
         {
             var diagnostics = new ConnectionDiagnostics();

@@ -31,6 +31,7 @@ namespace Ru7100.Core.Ui
         private List<string> order = new List<string>();
         private UiFrame lastTarget;
         private string lastScreen;
+        private bool lastRtl;
 
         /// Reduced motion: every change applies immediately.
         public bool ReducedMotion { get; set; }
@@ -46,6 +47,15 @@ namespace Ru7100.Core.Ui
         private void Retarget(UiFrame target, long now)
         {
             var screenChanged = lastScreen != null && target.ScreenKey != lastScreen;
+            // A language change (and with it maybe the direction) jumps: every node lands on its new place at once.
+            var jump = lastTarget != null && (target.Rtl != lastRtl || target.LanguageVersion != lastTarget.LanguageVersion);
+            if (jump)
+            {
+                tracks.Clear();
+                order.Clear();
+                screenChanged = false;
+            }
+            lastRtl = target.Rtl;
             lastScreen = target.ScreenKey;
             lastTarget = target;
             var seen = new HashSet<string>();
@@ -72,7 +82,8 @@ namespace Ru7100.Core.Ui
                 tracks[node.Key] = track;
                 double x = node.X, y = node.Y, w = node.W, h = node.H, opacity = 0;
                 var duration = node.EnterMs;
-                var enter = screenChanged ? UiEnter.SlideLeft : node.Enter;
+                // The new screen slides in from the end side: from the right, or from the left in a mirrored frame.
+                var enter = jump ? UiEnter.None : screenChanged ? (target.Rtl ? UiEnter.SlideRight : UiEnter.SlideLeft) : node.Enter;
                 if (screenChanged)
                     duration = ScreenTransitionMs;
                 switch (enter)
@@ -80,6 +91,7 @@ namespace Ru7100.Core.Ui
                     case UiEnter.None: opacity = node.Opacity; duration = 0; break;
                     case UiEnter.SlideUp: y += 30; break;
                     case UiEnter.SlideLeft: x += ScreenSlidePx; break;
+                    case UiEnter.SlideRight: x -= ScreenSlidePx; break;
                     case UiEnter.Grow:
                         x += node.W * 0.04; y += node.H * 0.04; w *= 0.92; h *= 0.92;
                         break;
@@ -133,7 +145,7 @@ namespace Ru7100.Core.Ui
 
         private UiFrame Sample(long now)
         {
-            var frame = new UiFrame { Background = lastTarget?.Background, ScreenKey = lastTarget?.ScreenKey };
+            var frame = new UiFrame { Background = lastTarget?.Background, ScreenKey = lastTarget?.ScreenKey, Rtl = lastTarget != null && lastTarget.Rtl, LanguageVersion = lastTarget?.LanguageVersion ?? 0 };
             var animating = false;
             var gone = new List<string>();
             foreach (var key in order)

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phone 01 Home</title>
+<link rel="stylesheet" href="phone.css">
+<style>
+  /* The lead title: a tall card whose artwork fades into ink at the foot, with its name, facts and actions on the fade. */
+  .hero { margin: 14px var(--g) 0; border-radius: var(--r-panel); overflow: hidden; position: relative; height: 272px; background: var(--panel);
+    box-shadow: 0 14px 36px rgba(0,0,0,.5); }
+  .hero > img.bg { width: 100%; height: 100%; object-fit: cover; object-position: 64% 0; }
+  .hero .shade { position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+    background: linear-gradient(rgba(11,14,20,.28), rgba(11,14,20,0) 22%, rgba(11,14,20,0) 40%, rgba(11,14,20,.78) 66%, rgba(11,14,20,.97)); }
+  .hero .kicker { position: absolute; left: 12px; top: 12px; }
+  .hero .foot { position: absolute; left: 14px; right: 14px; bottom: 14px; }
+  /* Severance's logo is black: on the dark foot of the image it would vanish, so the name is set as Display text
+     (the TV design's dark-logo rule). */
+  .hero .display-name { font-size: var(--t-display); line-height: 1.1; font-weight: 800; letter-spacing: -.02em; text-shadow: 0 2px 16px rgba(0,0,0,.5); }
+  .hero .facts { margin-top: 4px; color: #fff; }
+  .acts { display: flex; gap: 10px; margin-top: 14px; }
+  .acts .pill.play { flex: 1; }
+</style></head>
+<body>
+<div class="page has-bar">
+  <div class="appbar">
+    <svg class="i mark" viewBox="0 0 24 24"><use href="#i-mark"/></svg>
+    <div class="word">Direct</div>
+    <div class="ib"><svg class="i"><use href="#i-search"/></svg></div>
+  </div>
+
+  <div class="tvbar">
+    <div class="th"><img src="../assets/silo-bg.jpg" alt=""></div>
+    <div class="txt">
+      <div class="name"><span class="live"></span>Living room TV</div>
+      <div class="now clip1">Silo S2:E3 <b>· 17:50</b></div>
+    </div>
+    <div class="ib ring"><svg class="i"><use href="#i-pause"/></svg></div>
+    <div class="prog"><i style="width:36%"></i></div>
+  </div>
+
+  <div class="hero">
+    <img class="bg" src="../assets/severance-bg.jpg" alt="">
+    <div class="shade"></div>
+    <span class="badge kicker">New Episode</span>
+    <div class="foot">
+      <div class="display-name">Severance</div>
+      <div class="facts meta">S2:E4<span class="sep">out today</span><span class="sep">51m</span></div>
+      <div class="acts">
+        <div class="pill play"><svg class="i"><use href="#i-play"/></svg>Play on TV</div>
+        <div class="pill round"><svg class="i"><use href="#i-plus"/></svg></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="rt"><div class="head">Continue watching</div></div>
+    <div class="rail">
+      <div class="land"><div class="art shade"><img src="../assets/silo-bg.jpg" alt=""><div class="prog"><i style="width:36%"></i></div></div>
+        <div class="t clip1">Silo</div><div class="s">S2:E3 · 31m left</div></div>
+      <div class="land"><div class="art shade"><img src="../assets/bb-s2e4.jpg" alt=""><div class="prog"><i style="width:55%"></i></div></div>
+        <div class="t clip1">Breaking Bad</div><div class="s">S2:E4 · 21m left</div></div>
+      <div class="land"><div class="art shade"><img src="../assets/dark-bg.jpg" alt=""><div class="prog"><i style="width:12%"></i></div></div>
+        <div class="t clip1">Dark</div><div class="s">S1:E2 · 44m left</div></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="rt"><div class="head">New episodes of your shows</div></div>
+    <div class="rail">
+      <div class="land"><div class="art"><img src="../assets/slowhorses-bg.jpg" alt=""><span class="badge">New Episode</span></div>
+        <div class="t clip1">Slow Horses</div><div class="s">S5:E3 · yesterday</div></div>
+      <div class="land"><div class="art"><img src="../assets/pluribus-bg.jpg" alt=""><span class="badge">New Season</span></div>
+        <div class="t clip1">Pluribus</div><div class="s">S2:E1 · Friday</div></div>
+      <div class="land"><div class="art"><img src="../assets/foundation-bg.jpg" alt=""></div>
+        <div class="t clip1">Foundation</div><div class="s">Next episode · Sun</div></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="rt"><div class="head">For you</div></div>
+    <div class="rail">
+      <div class="poster"><img src="../assets/shrinking-poster.jpg" alt=""></div>
+      <div class="poster"><img src="../assets/tedlasso-poster.jpg" alt=""></div>
+      <div class="poster"><img src="../assets/bear-poster.jpg" alt=""></div>
+      <div class="poster"><img src="../assets/stick-poster.jpg" alt=""></div>
+    </div>
+  </div>
+</div>
+
+<nav class="nav">
+  <a class="on"><svg class="i"><use href="#i-home"/></svg>Home</a>
+  <a><svg class="i"><use href="#i-search"/></svg>Search</a>
+  <a class="mic-slot"><span class="mic"><svg class="i"><use href="#i-mic"/></svg></span></a>
+  <a><svg class="i"><use href="#i-list"/></svg>My list</a>
+  <a><svg class="i"><use href="#i-tv"/></svg>TV</a>
+</nav>
+<script src="../mock.js"></script>
+<script src="phone.js"></script>
+</body></html>

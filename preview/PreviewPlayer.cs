@@ -26,6 +26,10 @@ namespace Ru7100.Preview
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly PreviewLibrary library;
         private readonly Dictionary<string, TextSubtitles> subtitleTracks;
+        /// The styled track: a made-up ASS script drawn by the same AssLayout as a file's ASS track on the TV.
+        private readonly Ru7100.Core.Playback.Ass.AssScript styledDemo = Ru7100.Core.Playback.Ass.AssScript.Parse(Resource("styled-demo.ass"));
+        private const string StyledDemoId = "embedded:ass";
+        private const long StyledDemoLoopMs = 24_000;
         private PlayerSnapshot state = new PlayerSnapshot();
         private long basePositionMs;
         private long baseClockMs;
@@ -88,6 +92,7 @@ namespace Ru7100.Preview
             {
                 state.State = PlayerState.Playing;
                 state.StatusText = null;
+                state.StatusStage = StartStage.None;
                 state.StartStep = 0;
                 baseClockMs = Now;
             }
@@ -97,6 +102,7 @@ namespace Ru7100.Preview
                 var left = readyAtMs - Now;
                 state.StartStep = left > 2 * prepareMs / 3 ? 1 : left > prepareMs / 3 ? 2 : 3;
                 state.StatusText = state.StartStep == 1 ? "Finding sources" : state.StartStep == 2 ? "Checking 7 sources…" : "Starting playback";
+                state.StatusStage = state.StartStep == 1 ? StartStage.FindingSources : StartStage.None;
             }
             var position = basePositionMs + (state.State == PlayerState.Playing ? Now - baseClockMs : 0);
             if (position >= state.DurationMs && state.DurationMs > 0)
@@ -112,6 +118,15 @@ namespace Ru7100.Preview
             }
             var selected = state.SelectedSubtitleId != null && subtitleTracks.TryGetValue(state.SelectedSubtitleId, out var track) ? track : null;
             state.SubtitleText = selected?.At(position - state.SubtitleOffsetMs);
+            state.StyledSubtitles = null;
+            state.StyledSignature = 0;
+            if (state.SelectedSubtitleId == StyledDemoId)
+            {
+                var at = ((position - state.SubtitleOffsetMs) % StyledDemoLoopMs + StyledDemoLoopMs) % StyledDemoLoopMs;
+                var lines = AssLayout.Render(styledDemo, styledDemo.Events, at);
+                state.StyledSubtitles = lines;
+                state.StyledSignature = AssLayout.Signature(lines);
+            }
             return Copy(state);
         }
 
@@ -140,6 +155,7 @@ namespace Ru7100.Preview
                 SessionActive = true,
                 State = PlayerState.Preparing,
                 StatusText = "Finding sources",
+                StatusStage = StartStage.FindingSources,
                 StartStep = 1,
                 Meta = meta,
                 Video = video,
@@ -155,6 +171,7 @@ namespace Ru7100.Preview
                 Subtitles = new[]
                 {
                     new SubtitleOption { Id = "embedded:eng", Language = "eng", Label = "English" },
+                    new SubtitleOption { Id = StyledDemoId, Language = "eng", Label = "English (styled)" },
                     new SubtitleOption { Id = "external:spa", Language = "spa", Label = "Spanish", External = true }
                 },
                 SelectedSubtitleId = "embedded:eng",

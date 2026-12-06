@@ -207,8 +207,11 @@ namespace Ru7100Probe
             return position = target;
         }
 
-        public override int Read(byte[] buffer, int offset, int count) =>
-            ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            using (BlockingCalls.Enter("web seed sync read"))
+                return ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+        }
         public override void Flush() => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();

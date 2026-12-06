@@ -15,8 +15,22 @@ namespace Ru7100.Preview
     /// host's simulated player and torrent opener, and a fake library and account (no Stremio sign-in here).
     /// Fake (`--fake`, or offline): fixtures from preview/fixtures/cinemeta.json and a fake player that plays the
     /// sample clip with demo subtitle cues.
+    /// Command-line choices for the live preview's data (see preview/README.md, "Discovery").
+    internal sealed class PreviewOptions
+    {
+        /// Use the app's real Stremio sign-in and library instead of the fixture library.
+        public bool RealAccount;
+        /// Netflix seed exported on the Mac (`python3 -m mac.feed netflix-seed`), imported into the preview's store.
+        public string NetflixSeedPath;
+        /// TV feedback events (`node mcp/tv-feedback.mjs` output), replacing the preview's own event log.
+        public string FeedbackPath;
+        public bool DisableDiscovery;
+    }
+
     internal static class Composition
     {
+        public static PreviewOptions Options = new PreviewOptions();
+
         public sealed class Built
         {
             public UiServices Services;
@@ -58,23 +72,28 @@ namespace Ru7100.Preview
                     Catalog = new Ru7100.Core.Addons.StremioCatalog(registry, http),
                     Addons = registry,
                     Sources = new BrowserPreferringResolver(resolver),   // preview-only: browser-decodable sources first
-                    Library = library,                                   // fake: no Stremio account in the preview
-                    Account = new PreviewAccount(),
+                    Library = Options.RealAccount ? null : library,      // fake unless --account: then the app's own Stremio sign-in
+                    Account = Options.RealAccount ? null : new PreviewAccount(),
+                    Discovery = !Options.DisableDiscovery,
+                    DiscoveryReadsLibrary = Options.RealAccount,          // the fixture library would skew the profile
                     Dispatcher = dispatcher,
                     Log = line => Console.WriteLine(line),
                     // A Mac on home broadband gets torrent metadata slower than the TV budget assumes.
                     PlaybackOptions = new Ru7100.Core.Playback.PlaybackOptions { PrepareBudget = TimeSpan.FromSeconds(120), StartupInitial = TimeSpan.FromSeconds(240), StartupMaximum = TimeSpan.FromSeconds(600) },
                 });
+                if (app.Discovery != null) app.Discovery.StartDelay = TimeSpan.FromSeconds(5);
+                ImportDiscoveryData(app);
                 app.InitializeAsync(CancellationToken.None).GetAwaiter().GetResult();
                 var services = app.Ui;
                 services.Extras = new CinemetaExtras(http);   // one request for the title page's details and extras
-                services.Search = new AddonSearchService(registry, library);
+                services.Search = new AddonSearchService(registry, Options.RealAccount ? (Ru7100.Core.ILibrary)app.Library : library);
                 services.Browse = new CinemetaBrowse();
                 services.ServiceCatalog = new Ru7100.Core.Addons.FallbackServiceCatalog(new Ru7100.Core.Addons.JustWatchCatalog(), new Ru7100.Core.Addons.StreamingCatalogsAddon(new Ru7100.Core.Addons.AddonHttp()));
                 services.SourceCatalog = new AddonSourceCatalog(resolver);   // the picker shows the real core/Addons order
                 services.CatalogRows = new Ru7100.Core.App.AddonCatalogRows(registry);
-                // The recommendations store is empty on a fresh Mac; show the fixture feed so the rows have content.
-                services.Recommendations = new PreviewRecommendations(metas);
+                // With the discovery engine on, Home shows the rows it builds here; otherwise the fixture feed.
+                if (app.Discovery == null)
+                    services.Recommendations = new PreviewRecommendations(metas);
                 services.Player = new PreviewStatusPlayer(services.Player, browser);   // decode failures fold into the start card
                 Console.WriteLine("Live: core/App AppHost, real sources via TorrentSourceOpener, browser playback (cache " + torrentRoot + ").");
                 return new Built
@@ -116,6 +135,40 @@ namespace Ru7100.Preview
                 Video = player,
                 Live = false
             };
+        }
+
+        /// Loads the Netflix seed and TV feedback files given on the command line into the preview's store.
+        private static void ImportDiscoveryData(AppHost app)
+        {
+            var token = CancellationToken.None;
+            var tmdbKey = Environment.GetEnvironmentVariable("RU7100_TMDB_API_KEY");
+            var tmdbToken = Environment.GetEnvironmentVariable("RU7100_TMDB_READ_TOKEN");
+            if (!string.IsNullOrWhiteSpace(tmdbKey) || !string.IsNullOrWhiteSpace(tmdbToken))
+            {
+                Ru7100.Core.Discovery.DiscoveryApiKeys.SaveAsync(app.Store, new Ru7100.Core.Discovery.DiscoveryApiKeys { TmdbApiKey = tmdbKey, TmdbReadToken = tmdbToken }, token).GetAwaiter().GetResult();
+                Console.WriteLine("Discovery: TMDB key from the environment.");
+            }
+            if (!string.IsNullOrEmpty(Options.NetflixSeedPath))
+            {
+                var seed = Ru7100.Core.Discovery.NetflixSeedStore.Parse(File.ReadAllText(Options.NetflixSeedPath));
+                Ru7100.Core.Discovery.NetflixSeedStore.SaveAsync(app.Store, seed, token).GetAwaiter().GetResult();
+                Console.WriteLine("Discovery: Netflix seed with " + seed.Count + " titles.");
+            }
+            if (!string.IsNullOrEmpty(Options.FeedbackPath))
+            {
+                var text = File.ReadAllText(Options.FeedbackPath).Trim();
+                var events = text.StartsWith("[", StringComparison.Ordinal)
+                    ? Newtonsoft.Json.Linq.JArray.Parse(text).ToObject<System.Collections.Generic.List<Ru7100.Core.Api.FeedbackEvent>>()
+                    : text.Split('\n').Where(l => l.Trim().Length > 0).Select(l => Newtonsoft.Json.Linq.JObject.Parse(l).ToObject<Ru7100.Core.Api.FeedbackEvent>()).ToList();
+                app.Store.WriteAsync(Ru7100.Core.Api.KeyValueRecommendationsStore.FeedbackKey, "", token).GetAwaiter().GetResult();
+                var kept = 0;
+                foreach (var e in events.OrderBy(e => e.Sequence))
+                {
+                    try { app.Recommendations.RecordFeedbackAsync(e, token).GetAwaiter().GetResult(); kept++; }
+                    catch (Exception) { }
+                }
+                Console.WriteLine("Discovery: " + kept + " TV feedback events.");
+            }
         }
 
         private static bool NetworkWorks()

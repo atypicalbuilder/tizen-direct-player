@@ -34,6 +34,32 @@ namespace Ru7100.Tests.RemoteUi
         }
 
         [Fact]
+        public void RichTextRunsRoundTrip()
+        {
+            var frame = new UiFrame();
+            var node = frame.Text("subtitle", 320, 860, 1280, 140, "Hello world", 48, wrap: true);
+            node.Runs = new System.Collections.Generic.List<UiTextRun>
+            {
+                new UiTextRun { Text = "Hello ", FontSize = 48, OutlineColor = "#000000FF", OutlineWidth = 3, ShadowColor = "#00000080", ShadowDepth = 1.5 },
+                new UiTextRun { Text = "world", FontSize = 48, Color = "#00FFFFCC", Italic = true, Blur = 2, Font = "Arial" }
+            };
+            var tv = UiFrameDiff.Apply(null, UiFrameDiff.Make(null, frame));
+            AssertSame(frame, tv);
+            Assert.True(UiTextRun.SameRuns(node.Runs, tv.Nodes[0].Runs));
+
+            // A restyled run arrives as a new list and reaches the TV.
+            var next = new UiFrame();
+            var moved = next.Text("subtitle", 320, 860, 1280, 140, "Hello world", 48, wrap: true);
+            moved.Runs = node.Runs.Select(r => r.Clone()).ToList();
+            moved.Runs[1].Color = "#FFFF00FF";
+            var diff = UiFrameDiff.Make(frame, next);
+            Assert.Equal(new[] { "Runs" }, ((JObject)diff["set"]["subtitle"]).Properties().Select(p => p.Name));
+            var tvNext = UiFrameDiff.Apply(tv, diff);
+            Assert.Equal("#FFFF00FF", tvNext.Nodes[0].Runs[1].Color);
+            Assert.Equal("#00FFFFCC", tv.Nodes[0].Runs[1].Color);
+        }
+
+        [Fact]
         public void FullFrameRoundTrips()
         {
             var frame = Row(0);

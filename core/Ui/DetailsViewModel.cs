@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Ru7100.Core.Playback;
 
 namespace Ru7100.Core.Ui
 {
@@ -166,13 +167,16 @@ namespace Ru7100.Core.Ui
                 Meta = meta;
                 Error = null;
                 Rebuild(selectPrimarySeason: true);
+                // The catalog's date can be late: ask the add-ons whether the next dated episode is out already.
+                if (EarlyReleases.Candidates(meta, Now).Count > 0)
+                    Load(token => EarlyReleases.CheckAsync(Services.Sources, meta, Now, token), found => { if (found && Meta == meta) Rebuild(false); }, _ => { });
                 if (PlayWhenLoaded && Shell.Current == this && Shell.Dialog == null)
                 {
                     PlayWhenLoaded = false;
                     if (type == MediaType.Movie || primaryVideo != null)
                         PlayPrimary(PlaybackMode.Single);
                 }
-            }, error => Error = "Could not load details: " + error.Message);
+            }, error => Error = Tr.F("details.error", "Could not load details: {0}", error.Message));
             ReloadEntry(true);
         }
 
@@ -213,15 +217,17 @@ namespace Ru7100.Core.Ui
                     var resume = primaryResumeMs > 0;
                     string label;
                     if (resume)
-                        label = UiFormat.Facts("Resume " + UiFormat.EpisodeColon(primaryVideo), Remaining(primaryVideo.Id)).Replace("  ·  ", " · ");
+                        label = UiFormat.Facts(Tr.F("details.resume-episode", "Resume {0}", UiFormat.EpisodeColon(primaryVideo)), Remaining(primaryVideo.Id)).Replace("  ·  ", " · ");
                     else if (Entry == null || IsFirst(primaryVideo))
-                        label = "Play " + UiFormat.EpisodeColon(primaryVideo);
+                        label = Tr.F("details.play-episode", "Play {0}", UiFormat.EpisodeColon(primaryVideo));
                     else
-                        label = "Play next: " + UiFormat.EpisodeColon(primaryVideo) + (IsNewSinceLastWatch(primaryVideo) ? " (new)" : "");
+                        label = IsNewSinceLastWatch(primaryVideo)
+                            ? Tr.F("details.play-next-new", "Play next: {0} (new)", UiFormat.EpisodeColon(primaryVideo))
+                            : Tr.F("details.play-next", "Play next: {0}", UiFormat.EpisodeColon(primaryVideo));
                     actions.Add(new DetailsButton { Action = DetailsAction.Primary, Label = label });
                     var next = resume ? NextReleasedAfter(primaryVideo) : null;
                     if (next != null)
-                        more.Add(new DetailsButton { Action = DetailsAction.Next, Label = "Play next: " + UiFormat.EpisodeColon(next) });
+                        more.Add(new DetailsButton { Action = DetailsAction.Next, Label = Tr.F("details.play-next", "Play next: {0}", UiFormat.EpisodeColon(next)) });
                 }
             }
             else
@@ -229,29 +235,29 @@ namespace Ru7100.Core.Ui
                 actions.Add(new DetailsButton
                 {
                     Action = DetailsAction.Primary,
-                    Label = primaryResumeMs > 0 ? "Resume · " + (Remaining(id) ?? UiFormat.Clock(primaryResumeMs)) : "Play"
+                    Label = primaryResumeMs > 0 ? Tr.F("details.resume-at", "Resume · {0}", Remaining(id) ?? UiFormat.Clock(primaryResumeMs)) : Tr.T("details.play", "Play")
                 });
             }
             // Four everyday actions in the row: Play, Trailer, My library, Rate. The episode list is one Down away
             // (no button for it), and the advanced ones (sources, binge, next, mark watched) sit behind More.
             if (Extras?.TrailerId != null && Services.TrailerPlayback)
-                actions.Add(new DetailsButton { Action = DetailsAction.Trailer, Label = "Trailer" });
+                actions.Add(new DetailsButton { Action = DetailsAction.Trailer, Label = Tr.T("details.trailer", "Trailer") });
             if (Services.Library != null)
-                actions.Add(new DetailsButton { Action = DetailsAction.Library, Label = InLibrary ? "In my library" : "+ My library" });
+                actions.Add(new DetailsButton { Action = DetailsAction.Library, Label = InLibrary ? Tr.T("details.library.in", "In my library") : Tr.T("details.library.add", "+ My library") });
             if (Services.Feedback != null)
-                actions.Add(new DetailsButton { Action = DetailsAction.Rate, Label = RatedLabel ?? "Rate" });
+                actions.Add(new DetailsButton { Action = DetailsAction.Rate, Label = RatedLabel ?? Tr.T("details.rate", "Rate") });
             if (Services.SourceCatalog != null && (type == MediaType.Movie || primaryVideo != null))
-                more.Add(new DetailsButton { Action = DetailsAction.ChooseSource, Label = "Choose a source" });
+                more.Add(new DetailsButton { Action = DetailsAction.ChooseSource, Label = Tr.T("sources.title", "Choose a source") });
             if (type == MediaType.Series && primaryVideo != null)
-                more.Add(new DetailsButton { Action = DetailsAction.Binge, Label = "Play and keep going (binge)" });
+                more.Add(new DetailsButton { Action = DetailsAction.Binge, Label = Tr.T("details.binge", "Play and keep going (binge)") });
             if (type == MediaType.Movie && Services.Library != null)
             {
                 var watched = Entry != null && Services.Library.IsWatched(Entry, Meta, id);
-                more.Add(new DetailsButton { Action = DetailsAction.MarkWatched, Label = watched ? "Mark unwatched" : "Mark watched" });
+                more.Add(new DetailsButton { Action = DetailsAction.MarkWatched, Label = watched ? Tr.T("details.mark-unwatched", "Mark unwatched") : Tr.T("details.mark-watched", "Mark watched") });
             }
             MoreActions = more;
             if (more.Count > 0)
-                actions.Add(new DetailsButton { Action = DetailsAction.More, Label = "More" });
+                actions.Add(new DetailsButton { Action = DetailsAction.More, Label = Tr.T("details.more", "More") });
             Actions = actions;
             StartSignature();
             ActionIndex = Math.Min(ActionIndex, Math.Max(0, actions.Count - 1));
@@ -284,7 +290,7 @@ namespace Ru7100.Core.Ui
                 IsCurrent = state != null && state.VideoId == v.Id,
                 IsPrimary = primaryVideo != null && primaryVideo.Id == v.Id,
                 Marker = primaryVideo == null || primaryVideo.Id != v.Id ? null
-                    : primaryResumeMs > 0 ? UiFormat.Facts("Resume", Remaining(v.Id)).Replace("  ·  ", " · ") : Entry != null ? "Up next" : null,
+                    : primaryResumeMs > 0 ? UiFormat.Facts(Tr.T("details.resume", "Resume"), Remaining(v.Id)).Replace("  ·  ", " · ") : Entry != null ? Tr.T("home.up-next", "Up next") : null,
                 Progress = state != null && state.VideoId == v.Id && state.DurationMs > 0 && state.TimeOffsetMs > 1000
                     ? Math.Min(1.0, state.TimeOffsetMs / (double)state.DurationMs) : 0
             }).ToList();
@@ -305,24 +311,7 @@ namespace Ru7100.Core.Ui
                     primaryResumeMs = state.TimeOffsetMs;
                 return;
             }
-            var released = Meta.Videos.Where(v => UiFormat.IsReleased(v, Now)).ToList();
-            var current = state == null ? null : Meta.Videos.FirstOrDefault(v => v.Id == state.VideoId);
-            if (current != null && InResumeWindow(state))
-            {
-                primaryVideo = current;
-                primaryResumeMs = state.TimeOffsetMs;
-                return;
-            }
-            if (current != null && state.DurationMs > 0 && state.TimeOffsetMs >= 0.9 * state.DurationMs)
-            {
-                primaryVideo = NextReleasedAfter(current);
-                if (primaryVideo != null)
-                    return;
-            }
-            if (Entry != null && Services.Library != null)
-                primaryVideo = Services.Library.NextVideo(Entry, Meta);
-            if (primaryVideo == null)
-                primaryVideo = released.FirstOrDefault(v => v.Season > 0) ?? released.FirstOrDefault();
+            primaryVideo = EpisodePick.Primary(Meta, Entry, Services.Library, Now, out primaryResumeMs);
         }
 
         private bool IsFirst(VideoInfo video) =>
@@ -373,16 +362,9 @@ namespace Ru7100.Core.Ui
             }, _ => Signature = SignatureState.Unavailable);
         }
 
-        private static bool InResumeWindow(LibraryState state) =>
-            state.TimeOffsetMs > 1000 && (state.DurationMs <= 0 || state.TimeOffsetMs < 0.9 * state.DurationMs);
+        private static bool InResumeWindow(LibraryState state) => EpisodePick.InResumeWindow(state);
 
-        private VideoInfo NextReleasedAfter(VideoInfo current)
-        {
-            var list = Meta.Videos.Where(v => current.Season <= 0 || v.Season > 0).ToList();
-            var index = list.FindIndex(v => v.Id == current.Id);
-            var next = index >= 0 && index + 1 < list.Count ? list[index + 1] : null;
-            return next != null && UiFormat.IsReleased(next, Now) ? next : null;
-        }
+        private VideoInfo NextReleasedAfter(VideoInfo current) => EpisodePick.NextReleasedAfter(Meta, current, Now);
 
         /// Trailer view: the trailer plays full screen and the page steps aside (logo and one line only). Only the
         /// Trailer button opens it. Play/Pause switches its sound; any other key stops it and brings the page back.
@@ -523,28 +505,28 @@ namespace Ru7100.Core.Ui
                     break;
                 case DetailsAction.More:
                     var options = MoreActions.Select(m => new DialogButton(m.Label, () => Activate(m.Action))).ToList();
-                    options.Add(new DialogButton("Cancel", null));
-                    Shell.ShowDialog(new ConfirmDialog("More", Title, options.ToArray()));
+                    options.Add(new DialogButton(Tr.T("common.cancel", "Cancel"), null));
+                    Shell.ShowDialog(new ConfirmDialog(Tr.T("details.more", "More"), Title, options.ToArray()));
                     break;
                 case DetailsAction.Library:
                     if (!InLibrary)
                     {
-                        Run(token => Services.Library.AddAsync(Meta, token), () => { Shell.ShowToast("Added to my library"); ReloadEntry(false); });
+                        Run(token => Services.Library.AddAsync(Meta, token), () => { Shell.ShowToast(Tr.T("library.added", "Added to my library")); ReloadEntry(false); });
                         break;
                     }
                     var buttons = new List<DialogButton>
                     {
-                        new DialogButton("Remove from library", () => Run(token => Services.Library.RemoveAsync(id, token), () => { Shell.ShowToast("Removed from library"); ReloadEntry(false); }))
+                        new DialogButton(Tr.T("library.remove", "Remove from library"), () => Run(token => Services.Library.RemoveAsync(id, token), () => { Shell.ShowToast(Tr.T("library.removed-short", "Removed from library")); ReloadEntry(false); }))
                     };
                     if (type == MediaType.Series)
                     {
                         var turnOn = Entry.State.NoNotif;
-                        buttons.Add(new DialogButton(turnOn ? "Turn alerts on" : "Turn alerts off",
+                        buttons.Add(new DialogButton(turnOn ? Tr.T("details.alerts.on", "Turn alerts on") : Tr.T("details.alerts.off", "Turn alerts off"),
                             () => Run(token => Services.Library.SetNotificationsAsync(id, turnOn, token), () => ReloadEntry(false))));
                     }
-                    buttons.Add(new DialogButton("Cancel", null));
-                    Shell.ShowDialog(new ConfirmDialog(Title + " is in your library",
-                        type == MediaType.Series ? "New-episode alerts are " + (Entry.State.NoNotif ? "off." : "on.") : null, buttons.ToArray()));
+                    buttons.Add(new DialogButton(Tr.T("common.cancel", "Cancel"), null));
+                    Shell.ShowDialog(new ConfirmDialog(Tr.F("details.in-library-title", "{0} is in your library", Title),
+                        type == MediaType.Series ? Entry.State.NoNotif ? Tr.T("details.alerts.are-off", "New-episode alerts are off.") : Tr.T("details.alerts.are-on", "New-episode alerts are on.") : null, buttons.ToArray()));
                     break;
                 case DetailsAction.Rate:
                     RateDialog.Show(Shell, Services.Feedback, Meta.Summary, label =>
@@ -572,7 +554,18 @@ namespace Ru7100.Core.Ui
                 case 0:
                     if (!row.Released)
                     {
-                        Shell.ShowToast(UiFormat.Episode(video) + " is not out yet");
+                        // Dated in the future: it may be out already (the catalog's date can be late), so ask first.
+                        var meta = Meta;
+                        Load(token => EarlyReleases.CheckOneAsync(Services.Sources, meta, video, Now, token), isOut =>
+                        {
+                            if (!isOut)
+                            {
+                                Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.Episode(video)));
+                                return;
+                            }
+                            Rebuild(false);
+                            Play(video, 0, PlaybackMode.Single);
+                        }, _ => Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.Episode(video))));
                         return;
                     }
                     var state = Entry?.State;
@@ -583,7 +576,7 @@ namespace Ru7100.Core.Ui
                     Run(token => Services.Library.MarkWatchedAsync(Meta, video.Id, !row.Watched, token), () => ReloadEntry(false));
                     break;
                 case 2:
-                    Run(token => Services.Queue.AddAsync(Meta, video, token), () => Shell.ShowToast("Added " + UiFormat.Episode(video) + " to the queue"));
+                    Run(token => Services.Queue.AddAsync(Meta, video, token), () => Shell.ShowToast(Tr.F("details.queued", "Added {0} to the queue", UiFormat.Episode(video))));
                     break;
             }
         }
@@ -592,7 +585,7 @@ namespace Ru7100.Core.Ui
         {
             if (type == MediaType.Series && primaryVideo == null)
             {
-                Shell.ShowToast("No released episodes");
+                Shell.ShowToast(Tr.T("details.no-released", "No released episodes"));
                 return;
             }
             Play(primaryVideo, primaryResumeMs, mode);

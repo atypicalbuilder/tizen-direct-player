@@ -1410,6 +1410,10 @@ namespace Ru7100.Tests.Playback
                 await session.StopAfterCurrentAsync(true, None);
                 SetPlaying(first, 900_000, 2_400_000);
                 await first.PlayTicksAsync(2);
+                // The last tick's checkpoint is written off the gate on a worker; let it land, as it would before a kill
+                // seconds later. Without this the relaunch could read the previous checkpoint (905 000) under load.
+                var writer = session.FlushCheckpointsAsync();
+                if (writer != null) await writer;
                 // App is killed here: no finalize.
             }
             using (var relaunch = new Harness(store))

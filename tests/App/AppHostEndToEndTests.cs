@@ -144,8 +144,17 @@ namespace Ru7100.Tests.App
             {
                 await app.InitializeAsync(None);
                 Assert.Equal(95_000, app.Session.Restorable.PositionMs);
+                // A shell whose UI was released (Android re-creates its window) gets no offer, and the offer stays for
+                // the next one.
+                var gone = new TvShell(app.Ui);
+                app.AttachShell(gone);
+                app.DetachShell(gone);
+                Assert.False(app.OfferRestore());
+                Assert.Null(gone.Dialog);
+                Assert.NotNull(app.Session.Restorable);
                 var shell = new TvShell(app.Ui);
                 app.AttachShell(shell);
+                app.DetachShell(gone);   // a late detach of the old shell keeps the new one
                 shell.Start(new HomeViewModel());
                 Assert.True(app.OfferRestore());
                 Assert.Equal("Continue watching?", shell.Dialog.Title);

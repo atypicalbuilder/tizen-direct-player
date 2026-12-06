@@ -106,7 +106,7 @@ namespace Ru7100.Core.Ui
                 var original = tracks.FirstOrDefault(t => (t.Label ?? "").IndexOf("original", StringComparison.OrdinalIgnoreCase) >= 0) ?? tracks.FirstOrDefault();
                 return tracks.OrderBy(t => t == original ? 0 : 1).Select(t => new TrackChoice
                 {
-                    Label = UiFormat.TrackLabel(t) + (t == original ? " [Original]" : ""),
+                    Label = t == original ? Tr.F("player.tracks.original", "{0} [Original]", UiFormat.TrackLabel(t)) : UiFormat.TrackLabel(t),
                     Selected = t.Index == s.SelectedAudio,
                     AudioIndex = t.Index,
                     Language = t.Language
@@ -124,7 +124,7 @@ namespace Ru7100.Core.Ui
                 var list = new List<TrackChoice>
                 {
                     new TrackChoice { Label = SettingsLabel(s.SubtitleOffsetMs), IsSettings = true },
-                    new TrackChoice { Label = "Off", IsOff = true, Selected = s.SelectedSubtitleId == null, Divider = true }
+                    new TrackChoice { Label = Tr.T("subtitles.off", "Off"), IsOff = true, Selected = s.SelectedSubtitleId == null, Divider = true }
                 };
                 var top = s.Subtitles.Where(o => preferred.Contains(PlayerSettings.Normalize(o.Language)))
                     .OrderBy(o => preferred.IndexOf(PlayerSettings.Normalize(o.Language))).ThenBy(o => o.External ? 1 : 0).ToList();
@@ -144,11 +144,19 @@ namespace Ru7100.Core.Ui
 
         /// Names the timing first (the setting viewers look for) and shows the current offset when there is one.
         public static string SettingsLabel(int offsetMs) =>
-            offsetMs == 0 ? "Timing, size & style  ›" : "Timing " + TimingLabel(offsetMs).Substring("Subtitles ".Length) + "  ›";
+            offsetMs == 0 ? Tr.T("player.tracks.settings", "Timing, size & style  ›") : Tr.F("player.tracks.timing", "Timing {0}  ›", TimingShort(offsetMs));
+
+        /// "Spanish · Forced (add-on)": the language in the UI language, then what the option's own label adds (labels
+        /// come from the engine in English and may start with the English language name).
+        private static string SubtitleChoiceLabel(SubtitleOption o)
+        {
+            var label = UiFormat.SubtitleName(o);
+            return o.External ? Tr.F("player.tracks.addon", "{0} (add-on)", label) : label;
+        }
 
         private static TrackChoice Choice(SubtitleOption o, PlayerSnapshot s) => new TrackChoice
         {
-            Label = UiFormat.LanguageName(o.Language) + (string.IsNullOrEmpty(o.Label) || o.Label == UiFormat.LanguageName(o.Language) ? "" : " · " + o.Label) + (o.External ? " (add-on)" : ""),
+            Label = SubtitleChoiceLabel(o),
             Selected = o.Id == s.SelectedSubtitleId,
             SubtitleId = o.Id,
             Language = o.Language
@@ -172,6 +180,29 @@ namespace Ru7100.Core.Ui
         public IReadOnlyList<VideoInfo> PanelEpisodes =>
             (CurrentMeta?.Videos ?? Array.Empty<VideoInfo>()).Where(v => v.Season == EpisodesSeason).ToList();
 
+        /// The show's library entry, read when the Episodes panel opens: which episodes are watched, and where the
+        /// one in progress stopped. Null until loaded or when the show is not in the library.
+        public LibraryEntry EpisodesEntry { get; private set; }
+
+        /// A tick on the episode list: watched in the library.
+        public bool EpisodeWatched(VideoInfo video) =>
+            video != null && EpisodesEntry != null && CurrentMeta != null && Services.Library != null
+            && Services.Library.IsWatched(EpisodesEntry, CurrentMeta, video.Id);
+
+        /// How far into the episode, 0..1: live for the one playing, else where the library says it stopped
+        /// (Stremio keeps one stopping point per show), else 0.
+        public double EpisodeProgress(VideoInfo video)
+        {
+            if (video == null)
+                return 0;
+            var s = Snapshot;
+            if (video.Id == CurrentVideo?.Id)
+                return s.DurationMs > 0 ? Math.Min(1.0, Math.Max(0, DisplayPositionMs) / (double)s.DurationMs) : 0;
+            var state = EpisodesEntry?.State;
+            return state != null && state.VideoId == video.Id && state.DurationMs > 0 && state.TimeOffsetMs > 1000
+                ? Math.Min(1.0, state.TimeOffsetMs / (double)state.DurationMs) : 0;
+        }
+
         private void OpenEpisodesPanel()
         {
             Panel = PlayerPanel.Episodes;
@@ -179,6 +210,9 @@ namespace Ru7100.Core.Ui
             EpisodesSeason = current?.Season ?? EpisodeSeasons.FirstOrDefault();
             EpisodesIndex = Math.Max(0, PanelEpisodes.ToList().FindIndex(v => v.Id == current?.Id));
             LoadExtras();
+            var id = CurrentMeta?.Summary?.Id;
+            if (Services.Library != null && id != null)
+                Load(token => Services.Library.GetAsync(id, token), entry => EpisodesEntry = entry, _ => { });
         }
 
         private bool HandlePanelKey(KeyPress key)
@@ -271,12 +305,25 @@ namespace Ru7100.Core.Ui
                         CloseOverlay();
                         break;
                     }
+                    var request = new PlayRequest { Meta = CurrentMeta, Video = video, Mode = Snapshot.Binge ? PlaybackMode.Binge : PlaybackMode.Single };
                     if (!UiFormat.IsReleased(video, Services.Clock.UtcNow))
                     {
-                        Shell.ShowToast(UiFormat.EpisodeColon(video) + " is not out yet");
+                        // Dated in the future: it may be out already (the catalog's date can be late), so ask first.
+                        var meta = CurrentMeta;
+                        var sources = Services.Sources;
+                        var now = Services.Clock.UtcNow;
+                        Load(token => EarlyReleases.CheckOneAsync(sources, meta, video, now, token), isOut =>
+                        {
+                            if (!isOut)
+                            {
+                                Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video)));
+                                return;
+                            }
+                            CloseOverlay();
+                            Shell.RunDetached(token => Services.Player.PlayAsync(request, token));
+                        }, _ => Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video))));
                         break;
                     }
-                    var request = new PlayRequest { Meta = CurrentMeta, Video = video, Mode = Snapshot.Binge ? PlaybackMode.Binge : PlaybackMode.Single };
                     CloseOverlay();
                     Shell.RunDetached(token => Services.Player.PlayAsync(request, token));
                     break;

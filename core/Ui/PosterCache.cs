@@ -482,7 +482,12 @@ namespace Ru7100.Core.Ui
                 using (var response = await http.SendAsync(request, token).ConfigureAwait(false))
                 {
                     if (!response.IsSuccessStatusCode)
-                        throw new HttpRequestException("HTTP " + (int)response.StatusCode + " for " + url);
+                    {
+                        var code = (int)response.StatusCode;
+                        if (code == 404 || code == 410)
+                            UiMissingImages.Report(url);   // the layout picks the next picture (UiMissingImages)
+                        throw new HttpRequestException("HTTP " + code + " for " + url);
+                    }
                     return await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                 }
             }

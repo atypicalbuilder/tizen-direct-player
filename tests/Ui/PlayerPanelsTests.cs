@@ -86,6 +86,30 @@ namespace Ru7100.Tests.Ui
         }
 
         [Fact]
+        public void EpisodesPanelTicksWatchedEpisodesAndShowsHowFarThePlayingOneIs()
+        {
+            var h = new UiHarness();
+            h.Library.Entries["tt0903747"] = new LibraryEntry
+            {
+                Id = "tt0903747", Name = "Breaking Bad", Type = MediaType.Series, Modified = h.Clock.UtcNow,
+                State = new LibraryState { VideoId = "tt0903747:1:1", TimeOffsetMs = 600_000, DurationMs = 2_800_000 }
+            };
+            h.Library.WatchedIds.Add("tt0903747:1:2");
+            var vm = h.StartEpisode();
+            h.Player.Snapshot.PositionMs = 700_000;
+            h.Player.Snapshot.DurationMs = 2_800_000;
+            h.Press(RemoteKey.Select);
+            h.FocusRow(vm, OverlayRow.Episodes);
+            h.Press(RemoteKey.Select);
+            var nodes = UiLayout.Build(h.Shell).Nodes;
+            Assert.Contains(nodes, n => n.Key == "episodes:tt0903747:1:2:watched");
+            Assert.DoesNotContain(nodes, n => n.Key == "episodes:tt0903747:1:1:watched");
+            Assert.Contains(nodes, n => n.Key.StartsWith("episodes:tt0903747:1:1:progress"));   // live: 25 %
+            Assert.Equal(0.25, vm.EpisodeProgress(vm.PanelEpisodes.First(v => v.Id == "tt0903747:1:1")), 2);
+            Assert.DoesNotContain(nodes, n => n.Key.StartsWith("episodes:tt0903747:1:2:progress"));
+        }
+
+        [Fact]
         public void CreditsCardCountsDownWhenBingeIsOnAndBackOnlyHidesIt()
         {
             var h = new UiHarness();

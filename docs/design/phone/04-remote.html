@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phone 04 Remote</title>
+<link rel="stylesheet" href="phone.css">
+<style>
+  /* What is playing: its artwork runs across the head of the sheet and fades into the sheet (no band). */
+  .sheet { padding-top: 0; }
+  .banner { position: relative; height: 176px; margin: 0 calc(-1 * var(--g)); padding: 10px var(--g) 0; }
+  .banner > img.bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 30%; }
+  .banner .shade { position: absolute; inset: 0; background: linear-gradient(rgba(30,37,48,.72), rgba(30,37,48,.1) 34%, rgba(30,37,48,.2) 50%, rgba(30,37,48,.86) 82%, var(--raised)); }
+  .banner .tvname { position: relative; display: flex; align-items: center; color: #fff; text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+  .banner .what { position: absolute; left: var(--g); right: var(--g); bottom: 4px; }
+  .banner .logo { height: 24px; filter: drop-shadow(0 2px 10px rgba(0,0,0,.6)); }
+  .scrub { position: relative; height: 44px; margin-top: 2px; }   /* a 44 dp drag target around a 4 dp track */
+  .scrub .track, .scrub .buf, .scrub .done { position: absolute; left: 0; top: 20px; height: 4px; border-radius: 2px; }
+  .scrub .track { right: 0; background: rgba(255,255,255,.2); }
+  .scrub .buf { width: 48%; background: rgba(255,255,255,.38); }
+  .scrub .done { width: 36%; background: var(--accent); }
+  .scrub .head-dot { position: absolute; left: calc(36% - 9px); top: 13px; width: 18px; height: 18px; border-radius: 9px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.5); }
+  .times { display: flex; justify-content: space-between; margin-top: -8px; }
+  /* Five equal slots keep play/pause on the centre line; next episode sits at the right. */
+  .transport { display: grid; grid-template-columns: repeat(5, 1fr); align-items: center; justify-items: center; margin-top: 10px; }
+  .transport .ib { width: 56px; height: 56px; border-radius: 28px; }
+  .transport .ib svg.i { width: 32px; height: 32px; }
+  .pp { width: 72px; height: 72px; border-radius: 36px; background: #fff; color: var(--ink); display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+  .pp svg.i { width: 34px; height: 34px; }
+  .opts { display: flex; gap: 8px; margin-top: 18px; }
+  .opt { flex: 1; min-width: 0; height: 56px; padding: 0 10px 0 12px; border-radius: var(--r-panel); background: var(--panel); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07);
+    display: flex; align-items: center; gap: 10px; }
+  .opt > svg.i:first-child { color: var(--meta); }
+  .opt .v { flex: 1; min-width: 0; font-size: var(--t-meta); font-weight: 700; line-height: 1.25; }
+  .opt .chev { width: 18px; height: 18px; color: var(--dim); }
+  .after { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .after .seg { flex: 1; }
+  .after .seg > .sel { flex: 0 0 45%; }
+  .foot { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+  .foot .ib.ring { width: 48px; height: 48px; border-radius: 24px; flex: none; }
+  .vol { flex: 1; display: flex; align-items: center; justify-content: space-between; height: 48px; border-radius: 24px; background: var(--panel);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); padding: 0 6px; }
+</style></head>
+<body>
+<!-- Home underneath, dimmed (it gets the same system-bar insets as this page) -->
+<div class="under"><iframe id="under" tabindex="-1"></iframe></div>
+<script>document.getElementById('under').src = '01-home.html' + location.search;</script>
+<div class="scrim"></div>
+
+<div class="sheet">
+  <div class="banner">
+    <img class="bg" src="../assets/silo-bg.jpg" alt="">
+    <div class="shade"></div>
+    <div class="handle"></div>
+    <div class="tvname meta"><span class="live"></span>Living room TV</div>
+    <div class="what">
+      <img class="logo" src="../assets/silo-logo.png" alt="Silo">
+      <div class="meta" style="margin-top:8px">S2:E3 · 49m</div>
+    </div>
+  </div>
+
+  <div class="scrub"><div class="track"></div><div class="buf"></div><div class="done"></div><div class="head-dot"></div></div>
+  <div class="times meta"><span style="color:#fff">17:50</span><span>−31:10</span></div>
+
+  <div class="transport">
+    <span></span>
+    <div class="ib"><svg class="i"><use href="#i-back10"/></svg></div>
+    <div class="pp"><svg class="i"><use href="#i-pause"/></svg></div>
+    <div class="ib"><svg class="i"><use href="#i-fwd10"/></svg></div>
+    <div class="ib"><svg class="i"><use href="#i-next"/></svg></div>
+  </div>
+
+  <div class="opts">
+    <div class="opt"><svg class="i"><use href="#i-subs"/></svg>
+      <div class="v"><div class="cap">Subtitles</div>English</div><svg class="i chev"><use href="#i-down"/></svg></div>
+    <div class="opt"><svg class="i"><use href="#i-vol"/></svg>
+      <div class="v"><div class="cap">Audio</div>English</div><svg class="i chev"><use href="#i-down"/></svg></div>
+  </div>
+  <div class="after">
+    <div class="seg">
+      <span class="sel"><svg class="i"><use href="#i-check"/></svg>Keep playing</span>
+      <span>Stop after this episode</span>
+    </div>
+  </div>
+
+  <div class="foot">
+    <div class="ib ring"><svg class="i"><use href="#i-power"/></svg></div>
+    <div class="vol">
+      <div class="ib"><svg class="i"><use href="#i-voldown"/></svg></div>
+      <span class="meta">Volume</span>
+      <div class="ib"><svg class="i"><use href="#i-volup"/></svg></div>
+    </div>
+  </div>
+</div>
+<script src="../mock.js"></script>
+<script src="phone.js"></script>
+</body></html>

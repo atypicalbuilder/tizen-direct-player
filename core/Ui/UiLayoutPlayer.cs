@@ -27,7 +27,7 @@ namespace Ru7100.Core.Ui
             if (s.State == PlayerState.Buffering || s.State == PlayerState.Preparing || s.State == PlayerState.Error)
             {
                 // Mid-playback (buffering, switching source): a small card over the video, which stays visible.
-                var status = s.Error ?? s.StatusText ?? (s.State == PlayerState.Buffering ? "Buffering " + s.BufferingPercent + "%" : "Starting…");
+                var status = s.Error ?? s.StatusText ?? (s.State == PlayerState.Buffering ? Tr.F("player.buffering-percent", "Buffering {0}%", s.BufferingPercent) : Tr.T("player.starting", "Starting…"));
                 // Centred on the screen, or in the space left of an open side panel.
                 var panelX = SidePanelX(vm);
                 var right = panelX > 0 ? panelX - 48 : UiFrame.Width - M;
@@ -68,7 +68,28 @@ namespace Ru7100.Core.Ui
         internal static bool LoadingScreen(PlayerSnapshot s) =>
             s.StartStep > 0 || !s.SessionActive || s.State == PlayerState.Idle || (s.State == PlayerState.Preparing && s.PositionMs <= 0);
 
-        internal static readonly string[] StartSteps = { "Finding sources", "Connecting", "Starting" };
+        /// The start card's three stages (StartStage 1-3).
+        internal static readonly TrRef[] StartStages =
+        {
+            Tr.Ref("player.stage.finding", "Finding sources"), Tr.Ref("player.stage.connecting", "Connecting"), Tr.Ref("player.stage.starting", "Starting")
+        };
+
+        /// The name of start stage `step` (1-3, clamped) in the UI language.
+        internal static string StartStepText(int step) => StartStages[Math.Max(1, Math.Min(StartStages.Length, step)) - 1].Text;
+
+        /// True when the status line only names the current stage, which the card already shows. Producers say so with
+        /// PlayerSnapshot.StatusStage. A producer that leaves it unset (older or test code writing English) is matched by
+        /// the stage's English name, optionally with "…"; translated text is never compared.
+        internal static bool RepeatsStage(PlayerSnapshot s, int step)
+        {
+            if (s.StatusText == null)
+                return false;
+            if (s.StatusStage != StartStage.None)
+                return (int)s.StatusStage == step;
+            var status = s.StatusText;
+            var bare = status.EndsWith("…", StringComparison.Ordinal) ? status.Substring(0, status.Length - 1) : status;
+            return bare == StartStages[step - 1].English;
+        }
 
         /// Backdrop (dimmed), logo or title and the episode line shared by the start, failure and end cards.
         /// Returns the y where the card's own content starts.
@@ -107,13 +128,13 @@ namespace Ru7100.Core.Ui
         private static void PlayerLoading(UiFrame f, PlayerViewModel vm, PlayerSnapshot s)
         {
             var y = PlayerCardBackdrop(f, vm, s);
-            var step = Math.Max(1, Math.Min(StartSteps.Length, s.StartStep));
-            var stage = StartSteps[step - 1];
+            var step = Math.Max(1, Math.Min(StartStages.Length, s.StartStep));
+            var stage = StartStages[step - 1].Text;
             var stageW = UiScale.TextW(stage, UiScale.Meta) + 8;
             Line(f, "player:loading:step:" + (step - 1), M, y, stageW, stage, UiScale.Meta, bold: true);
             var seconds = vm.StartElapsedMs / 1000;
-            var detail = s.StatusText == stage || s.StatusText == stage + "…" ? null : s.StatusText;
-            var status = UiFormat.Facts(detail, seconds >= 3 ? seconds + " s" : null).Replace("  ·  ", " · ");
+            var detail = RepeatsStage(s, step) ? null : s.StatusText;
+            var status = UiFormat.Facts(detail, seconds >= 3 ? Tr.F("player.elapsed-seconds", "{0} s", seconds) : null).Replace("  ·  ", " · ");
             if (!string.IsNullOrEmpty(status))
             {
                 Line(f, "player:loading:sep", M + stageW + 8, y, 24, "·", UiScale.Meta, UiTheme.TextFaint, align: UiAlign.Center);
@@ -122,10 +143,10 @@ namespace Ru7100.Core.Ui
             // Indeterminate progress: a line that fills by stage (no invented percentage within a stage).
             var barY = y + UiScale.LineH(UiScale.Meta) + 14;
             f.Box("player:loading:bar:track", M, barY, StartLineW, 4, "#FFFFFF2E").R(2);
-            f.Box("player:loading:bar:fill", M, barY, (int)Math.Round(StartLineW * Math.Min(1.0, (step - 0.5) / StartSteps.Length)), 4, UiTheme.Text).R(2).MoveMs = 400;
+            f.Box("player:loading:bar:fill", M, barY, (int)Math.Round(StartLineW * Math.Min(1.0, (step - 0.5) / StartStages.Length)), 4, UiTheme.Text).R(2).MoveMs = 400;
             if (vm.StartHintVisible)
                 Line(f, "player:loading:hint", M, barY + 28, 1300,
-                    vm.CanChooseSource ? "Back: cancel  ·  OK: choose a source" : "Back: cancel", UiScale.Hint, UiTheme.TextFaint).Enter = UiEnter.Fade;
+                    vm.CanChooseSource ? Tr.T("player.start.hint-source", "Back: cancel  ·  OK: choose a source") : Tr.T("player.start.hint", "Back: cancel"), UiScale.Hint, UiTheme.TextFaint).Enter = UiEnter.Fade;
         }
 
         /// Failure card (reason in plain words, then Try again / Choose another source / Back) and end card
@@ -135,7 +156,7 @@ namespace Ru7100.Core.Ui
             var y = PlayerCardBackdrop(f, vm, s);
             if (vm.Card == PlayerCard.Failed)
             {
-                f.Paragraph("player:loading:error", M, y, 1300, 2, vm.CardMessage ?? "Playback stopped.", UiScale.Body, "#FF8A80");
+                f.Paragraph("player:loading:error", M, y, 1300, 2, vm.CardMessage ?? Tr.T("player.stopped", "Playback stopped."), UiScale.Body, "#FF8A80");
                 y += 2 * UiScale.LineH(UiScale.Body);
                 if (!string.IsNullOrEmpty(vm.CardDetail))
                     Line(f, "player:loading:detail", M, y, 1500, vm.CardDetail, UiScale.Hint, UiTheme.TextFaint);
@@ -143,7 +164,7 @@ namespace Ru7100.Core.Ui
             }
             else
             {
-                Line(f, "player:ended", M, y, 1300, "Episode finished", UiScale.Prose, UiTheme.TextDim);
+                Line(f, "player:ended", M, y, 1300, Tr.T("player.ended", "Episode finished"), UiScale.Prose, UiTheme.TextDim);
                 y += UiScale.LineH(UiScale.Body) + 20;
             }
             var x = M;
@@ -206,7 +227,7 @@ namespace Ru7100.Core.Ui
         private const int GlassPadX = 28;
 
         private static int GlassButtonWidth(string label, bool glyph) =>
-            glyph ? GlassPadX + UiScale.GlyphSize + 14 + (int)Math.Ceiling(label.Length * UiScale.Button * 0.53) + GlassPadX : ButtonWidth(label);
+            glyph ? GlassPadX + UiScale.GlyphSize + 14 + (int)Math.Ceiling(UiBidi.VisibleLength(label) * UiScale.Button * 0.53) + GlassPadX : ButtonWidth(label);
 
         /// Dim layer, gradient lead-in and body of a right-edge sheet that starts at `x`. Returns the content x.
         private static int Sheet(UiFrame f, int x, string title, string count = null)
@@ -219,7 +240,7 @@ namespace Ru7100.Core.Ui
             if (title != null)
                 Line(f, "sheet:title", cx + SheetPad, SheetTitleY, RightEdge - cx - SheetPad - (count == null ? 0 : 160), title, UiScale.Head, bold: true);
             if (count != null)
-                Line(f, "sheet:count", RightEdge - 160 - SheetPad, SheetTitleY + 10, 160, count, UiScale.Hint, UiTheme.TextFaint, align: UiAlign.End);
+                Line(f, "sheet:count", RightEdge - 160 - SheetPad, SheetTitleY + 10, 160, count, UiScale.Hint, UiTheme.TextFaint, align: UiAlign.End).TextDir = UiTextDir.Ltr;
             Animate(f, start, UiEnter.SlideLeft, 160);
             return cx;
         }
@@ -271,7 +292,7 @@ namespace Ru7100.Core.Ui
                 GlassButton(f, "action:" + actions[i], x, ActionsY, w, ActionH, label, focused, glyph);
                 x += w + 16;
             }
-            var hint = vm.ExitHintVisible ? "Press Back again to exit"
+            var hint = vm.ExitHintVisible ? TvShell.ExitHint
                 : vm.FocusedRow == OverlayRow.Transport ? "" : vm.RowValue(vm.FocusedRow);
             if (!string.IsNullOrEmpty(hint))
                 Line(f, "overlay:hint", M, ActionsY - UiScale.LineH(UiScale.Meta) - 14, 1300, hint, UiScale.Meta, vm.ExitHintVisible ? UiTheme.Text : UiTheme.TextDim, vm.ExitHintVisible);
@@ -281,7 +302,7 @@ namespace Ru7100.Core.Ui
 
         private static void MorePanel(UiFrame f, PlayerViewModel vm)
         {
-            var x = Sheet(f, SheetX, "More");
+            var x = Sheet(f, SheetX, Tr.T("player.row.more", "More"));
             var start = f.Nodes.Count;
             var rows = vm.MoreRows;
             for (var i = 0; i < rows.Count; i++)
@@ -293,7 +314,7 @@ namespace Ru7100.Core.Ui
         {
             var rows = PlayerViewModel.StyleRows;
             var focus = Math.Max(0, rows.ToList().IndexOf(vm.FocusedStyleRow));
-            var x = Sheet(f, SheetX, "Subtitle settings", (focus + 1) + " / " + rows.Count);
+            var x = Sheet(f, SheetX, Tr.T("player.style.title", "Subtitle settings"), Tr.F("player.style.count", "{0} / {1}", focus + 1, rows.Count));
             var start = f.Nodes.Count;
             const int rowH = UiScale.PanelRowH;
             var hintH = UiScale.LineH(UiScale.Hint);
@@ -323,17 +344,17 @@ namespace Ru7100.Core.Ui
             var h = NextCardH;
             f.Shadow(key + ":shadow", x, y, w, h, UiTheme.RadiusPanel);
             f.Box(key + ":bg", x, y, w, h, UiTheme.Panel + "F5").R(UiTheme.RadiusPanel);
-            f.Image(key + ":still", x + pad, y + pad, w - 2 * pad, NextStillH, extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, next.Season, next.Episode), UiTheme.Placeholder);
+            f.Image(key + ":still", x + pad, y + pad, w - 2 * pad, NextStillH, UiMissingImages.FirstAvailable(extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, next.Season, next.Episode), UiFormat.CardArtFor(meta?.Summary?.Id)), UiTheme.Placeholder);
             var ty = y + pad + NextStillH + 12;
-            Line(f, key + ":heading", x + pad, ty, w - 2 * pad, heading ?? "Next episode", UiScale.Meta, UiTheme.TextDim);
-            Line(f, key + ":title", x + pad, ty + UiScale.LineH(UiScale.Meta), w - 2 * pad, UiFormat.EpisodeColon(next) + " · " + (next.Title ?? "Episode " + next.Episode), UiScale.Prose, bold: true);
+            Line(f, key + ":heading", x + pad, ty, w - 2 * pad, heading ?? Tr.T("player.row.next-episode", "Next episode"), UiScale.Meta, UiTheme.TextDim);
+            Line(f, key + ":title", x + pad, ty + UiScale.LineH(UiScale.Meta), w - 2 * pad, UiFormat.EpisodeColon(next) + " · " + (next.Title ?? Tr.F("details.episode-n", "Episode {0}", next.Episode)), UiScale.Prose, bold: true);
         }
 
         /// Wide sheet with two columns: audio ([Original] first) and subtitles (Off, preferred languages, divider, the
         /// rest; "Timing, size & style" above them all). Left/Right switch column; long lists show a window around the focused row.
         private static void TracksPanel(UiFrame f, PlayerViewModel vm)
         {
-            var x = Sheet(f, TracksSheetX, "Audio & subtitles");
+            var x = Sheet(f, TracksSheetX, Tr.T("player.row.audio-subtitles", "Audio & subtitles"));
             var start = f.Nodes.Count;
             const int gap = 28, rowH = 72, headY = SheetListY - 6, dividerH = 18;
             var colW = (RightEdge - x - gap) / 2;
@@ -344,10 +365,10 @@ namespace Ru7100.Core.Ui
             var maxRows = (UiScale.Bottom - hintH - 16 - listY - 2 * dividerH) / rowH;
             var rows = Math.Max(1, Math.Min(maxRows, Math.Max(audio.Count, subs.Count)));
             var x2 = x + colW + gap;
-            Line(f, "tracks:audio", x + SheetPad, headY, colW - SheetPad, "Audio", UiScale.Meta, vm.TracksColumn == 0 ? UiTheme.Text : UiTheme.TextDim, vm.TracksColumn == 0);
-            Line(f, "tracks:subs", x2 + SheetPad, headY, colW - SheetPad, "Subtitles", UiScale.Meta, vm.TracksColumn == 1 ? UiTheme.Text : UiTheme.TextDim, vm.TracksColumn == 1);
+            Line(f, "tracks:audio", x + SheetPad, headY, colW - SheetPad, Tr.T("player.tracks.audio", "Audio"), UiScale.Meta, vm.TracksColumn == 0 ? UiTheme.Text : UiTheme.TextDim, vm.TracksColumn == 0);
+            Line(f, "tracks:subs", x2 + SheetPad, headY, colW - SheetPad, Tr.T("player.tracks.subtitles", "Subtitles"), UiScale.Meta, vm.TracksColumn == 1 ? UiTheme.Text : UiTheme.TextDim, vm.TracksColumn == 1);
             if (audio.Count == 0)
-                Line(f, "tracks:a:none", x + SheetPad, listY + 14, colW - SheetPad, "One audio track", UiScale.Meta, UiTheme.TextFaint);
+                Line(f, "tracks:a:none", x + SheetPad, listY + 14, colW - SheetPad, Tr.T("player.tracks.one-audio", "One audio track"), UiScale.Meta, UiTheme.TextFaint);
             var firstAudio = Window(vm.AudioIndex, audio.Count, rows);
             for (var i = firstAudio; i < audio.Count && i < firstAudio + rows; i++)
                 TrackRow(f, "tracks:a:" + i, x, listY + (i - firstAudio) * rowH, colW, rowH - SheetRowGap, audio[i], vm.TracksColumn == 0 && vm.AudioIndex == i);
@@ -363,7 +384,7 @@ namespace Ru7100.Core.Ui
                 TrackRow(f, "tracks:s:" + i, x2, yy, colW, rowH - SheetRowGap, subs[i], vm.TracksColumn == 1 && vm.SubtitleIndex == i);
                 yy += rowH;
             }
-            Line(f, "tracks:hint", x + SheetPad, UiScale.Bottom - hintH, RightEdge - x - 2 * SheetPad, "Left/Right: column  ·  OK: choose  ·  Back: close", UiScale.Hint, UiTheme.TextFaint);
+            Line(f, "tracks:hint", x + SheetPad, UiScale.Bottom - hintH, RightEdge - x - 2 * SheetPad, Tr.T("player.tracks.hint", "Left/Right: column  ·  OK: choose  ·  Back: close"), UiScale.Hint, UiTheme.TextFaint);
             Animate(f, start, UiEnter.SlideLeft, 160);
         }
 
@@ -380,7 +401,7 @@ namespace Ru7100.Core.Ui
         /// Sheet: season (Left/Right) and its episodes with stills; the playing episode carries an amber play mark.
         private static void EpisodesPanel(UiFrame f, PlayerViewModel vm)
         {
-            var season = vm.EpisodesSeason <= 0 ? "Specials" : "Season " + vm.EpisodesSeason;
+            var season = vm.EpisodesSeason <= 0 ? Tr.T("details.specials", "Specials") : Tr.F("details.season", "Season {0}", vm.EpisodesSeason);
             var x = Sheet(f, EpisodesSheetX, null);
             var start = f.Nodes.Count;
             const int rowH = 148, stillW = 224, stillH = 126, chevron = 30;
@@ -406,15 +427,25 @@ namespace Ru7100.Core.Ui
                 var extras = vm.ExtrasFor(v);
                 f.Box(key + ":bg", x, ry, w, rowH - SheetRowGap, focused ? UiTheme.FocusRow : "#FFFFFF00").R(UiTheme.RadiusRow).MoveMs = 150;
                 var sy = ry + (rowH - SheetRowGap - stillH) / 2;
-                f.Image(key + ":still", x + 12, sy, stillW, stillH, UiFormat.ArtAtWidth(extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, v.Season, v.Episode), stillW), UiTheme.Placeholder);
+                f.Image(key + ":still", x + 12, sy, stillW, stillH, UiFormat.ArtAtWidth(UiMissingImages.FirstAvailable(extras?.Thumbnail ?? UiFormat.EpisodeStill(meta?.Summary?.Id, v.Season, v.Episode), UiFormat.CardArtFor(meta?.Summary?.Id)), stillW), UiTheme.Placeholder);
+                // Watch state as on the title page: amber progress along the still's foot, a tick before a watched title.
+                var progress = vm.EpisodeProgress(v);
+                if (progress > 0)
+                    ProgressBar(f, key + ":progress", x + 12, sy + stillH - 8, stillW, 8, progress);
                 if (isCurrent)
                 {
                     f.Box(key + ":now:bg", x + 12 + 10, sy + stillH - 10 - 44, 44, 44, UiTheme.Accent).R(UiTheme.RadiusPill);
                     f.GlyphIn(key + ":now:glyph", UiGlyphs.Play, x + 12 + 10, sy + stillH - 10 - 44, 44, 44, 24, UiTheme.TextOnAccent);
                 }
                 var tx = x + 12 + stillW + 24;
+                if (vm.EpisodeWatched(v))
+                {
+                    const int iconW = 40;
+                    UiIcons.Check(f, key + ":watched", tx, ry + (rowH - SheetRowGap - iconW) / 2, iconW);
+                    tx += iconW + 14;
+                }
                 var tw = x + w - SheetPad - tx;
-                var title = v.Episode + ". " + (v.Title ?? "Episode " + v.Episode);
+                var title = Tr.F("player.episodes.name", "{0}. {1}", v.Episode, v.Title ?? Tr.F("details.episode-n", "Episode {0}", v.Episode));
                 var titleH = UiScale.LineH(UiScale.Prose);
                 var overview = extras?.Overview;
                 if (focused && !string.IsNullOrEmpty(overview))
@@ -428,7 +459,7 @@ namespace Ru7100.Core.Ui
                 {
                     var top = ry + (rowH - SheetRowGap - titleH - UiScale.LineH(UiScale.Meta)) / 2;
                     Line(f, key + ":title", tx, top, tw, title, UiScale.Prose, bold: focused);
-                    Line(f, key + ":now", tx, top + titleH, tw, "Now playing", UiScale.Meta, UiTheme.Accent);
+                    Line(f, key + ":now", tx, top + titleH, tw, Tr.T("player.episodes.now-playing", "Now playing"), UiScale.Meta, UiTheme.Accent);
                 }
                 else
                     LineIn(f, key + ":title", tx, ry, rowH - SheetRowGap, tw, title, UiScale.Prose, bold: focused);
@@ -447,21 +478,21 @@ namespace Ru7100.Core.Ui
             const int x = UiScale.Right - NextCardW, buttonH = UiScale.IconButton;
             var hintH = UiScale.LineH(UiScale.Hint);
             var y = UiScale.Bottom - hintH - 8 - buttonH - 16 - NextCardH;
-            NextEpisodeCard(f, vm, next, x, y, "credits", vm.CreditsAutoplay ? "Next episode in " + seconds + " s" : "Next episode");
+            NextEpisodeCard(f, vm, next, x, y, "credits", vm.CreditsAutoplay ? Tr.F("player.credits.countdown", "Next episode in {0} s", seconds) : Tr.T("player.row.next-episode", "Next episode"));
             // The focused action as a real button; the keys stay named in one quiet line under it.
             f.Box("credits:play:bg", x, y + NextCardH + 16, NextCardW, buttonH, UiTheme.FocusFill).R(UiTheme.RadiusPill);
-            var label = vm.CreditsAutoplay ? "Play now" : "Play next episode";
+            var label = vm.CreditsAutoplay ? Tr.T("player.credits.play-now", "Play now") : Tr.T("player.credits.play-next", "Play next episode");
             var labelW = UiScale.TextW(label, UiScale.Button);
             var gx = x + (NextCardW - labelW - UiScale.GlyphSize - 12) / 2;
             f.GlyphIn("credits:play:glyph", UiGlyphs.Play, gx, y + NextCardH + 16, UiScale.GlyphSize, buttonH, 30, UiTheme.TextOnFocus);
             LineIn(f, "credits:play", gx + UiScale.GlyphSize + 12, y + NextCardH + 16, buttonH, labelW + 16, label, UiScale.Button, UiTheme.TextOnFocus, true);
-            Line(f, "credits:hint", x, y + NextCardH + 16 + buttonH + 8, NextCardW, vm.CreditsAutoplay ? "OK: play now  ·  Back: hide" : "OK: play  ·  Back: hide", UiScale.Hint, UiTheme.TextDim, align: UiAlign.Center);
+            Line(f, "credits:hint", x, y + NextCardH + 16 + buttonH + 8, NextCardW, vm.CreditsAutoplay ? Tr.T("player.credits.hint-now", "OK: play now  ·  Back: hide") : Tr.T("player.credits.hint", "OK: play  ·  Back: hide"), UiScale.Hint, UiTheme.TextDim, align: UiAlign.Center);
             Animate(f, start, UiEnter.SlideLeft, 200);
         }
 
         /// Sheet row: label left, value right. Focus is the soft light fill with a bold label; with `stepper` the
         /// focused value sits between two quiet chevrons (Left/Right change it).
-        private static void SettingRow(UiFrame f, string key, int x, int y, int w, int h, string label, string value, bool focused, bool stepper = false)
+        private static void SettingRow(UiFrame f, string key, int x, int y, int w, int h, string label, string value, bool focused, bool stepper = false, string valueColor = null)
         {
             f.Box(key + ":bg", x, y, w, h, focused ? UiTheme.FocusRow : "#FFFFFF00").R(UiTheme.RadiusRow).MoveMs = 150;
             var labelW = Math.Min(w - 240, UiScale.TextW(label, UiScale.Prose) + 8);   // the label never cuts; the value takes the rest
@@ -473,7 +504,7 @@ namespace Ru7100.Core.Ui
             var right = x + w - SheetPad - (arrows ? chevron + 10 : 0);
             var valueX = x + SheetPad + labelW + 16 + (arrows ? chevron + 10 : 0);
             var valueW = Math.Min(right - valueX, UiScale.TextW(value, UiScale.Meta) + 8);
-            LineIn(f, key + ":value", right - valueW, y, h, valueW, value, UiScale.Meta, focused ? UiTheme.Text : UiTheme.TextDim, align: UiAlign.End);
+            LineIn(f, key + ":value", right - valueW, y, h, valueW, value, UiScale.Meta, valueColor ?? (focused ? UiTheme.Text : UiTheme.TextDim), align: UiAlign.End);
             if (!arrows)
                 return;
             f.GlyphIn(key + ":less", UiGlyphs.Left, right - valueW - 10 - chevron, y, chevron, h, chevron, "#FFFFFF99");
@@ -489,6 +520,9 @@ namespace Ru7100.Core.Ui
             var position = vm.DisplayPositionMs;
             var ratio = s.DurationMs > 0 ? Math.Max(0, Math.Min(1, position / (double)s.DurationMs)) : 0;
             const int cueW = 76, button = UiScale.IconButton, clockW = 190, y = TransportRowY;
+            // The media timeline keeps tape direction in a right-to-left UI: the whole row moves as one block (to the
+            // other side of an open sheet) and its numbers read left to right.
+            var transportStart = f.Nodes.Count;
             LineIn(f, "transport:back", M, y, button, cueW, "−10", UiScale.Meta, UiTheme.TextDim, align: UiAlign.Center);
             var bx = M + cueW + 4;
             f.Box("transport:state:bg", bx, y, button, button, focused ? UiTheme.FocusFill : UiTheme.Glass).R(UiTheme.RadiusPill).MoveMs = 150;
@@ -519,6 +553,10 @@ namespace Ru7100.Core.Ui
                 f.Box("transport:seek:bg", bubbleX, by, bubbleW, bubbleH, UiTheme.FocusFill).R(UiTheme.RadiusPill).MoveMs = 120;
                 LineIn(f, "transport:seek", bubbleX, by, bubbleH, bubbleW, UiFormat.Clock(position), UiScale.Prose, UiTheme.TextOnFocus, true, UiAlign.Center).MoveMs = 120;
             }
+            UiDirection.Rigid(f, transportStart, "transport");
+            UiDirection.TextDir(f, transportStart, UiTextDir.Ltr);
+            if (Tr.Rtl)
+                f.DeclareMirrorGroup("transport", M, right - M);
         }
 
         private const int SubtitleWidth = 1280;   // about 42 characters at the default size: no head-turn reading
@@ -541,6 +579,12 @@ namespace Ru7100.Core.Ui
         /// The single app-drawn subtitle layer: every cue (external or embedded) gets the user's style.
         public static void Subtitles(UiFrame f, PlayerViewModel vm)
         {
+            var styled = vm.Snapshot.StyledSubtitles;
+            if (styled != null && styled.Count > 0)
+            {
+                StyledSubtitles(f, vm, styled);
+                return;
+            }
             var text = vm.SubtitleText;
             if (string.IsNullOrEmpty(text))
                 return;
@@ -560,12 +604,43 @@ namespace Ru7100.Core.Ui
                 left = M + (panelX - M - 24 - width) / 2;
             }
             var perLine = Math.Max(10, (int)(width / (style.Size * 0.52)));
-            var visualLines = lines.Sum(l => Math.Max(1, (l.Length + perLine - 1) / perLine));
+            var visualLines = lines.Sum(l => Math.Max(1, (UiBidi.VisibleLength(l) + perLine - 1) / perLine));
             var h = Math.Max(1, visualLines) * lineH + 16;
             var y = UiFrame.Height - bottom - h;
             var node = f.Text("subtitle", left, y, width, h, string.Join("\n", lines), style.Size, style.TextColor, style.Bold, UiAlign.Center, wrap: true);
             node.Outline = style.Outline;
             node.Fill = style.BoxColor;
+            node.TextDir = UiTextDir.PerLine;   // each cue line reads in its own direction
+        }
+
+        /// A styled (ASS) track as authored: each line where and how its script places it, in screen pixels, never
+        /// mirrored. Bottom dialogue still moves up with the overlay so the transport doesn't cover it; signs stay put.
+        private static void StyledSubtitles(UiFrame f, PlayerViewModel vm, IReadOnlyList<AssLine> lines)
+        {
+            var raise = vm.SubtitleBottom - vm.Settings.SubtitleStyle.BottomOffset;
+            var start = f.Nodes.Count;
+            foreach (var l in lines)
+            {
+                var y = l.Y - (l.RaisesWithOverlay ? raise : 0);
+                UiNode node;
+                if (l.IsBox)
+                    node = f.Box(l.Key, l.X, y, l.W, l.H, l.Fill);
+                else
+                {
+                    var first = l.Runs[0];
+                    node = f.Text(l.Key, l.X, y, l.W, l.H, l.Text, first.FontSize, first.Color, first.Bold, l.Align, wrap: true);
+                    node.Runs = l.Runs;
+                    node.LineHeight = l.LineHeight;
+                    node.Fill = l.Fill;
+                    node.TextDir = UiTextDir.PerLine;
+                }
+                node.Opacity = l.Opacity;
+                node.Enter = UiEnter.None;
+                node.EnterMs = 0;
+                node.ExitMs = 0;
+                node.MoveMs = l.Animated ? 100 : 0;   // between 100 ms ticks; static lines jump
+            }
+            UiDirection.Rigid(f, start, "subtitles");
         }
     }
 }

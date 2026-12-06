@@ -6,6 +6,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json.Linq;
 
+using Tr = Ru7100.Core.Ui.Tr;
+
 namespace Ru7100.Core.Addons
 {
     /// Pure, deterministic source ranking (F2-F10, F15), re-tuned for the RU7100 player.
@@ -241,6 +243,33 @@ namespace Ru7100.Core.Addons
             var newline = text.IndexOf('\n');
             var name = newline >= 0 ? text.Substring(0, newline) : text;
             return !EpisodeMarker.IsMatch(name) && SeasonMarker.IsMatch(name);
+        }
+
+        /// A reject reason (HardFilter's English, also the size-cap and filtered reasons of the source list) in the UI
+        /// language. The engine, logs and the agent API keep the English reason.
+        public static string RejectLabel(string reason)
+        {
+            if (reason == null || Tr.Current == null)
+                return reason;
+            switch (reason)
+            {
+                case "external link": return Tr.T("sources.reject.external", "external link");
+                case "no playable url or info hash": return Tr.T("sources.reject.no-url", "no playable url or info hash");
+                case "needs proxy headers": return Tr.T("sources.reject.proxy", "needs proxy headers");
+                case "cam/screener": return Tr.T("sources.reject.cam", "cam/screener");
+                case "AV1 video": return Tr.T("sources.reject.av1", "AV1 video");
+                case "Dolby Vision without HDR10": return Tr.T("sources.reject.dolby-vision", "Dolby Vision without HDR10");
+                case "DTS audio": return Tr.T("sources.reject.dts", "DTS audio");
+                case "TrueHD audio": return Tr.T("sources.reject.truehd", "TrueHD audio");
+                case "filtered": return Tr.T("sources.reject.filtered", "filtered");
+            }
+            const string codec = "unsupported video codec ";
+            if (reason.StartsWith(codec, StringComparison.Ordinal))
+                return Tr.F("sources.reject.codec", "unsupported video codec {0}", reason.Substring(codec.Length));
+            var cap = System.Text.RegularExpressions.Regex.Match(reason, @"^over the ([0-9.]+) GB cap$");
+            if (cap.Success)
+                return Tr.F("sources.reject.size-cap", "over the {0} GB cap", cap.Groups[1].Value);
+            return reason;
         }
 
         /// Returns why the stream can never play on the device, or null.

@@ -44,7 +44,7 @@ namespace Ru7100.Core.Ui
         public const double LabelGlyph = 0.56;
 
         /// Estimated width of a one-line label.
-        public static int TextW(string text, int size) => (int)Math.Ceiling((text ?? "").Length * size * LabelGlyph);
+        public static int TextW(string text, int size) => (int)Math.Ceiling(UiBidi.VisibleLength(text) * size * LabelGlyph);
 
         /// Height of a one-line text box: the TV's line height (~1.45 x font size), so the painter never clips.
         public static int LineH(int size) => UiFormat.LineH(size);

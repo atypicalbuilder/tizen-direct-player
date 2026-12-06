@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 
 namespace Ru7100.Core.Ui
 {
-    public enum ScreenKind { Home, Search, Details, SourcePicker, Player, SignIn, Addons, TextEntry, Queue, Browse }
+    public enum ScreenKind { Home, Search, Details, SourcePicker, Player, SignIn, Addons, TextEntry, Queue, Browse, Settings }
 
     /// Base of every screen view-model. Screens mutate state only on the UI thread (key handlers, Tick,
     /// and Load continuations, which come back through IUiDispatcher).
@@ -113,7 +113,7 @@ namespace Ru7100.Core.Ui
             if (token.IsCancellationRequested)
                 return null;
             if (error == null || IsTimeout(error))
-                return new TimeoutException("The server took too long to answer. Try again in a moment.", error);
+                return new TimeoutException(Tr.T("error.timeout", "The server took too long to answer. Try again in a moment."), error);
             return error;
         }
 
@@ -264,6 +264,39 @@ namespace Ru7100.Core.Ui
             }
         }
 
+        /// Rebuilds the stack after a UI language change: `root` at the bottom, every running player kept as it is (its
+        /// session goes on; it is not pushed again), then `top`. Other screens are closed, so nothing keeps text in the
+        /// old language.
+        public void Rebuild(Screen root, Screen top)
+        {
+            Dialog = null;
+            Toast = null;
+            var players = stack.OfType<PlayerViewModel>().ToList();
+            for (var i = stack.Count - 1; i >= 0; i--)
+                if (!(stack[i] is PlayerViewModel))
+                    stack[i].Close();
+            stack.Clear();
+            Push(root);
+            foreach (var player in players)
+                stack.Add(player);
+            if (top != null)
+                Push(top);
+            MarkChanged();
+        }
+
+        /// Closes every screen and the dialog without starting a new root: the host that drew this shell is going away
+        /// (a platform that re-creates its window builds a new shell). Each screen's lifetime ends, so its loads and
+        /// subscriptions stop; no preload is cancelled and no screen is resumed.
+        public void CloseAll()
+        {
+            Dialog = null;
+            Toast = null;
+            for (var i = stack.Count - 1; i >= 0; i--)
+                stack[i].Close();
+            stack.Clear();
+            MarkChanged();
+        }
+
         public void Replace(Screen screen)
         {
             if (stack.Count > 0)
@@ -289,7 +322,7 @@ namespace Ru7100.Core.Ui
         }
 
         /// Back on Home (nothing left to go back to) shows this; a second Back within ExitConfirmMs leaves the app.
-        public const string ExitHint = "Press Back again to exit";
+        public static string ExitHint => Tr.T("shell.exit-hint", "Press Back again to exit");
         public const int ExitConfirmMs = 3000;
         private long exitArmedUntilMs = long.MinValue;
 
@@ -339,16 +372,22 @@ namespace Ru7100.Core.Ui
         }
 
         /// Returns false when nothing handled the key (Back on the root screen): the host may exit the app.
-        public bool HandleKey(RemoteKey key)
+        public bool HandleKey(RemoteKey key) => HandleKey(key, false);
+
+        /// `platformRepeat`: the platform reports this press as an auto-repeat of the held key (Android's
+        /// KeyEvent.RepeatCount), so it counts as a repeat even after a first-repeat delay longer than RepeatWindowMs.
+        /// Otherwise repeats come from timing, as on the TV.
+        public bool HandleKey(RemoteKey key, bool platformRepeat)
         {
             if (key == RemoteKey.None)
                 return false;
             var now = NowMs;
-            repeatCount = key == lastKey && now - lastKeyMs <= RepeatWindowMs ? repeatCount + 1 : 0;
+            repeatCount = key == lastKey && (platformRepeat || now - lastKeyMs <= RepeatWindowMs) ? repeatCount + 1 : 0;
             lastKey = key;
             lastKeyMs = now;
             Services.LastInteractionMs = now;
-            var press = new KeyPress(key, repeatCount, now);
+            // Logical key: a right-to-left UI swaps Left and Right (layouts are mirrored); repeats count physical keys.
+            var press = new KeyPress(Tr.Rtl ? Logical(key) : key, repeatCount, now, key);
             if (key != RemoteKey.Back)
                 exitArmedUntilMs = long.MinValue;   // any other key: the next Back asks again
 
@@ -397,9 +436,31 @@ namespace Ru7100.Core.Ui
             return handled;
         }
 
+        /// Left and Right swapped (a right-to-left UI); other keys unchanged.
+        public static RemoteKey Logical(RemoteKey key) => key == RemoteKey.Left ? RemoteKey.Right : key == RemoteKey.Right ? RemoteKey.Left : key;
+
+        private int languageVersion = Tr.Version;
+        private long missingImagesVersion = UiMissingImages.Version;
+        private long earlyReleasesVersion = Ru7100.Core.Playback.EarlyReleases.Version;
+
         public void Tick()
         {
             var now = NowMs;
+            if (languageVersion != Tr.Version)
+            {
+                languageVersion = Tr.Version;   // the language changed (possibly from a worker at start-up): repaint
+                MarkChanged();
+            }
+            if (earlyReleasesVersion != Ru7100.Core.Playback.EarlyReleases.Version)
+            {
+                earlyReleasesVersion = Ru7100.Core.Playback.EarlyReleases.Version;   // an episode turned out to be out early
+                MarkChanged();
+            }
+            if (missingImagesVersion != UiMissingImages.Version)
+            {
+                missingImagesVersion = UiMissingImages.Version;   // a picture turned out not to exist: lay out with the next one
+                MarkChanged();
+            }
             if (Toast != null && now >= toastUntilMs)
             {
                 Toast = null;

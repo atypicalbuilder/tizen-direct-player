@@ -187,12 +187,20 @@ namespace Ru7100Probe.Utp
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
             WithCancellation(Connection.ReadAsync(new Memory<byte>(buffer, offset, count)), cancellationToken);
 
-        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            using (BlockingCalls.Enter("utp sync read"))
+                return ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+        }
 
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
             WithCancellation(Connection.WriteAsync(new ReadOnlyMemory<byte>(buffer, offset, count)), cancellationToken);
 
-        public override void Write(byte[] buffer, int offset, int count) => WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            using (BlockingCalls.Enter("utp sync write"))
+                WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+        }
 
         public override void Flush() { }
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();

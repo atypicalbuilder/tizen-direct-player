@@ -115,6 +115,36 @@ namespace Ru7100.Core.Playback
             @"^(?<start>(?:\d+:)?\d{1,2}:\d{2}[,.]\d{3})\s+-->\s+(?<end>(?:\d+:)?\d{1,2}:\d{2}[,.]\d{3})(?:\s|$)");
         private static readonly Regex Tags = new Regex(@"<[^>]+>|\{\\[^}]*\}");
         private readonly SubtitleCue[] cues;
+        private static readonly Regex TagBlock = new Regex(@"\{\\[^}]*(?:\}|$)");   // a block cut short runs to the end
+        private static readonly Regex Drawing = new Regex(@"\\p([0-9]+)");
+        private static readonly Regex Html = new Regex(@"<[^>]+>");
+
+        /// Plain lines from one cue's raw text, as the TV's player hands it over: an embedded ASS track keeps its
+        /// styling codes ({\fs12\c&H…}, sometimes cut off before the closing brace), \N and \h, vector drawings
+        /// ({\p1}…{\p0}) and CRLF line ends. The subtitle layer draws text only, so all of that goes; a carriage
+        /// return left in would show as a box or "?" on the TV.
+        public static string CleanCue(string raw)
+        {
+            if (string.IsNullOrEmpty(raw))
+                return "";
+            var text = raw.Replace("\r\n", "\n").Replace('\r', '\n');
+            var kept = new StringBuilder(text.Length);
+            var drawing = false;
+            var at = 0;
+            foreach (Match block in TagBlock.Matches(text))
+            {
+                if (!drawing)
+                    kept.Append(text, at, block.Index - at);
+                var modes = Drawing.Matches(block.Value);
+                if (modes.Count > 0)
+                    drawing = modes[modes.Count - 1].Groups[1].Value.TrimStart('0').Length > 0;
+                at = block.Index + block.Length;
+            }
+            if (!drawing)
+                kept.Append(text, at, text.Length - at);
+            var plain = Html.Replace(kept.ToString(), "").Replace("\\N", "\n").Replace("\\n", "\n").Replace("\\h", " ");
+            return string.Join("\n", plain.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0));
+        }
 
         public SubtitleText(string content)
         {

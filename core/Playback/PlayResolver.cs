@@ -94,7 +94,7 @@ namespace Ru7100.Core.Playback
             ?? new VideoInfo { Id = meta.Summary.Id + ":" + season + ":" + episode, Season = season, Episode = episode };
 
         public static List<VideoInfo> ReleasedVideos(MetaDetail meta, DateTimeOffset now) =>
-            meta.Videos.Where(v => !v.Released.HasValue || v.Released.Value <= now).ToList();
+            meta.Videos.Where(v => EarlyReleases.IsReleased(v, now)).ToList();
 
         /// C7 (stremio-core.mjs:422-438).
         public static VideoInfo NextReleasedVideoAfter(MetaDetail meta, VideoInfo current, DateTimeOffset now)

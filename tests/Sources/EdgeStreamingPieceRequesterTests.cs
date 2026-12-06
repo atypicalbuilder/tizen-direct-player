@@ -333,6 +333,77 @@ namespace Ru7100.Tests.Sources
             return (enqueuer, enqueuer.Cancelled);
         }
 
+        // ---------------- paused (buffer full) ----------------
+
+        /// Ten idle peers that have everything, the first <paramref name="present"/> pieces from the playhead here, the
+        /// download paused: what they are asked for.
+        private static async Task<List<int>> PausedRequestsAsync(int present)
+        {
+            using var torrent = await TestTorrent.CreateAsync(4 * 16384, Pieces, 4 * 16384);
+            var have = new BitField(Pieces);
+            for (var piece = Head; piece < Head + present; piece++)
+                have.Set(piece, true);
+            var enqueuer = new Enqueuer();
+            var requester = new EdgeStreamingPieceRequester { StorageAhead = () => 10, Paused = true };
+            requester.Initialise(new Data { Files = torrent.Manager.Files.ToList() }, enqueuer, new ReadOnlyBitField[] { have });
+            typeof(EdgeStreamingPieceRequester).GetProperty(nameof(EdgeStreamingPieceRequester.HighPriorityPieceIndex))
+                .SetValue(requester, Head);
+            var everything = new BitField(Pieces).SetAll(true);
+            var peers = Enumerable.Range(0, 10).Select(_ => new Peer()).ToArray();
+            var others = peers.Select(_ => (ReadOnlyBitField)everything).ToArray();
+            foreach (var peer in peers)
+                requester.AddRequests(peer, everything, others);
+            return enqueuer.Requested.Distinct().OrderBy(p => p).ToList();
+        }
+
+        [Fact]
+        public async Task APausedDownloadAsksOnlyForWhatTheReadWaitsFor()
+        {
+            Assert.Empty(await PausedRequestsAsync(present: 2));                       // the window is full: nothing
+            Assert.Equal(new[] { Head + 1 }, await PausedRequestsAsync(present: 1));   // the next piece is missing
+            Assert.Equal(new[] { Head, Head + 1 }, await PausedRequestsAsync(present: 0));
+        }
+
+        // ---------------- rescue of the blocking piece ----------------
+
+        /// The peer asked for the playhead's piece sends three of its four blocks and sits on the last; the only other
+        /// peer is busy (its pipeline past our cap), so neither benching nor hedging reaches the block. Then a tick.
+        private static async Task<int> LastBlockRequestsAsync(bool rescue, int silentMs)
+        {
+            using var torrent = await TestTorrent.CreateAsync(4 * 16384, Pieces, 4 * 16384);
+            var have = new BitField(Pieces);
+            var enqueuer = new Enqueuer { CountOutstanding = true };
+            long now = 0;
+            var requester = new EdgeStreamingPieceRequester { StorageAhead = () => 3, Clock = () => now, RescueStuckBlocks = rescue };
+            requester.Initialise(new Data { Files = torrent.Manager.Files.ToList() }, enqueuer, new ReadOnlyBitField[] { have });
+            requester.SeekToPosition(torrent.File, Head * 4L * 16384);
+            requester.AddRequests(Array.Empty<(IRequester, ReadOnlyBitField)>());   // the seek's refresh
+            now += 60_000;
+            var everything = new BitField(Pieces).SetAll(true);
+            var holder = new Peer { MaxPendingRequests = 4 };
+            var busy = new Peer { MaxPendingRequests = 250, AmRequestingPiecesCount = 40 };
+            var others = new ReadOnlyBitField[] { everything, everything };
+            requester.AddRequests(holder, everything, others);   // the playhead's four blocks
+            Assert.Equal(4, enqueuer.Blocks.Count(b => b.Piece == Head));
+            for (var block = 0; block < 3; block++)
+            {
+                Assert.True(requester.ValidatePiece(holder, new PieceSegment(Head, block), out _, new HashSet<IRequester>()));
+                holder.AmRequestingPiecesCount--;
+            }
+            requester.AddRequests(new (IRequester, ReadOnlyBitField)[] { (holder, everything), (busy, everything) });   // the piece starts waiting
+            now += silentMs;
+            requester.AddRequests(new (IRequester, ReadOnlyBitField)[] { (holder, everything), (busy, everything) });
+            return enqueuer.Blocks.Count(b => b == (Head, 3));
+        }
+
+        [Fact]
+        public async Task ABlockAPeerSitsOnIsAlsoAskedOfAnotherPeerOnceThePieceStalls()
+        {
+            Assert.Equal(2, await LastBlockRequestsAsync(rescue: true, silentMs: 4000));
+            Assert.Equal(1, await LastBlockRequestsAsync(rescue: true, silentMs: 1000));    // not yet overdue
+            Assert.Equal(1, await LastBlockRequestsAsync(rescue: false, silentMs: 4000));   // the gap the rescue closes
+        }
+
         [Fact]
         public async Task AStuckPeersBlocksGoToThePeersThatDeliver()
         {

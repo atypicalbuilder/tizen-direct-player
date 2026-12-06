@@ -1,0 +1,168 @@
+/* Phone companion mocks. Drawn in dp: 1 CSS px = 1 dp on the owner's Galaxy S26 Ultra (384 x 832 dp, 450 dpi).
+   Text sizes are sp and follow the phone's font scale, set by --fs (the owner uses 1.15). Same tokens as the TV
+   mocks (../mock.css): ink page, white for press and focus, amber only for the viewer's state (progress, the selected
+   option, the primary Play), green for watched and ready. */
+/* Tokens copied from ../mock.css (not imported: its TV component classes such as .row and .tick would clash). */
+:root {
+  --ink: #0B0E14; --panel: #151A22; --raised: #1E2530; --line: #2A3340;
+  --text: #FFFFFF; --meta: #A9B1BD; --dim: #7E8794;
+  --accent: #FFB23E; --on-accent: #0B0E14; --ok: #5AD1A0;
+  --focus: #FFFFFF; --focus-fill: #F2F2F2; --focus-row: rgba(255,255,255,.15);
+  --move: cubic-bezier(.2, 0, 0, 1); --fade-in: cubic-bezier(0, 0, .2, 1); --fade-out: cubic-bezier(.4, 0, 1, 1);
+  --shadow: 0 16px 48px 4px rgba(0,0,0,.55);
+  --font: 'Helvetica Neue', Roboto, Arial, sans-serif;
+}
+* { box-sizing: border-box; }
+
+:root {
+  --fs: 1.15;
+  --top: 32px;      /* status bar inset (the viewer app passes the real one) */
+  --bottom: 16px;   /* gesture bar inset */
+  --g: 16px;        /* side gutter */
+  --r-card: 10px; --r-panel: 14px; --r-sheet: 22px; --r-badge: 6px;
+  /* phone type ramp (sp): four working steps, like the TV's 56/40/34/28 */
+  --t-display: calc(30px * var(--fs)); --t-title: calc(24px * var(--fs)); --t-head: calc(18px * var(--fs));
+  --t-prose: calc(15px * var(--fs)); --t-meta: calc(13px * var(--fs)); --t-label: calc(11px * var(--fs));
+}
+html { background: var(--ink); }   /* no overflow rules here: they would stop the sticky top bar */
+body { margin: 0; width: 100%; min-height: 100vh; color: var(--text); font-family: var(--font);
+  -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; font-size: var(--t-prose); line-height: 1.4; }
+.page { padding-top: var(--top); padding-bottom: calc(100px + var(--bottom)); }
+.gut { padding-left: var(--g); padding-right: var(--g); }
+.title { font-size: var(--t-title); line-height: 1.2; font-weight: 700; letter-spacing: -.01em; }
+.head { font-size: var(--t-head); line-height: 1.25; font-weight: 700; }
+.prose { font-size: var(--t-prose); line-height: 1.45; }
+.meta { font-size: var(--t-meta); line-height: 1.35; color: var(--meta); font-weight: 500; }
+.label { font-size: var(--t-label); line-height: 1.2; font-weight: 700; letter-spacing: .02em; }
+.dim { color: var(--dim); }
+.sep::before { content: '·'; margin: 0 6px; color: var(--dim); }
+.clip1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clip2, .clip3 { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.clip2 { -webkit-line-clamp: 2; } .clip3 { -webkit-line-clamp: 3; }
+svg.i { width: 22px; height: 22px; fill: currentColor; flex: none; }
+img { display: block; }
+
+/* ---- top bar ---- */
+/* The top bar stays put under the status bar and covers it, so scrolled content never runs under the system icons. */
+.appbar { position: sticky; top: 0; z-index: 5; height: calc(56px + var(--top)); padding: var(--top) 8px 0 var(--g);
+  display: flex; align-items: center; gap: 10px; background: var(--ink); }
+/* Scrolled content fades out below the bar instead of meeting a hard edge. */
+.appbar::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 14px; pointer-events: none;
+  background: linear-gradient(var(--ink), rgba(11,14,20,0)); }
+.page.has-bar { padding-top: 0; }
+/* Pages without a top bar: a scrim behind the status bar for when content scrolls under it. */
+.sbar { position: fixed; left: 0; right: 0; top: 0; height: calc(var(--top) + 16px); z-index: 5; pointer-events: none;
+  background: linear-gradient(var(--ink) calc(100% - 16px), rgba(11,14,20,0)); }
+.appbar .mark { width: 26px; height: 22px; color: var(--accent); }
+.appbar .word { font-size: calc(20px * var(--fs)); font-weight: 800; letter-spacing: -.01em; flex: 1; }
+.ib { width: 44px; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; color: #fff; }
+.ib.ring { border: 1.5px solid rgba(255,255,255,.28); background: rgba(255,255,255,.06); }
+.ib.glass { background: rgba(11,14,20,.5); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+
+/* ---- TV bar ---- */
+/* A mini player: what the TV shows now, its progress along the foot (amber: the viewer's progress), play/pause. */
+.tvbar { margin: 4px var(--g) 0; padding: 8px 8px 10px 8px; border-radius: var(--r-panel); position: relative; overflow: hidden;
+  background: linear-gradient(100deg, var(--raised), var(--panel) 70%); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06), 0 8px 24px rgba(0,0,0,.35);
+  display: flex; align-items: center; gap: 12px; }
+.tvbar .th { flex: none; width: 78px; height: 44px; border-radius: 8px; overflow: hidden; background: var(--ink); }
+.tvbar .th img { width: 100%; height: 100%; object-fit: cover; }
+.tvbar .txt { flex: 1; min-width: 0; }
+.tvbar .name { font-size: var(--t-label); font-weight: 700; letter-spacing: .02em; color: var(--meta); }
+.tvbar .now { font-size: var(--t-meta); font-weight: 700; margin-top: 1px; }
+.tvbar .now b { font-weight: 500; color: var(--meta); }
+.tvbar .prog { height: 2px; background: rgba(255,255,255,.12); }
+.live { width: 8px; height: 8px; border-radius: 4px; background: var(--ok); display: inline-block; margin-right: 6px; vertical-align: 1px;
+  box-shadow: 0 0 0 3px rgba(90,209,160,.18); }
+
+/* ---- buttons ---- */
+/* Everything tappable is at least 44 dp tall. */
+.pill { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 48px; padding: 0 20px; border-radius: 24px;
+  font-size: var(--t-prose); font-weight: 700; white-space: nowrap; background: rgba(255,255,255,.1); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.22); color: #fff; }
+.pill.play { background: var(--accent); box-shadow: 0 6px 20px rgba(0,0,0,.4); color: var(--on-accent); }
+.pill.full { display: flex; width: 100%; }
+.pill.round { width: 48px; padding: 0; flex: none; }
+.pill.sm { height: 44px; padding: 0 16px; border-radius: 22px; font-size: var(--t-meta); }
+.pill.sm svg.i { width: 18px; height: 18px; }
+.pill.pressed { background: var(--focus-fill); box-shadow: none; color: var(--ink); }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 44px; padding: 0 16px; border-radius: 22px; background: var(--panel);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); font-size: var(--t-meta); font-weight: 600; white-space: nowrap; color: #fff; flex: none; }
+.chip svg.i { width: 18px; height: 18px; }
+.chip.sel { background: var(--accent); color: var(--on-accent); box-shadow: none; }
+.badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: var(--r-badge); background: rgba(11,14,20,.72);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); font-size: var(--t-label); font-weight: 700; letter-spacing: .02em; color: #fff; }
+/* A quiet fact label: not tappable. */
+.tag { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 7px; border-radius: var(--r-badge);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.22); font-size: var(--t-label); font-weight: 700; letter-spacing: .02em; color: var(--meta); }
+/* Segmented choice: the selected option is amber (the viewer's state). */
+.seg { display: flex; padding: 4px; border-radius: 26px; background: var(--panel); box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); }
+.seg > span { flex: 1; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; gap: 6px;
+  font-size: var(--t-meta); font-weight: 700; color: var(--meta); white-space: nowrap; }
+.seg > span.sel { background: var(--accent); color: var(--on-accent); }
+.seg svg.i { width: 18px; height: 18px; }
+
+/* ---- rows and cards ---- */
+/* Two landscape cards or three posters fill the width exactly, so no caption is cut at the right edge. */
+.row { margin-top: 28px; }
+.row > .rt { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--g); margin-bottom: 12px; }
+.rail { display: flex; gap: 10px; overflow-x: auto; padding: 0 var(--g); scrollbar-width: none; }
+.rail::-webkit-scrollbar { display: none; }
+.land { flex: none; width: 174px; }
+.land .art { width: 174px; height: 98px; border-radius: var(--r-card); overflow: hidden; position: relative; background: var(--panel);
+  box-shadow: 0 6px 16px rgba(0,0,0,.4); }
+.land .art img { width: 100%; height: 100%; object-fit: cover; }
+.land .art::after, .poster::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); pointer-events: none; }
+.land .art.shade::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 50%; background: linear-gradient(rgba(11,14,20,0), rgba(11,14,20,.72)); }
+.land .t { margin-top: 8px; font-size: var(--t-meta); font-weight: 700; }
+.land .s { font-size: var(--t-meta); color: var(--meta); margin-top: 1px; }
+.prog { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(255,255,255,.3); border-radius: 2px; overflow: hidden; }
+.prog > i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 2px; }
+.art .prog, .still .prog { left: 8px; right: 8px; bottom: 7px; }
+.land .badge { position: absolute; left: 7px; top: 7px; }
+.poster { flex: none; width: 112px; height: 168px; border-radius: var(--r-card); overflow: hidden; background: var(--panel); position: relative;
+  box-shadow: 0 6px 16px rgba(0,0,0,.4); }
+.poster img { width: 100%; height: 100%; object-fit: cover; }
+.logo-fit { position: absolute; left: 12px; bottom: 14px; max-width: 58%; max-height: 34%; object-fit: contain; object-position: left bottom; }
+
+/* ---- bottom navigation and mic ---- */
+/* The page fades to full ink above the bar (no band), so nothing shows through the icons and labels. The mic sits in
+   the middle of the bar, where it covers no content. */
+.nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; height: calc(84px + var(--bottom)); padding: 20px 6px var(--bottom);
+  display: flex; background: linear-gradient(rgba(11,14,20,0), rgba(11,14,20,.88) 12px, var(--ink) 20px); }
+.nav a { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--dim);
+  font-size: var(--t-label); font-weight: 600; text-decoration: none; position: relative; }
+.nav a.on { color: #fff; }
+.nav a svg.i { width: 24px; height: 24px; }
+.nav a.mic-slot { flex: none; width: 76px; }
+.mic { width: 56px; height: 56px; border-radius: 28px;
+  background: #fff; color: var(--ink); display: flex; align-items: center; justify-content: center; box-shadow: 0 8px 24px rgba(0,0,0,.6), 0 0 0 5px rgba(255,255,255,.1); }
+.mic svg.i, .nav a .mic svg.i { width: 26px; height: 26px; }
+
+/* ---- sheets ---- */
+.scrim { position: fixed; inset: 0; background: rgba(5,7,11,.7); z-index: 8; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 9; background: var(--raised); border-radius: var(--r-sheet) var(--r-sheet) 0 0;
+  padding: 10px var(--g) calc(18px + var(--bottom)); box-shadow: 0 -12px 40px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.08); overflow: hidden; }
+.handle { width: 36px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.3); margin: 0 auto 14px; position: relative; z-index: 2; }
+.step { display: flex; align-items: center; gap: 10px; font-size: var(--t-meta); padding: 5px 0; }
+.dot { width: 18px; height: 18px; border-radius: 9px; border: 2px solid var(--dim); flex: none; }
+.spin { width: 18px; height: 18px; border-radius: 9px; border: 2.5px solid rgba(255,255,255,.25); border-top-color: #fff; flex: none; }
+.ok { color: var(--ok); }
+.hair { height: 1px; background: rgba(255,255,255,.08); margin: 14px 0; }
+/* The page under a sheet (Home, dimmed). */
+.under { position: fixed; inset: 0; overflow: hidden; }
+.under iframe { border: 0; width: 100%; height: 100%; }
+.cap { font-size: var(--t-label); font-weight: 700; letter-spacing: .02em; color: var(--dim); }
+
+/* ---- episode list ---- */
+.ep { display: flex; gap: 12px; padding: 8px; margin: 0 -8px; align-items: flex-start; border-radius: var(--r-panel); }
+.ep.cur { background: var(--panel); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); margin-top: 4px; margin-bottom: 4px; }
+.ep .still { flex: none; width: 124px; height: 70px; border-radius: 8px; overflow: hidden; position: relative; background: var(--panel); }
+.ep .still img { width: 100%; height: 100%; object-fit: cover; }
+.ep.seen .still img { opacity: .72; }
+.ep .body { flex: 1; min-width: 0; }
+.ep .et { font-size: var(--t-meta); font-weight: 700; color: #fff; }
+.ep .es { display: flex; align-items: center; gap: 4px; font-size: var(--t-label); font-weight: 600; color: var(--meta); margin-top: 2px; }
+.ep .es .tick { width: 14px; height: 14px; color: var(--ok); }
+.ep .es.seen { color: var(--ok); }
+.ep .es.res { color: var(--accent); }
+.ep .ed { font-size: var(--t-meta); line-height: 1.35; font-weight: 500; color: var(--meta); margin-top: 4px; }

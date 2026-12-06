@@ -187,7 +187,7 @@ namespace Ru7100.Tests.Ui
             h.Shell.Services.Recommendations = new Feed { Items = feed };
             h.Library.Entries["tt0903747"] = new LibraryEntry
             {
-                Id = "tt0903747", Name = "Breaking Bad", Type = MediaType.Series, Modified = h.Clock.UtcNow, Created = h.Clock.UtcNow.AddYears(-20),
+                Id = "tt0903747", Name = "Breaking Bad", Type = MediaType.Series, Modified = h.Clock.UtcNow.AddDays(-2), Created = h.Clock.UtcNow.AddYears(-20),
                 State = new LibraryState { VideoId = "tt0903747:1:2", TimeOffsetMs = 600_000, DurationMs = 2_800_000, LastWatched = h.Clock.UtcNow.AddYears(-19) }
             };
             h.Library.Entries["tt1727587"] = new LibraryEntry

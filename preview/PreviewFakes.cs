@@ -283,7 +283,7 @@ namespace Ru7100.Preview
         {
             string[] ids = { "tt14452776", "tt5753856", "tt0816692", "tt2560140", "tt1375666", "tt15398776", "tt0944947", "tt1160419" };
             return Task.FromResult<IReadOnlyList<RecommendationItem>>(ids.Select(id => metas.First(m => m.Summary.Id == id))
-                .Select(m => new RecommendationItem { Meta = m.Summary, Reason = "Because you watched Breaking Bad", Score = 0.8 }).ToList());
+                .Select(m => new RecommendationItem { Meta = m.Summary, Reason = Tr.F("discovery.row.because", "Because you watched {0}", "Breaking Bad"), Score = 0.8 }).ToList());
         }
     }
 

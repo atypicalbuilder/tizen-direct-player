@@ -1,9 +1,11 @@
 // HTTP host for the agent API. Platform-neutral: the TV app and the Mac dev host both run it.
 //   POST /api          body {"command": "...", "args": {...}}
 //   GET  /api/status   same as command "status"
-// Every request is signed (see ApiAuth.cs). Each connection runs on its own task, so a long play does not block pause
-// or status. Bind to loopback by default (http://127.0.0.1:45551/). LAN binding (http://+:port/) is for a later
-// pairing flow. Runs on MiniHttpServer (core/Net), not HttpListener, whose accept path crashed the TV app.
+//   GET  /hello        LAN listener only (ForLan): unsigned "who are you" answer for the phone (docs/phone-api.md)
+// Every other request is signed (see ApiAuth.cs). Each connection runs on its own task, so a long play does not block
+// pause or status. The agent API binds to loopback (http://127.0.0.1:45551/) and accepts every key. The LAN listener
+// (ForLan, http://+:45552/) is a second instance with its own connections that accepts only lan keys (phone keys).
+// Runs on MiniHttpServer (core/Net), not HttpListener, whose accept path crashed the TV app.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,6 +19,8 @@ namespace Ru7100.Core.Api
     public sealed class ApiHttpServer : IDisposable
     {
         public const string DefaultPrefix = "http://127.0.0.1:45551/";
+        /// The LAN listener for the phone companion: every interface, lan keys only.
+        public const string LanPrefix = "http://+:45552/";
         public const int DefaultMaxBodyBytes = 256 * 1024;
         /// Open API connections at once; more get 503 (a burst of diagnostics polls must not crowd out playback).
         public const int DefaultMaxConnections = 16;
@@ -26,6 +30,10 @@ namespace Ru7100.Core.Api
         private readonly int maxBodyBytes;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private MiniHttpServer server;
+        // LAN listener only (ForLan): signed requests must use a lan key, and GET /hello answers unsigned.
+        private bool lanOnly;
+        private Func<LanHello> hello;
+        private string name = "api";
 
         public ApiHttpServer(ApiRouter router, ApiAuthenticator authenticator, IReadOnlyList<string> prefixes = null, int maxBodyBytes = DefaultMaxBodyBytes)
         {
@@ -33,6 +41,21 @@ namespace Ru7100.Core.Api
             this.authenticator = authenticator ?? throw new ArgumentNullException(nameof(authenticator));
             this.prefixes = prefixes ?? new[] { DefaultPrefix };
             this.maxBodyBytes = maxBodyBytes;
+        }
+
+        /// The phone's LAN listener (docs/phone-api.md): the same router, envelope and signing as the agent API, but only
+        /// keys with Lan set are accepted (others get 401), and GET /hello answers without a signature. It has its own
+        /// authenticator (its own nonce cache) and its own connection limit. Start it only when some key is a lan key.
+        public static ApiHttpServer ForLan(ApiRouter router, IEnumerable<ApiKey> keys, Func<LanHello> hello, IReadOnlyList<string> prefixes = null,
+            Func<DateTimeOffset> clock = null)
+        {
+            var lanKeys = (keys ?? throw new ArgumentNullException(nameof(keys))).Where(k => k != null && k.Lan).ToList();
+            return new ApiHttpServer(router, new ApiAuthenticator(lanKeys, clock), prefixes ?? new[] { LanPrefix })
+            {
+                lanOnly = true,
+                hello = hello ?? throw new ArgumentNullException(nameof(hello)),
+                name = "lan",
+            };
         }
 
         /// Called with one line per request (method, path, key, status) and for listener errors. Never includes secrets.
@@ -46,7 +69,7 @@ namespace Ru7100.Core.Api
             var endpoints = prefixes.SelectMany(MiniHttpServer.FromPrefix).ToList();
             server = new MiniHttpServer(endpoints, HandleAsync, new MiniHttpOptions
             {
-                Name = "api",
+                Name = name,
                 MaxConnections = DefaultMaxConnections,
                 BodyTimeout = TimeSpan.FromSeconds(10),
                 WriteTimeout = TimeSpan.FromSeconds(30),
@@ -86,6 +109,8 @@ namespace Ru7100.Core.Api
 
         private async Task<ApiResponse> ProcessAsync(MiniHttpRequest request, string path, string keyId)
         {
+            if (hello != null && request.Method == "GET" && path == "/hello")
+                return new ApiResponse(200, (Newtonsoft.Json.Linq.JObject)ApiJson.ToToken(hello()));
             var isCommand = request.Method == "POST" && path == "/api";
             var isStatus = request.Method == "GET" && path == "/api/status";
             if (!isCommand && !isStatus) return ApiResponse.Failure(404, "not_found", "Use POST /api or GET /api/status");
@@ -98,9 +123,9 @@ namespace Ru7100.Core.Api
 
             var auth = authenticator.Authenticate(request.Method, path, keyId, request.Header(ApiHeaders.Time),
                 request.Header(ApiHeaders.Nonce), request.Header(ApiHeaders.Signature), body);
-            if (!auth.Succeeded)
+            if (!auth.Succeeded || (lanOnly && !auth.Key.Lan))
             {
-                Log?.Invoke("auth rejected: " + auth.Failure + " key=" + (keyId ?? "-"));
+                Log?.Invoke("auth rejected: " + (auth.Failure ?? "not_lan") + " key=" + (keyId ?? "-"));
                 return ApiResponse.Failure(401, "unauthorized", "Missing, stale, replayed or invalid request signature");
             }
 

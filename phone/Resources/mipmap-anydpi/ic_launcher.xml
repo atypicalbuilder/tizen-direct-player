@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app icon: the amber mark on ink (docs/design/app-icon.svg), as an adaptive icon. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+  <background android:drawable="@color/direct_ink" />
+  <foreground android:drawable="@drawable/ic_launcher_fg" />
+  <monochrome android:drawable="@drawable/ic_launcher_fg" />
+</adaptive-icon>

@@ -72,14 +72,27 @@ namespace Ru7100.Core.Ui
             var size = (int)System.Math.Round(p.Size);
             var node = f.Glyph(p.Key, p.Glyph, (int)System.Math.Round(p.X), (int)System.Math.Round(p.Y), size, p.Color);
             node.Opacity = p.Opacity;
+            // The logo keeps its spelling in a right-to-left UI: the lockup moves to the mirrored place as one block.
+            node.Mirror = UiMirror.Rigid;
+            node.MirrorGroup = Group;
             return node;
         }
+
+        /// The rigid mirror group of every logo part.
+        public const string Group = "wordmark";
+
+        /// Declares the menu logo's visible extent (mark to the end of the "t"), so a right-to-left UI puts it exactly
+        /// at the mirrored safe edge; measured from the parts it would include the letters' wider glyph boxes.
+        public static void DeclareMenuBounds(UiFrame f) =>
+            f.DeclareMirrorGroup(Group, MenuX, (int)System.Math.Round(Width(1)));
 
         /// The logo at menu scale, where the menu shows it.
         public static void DrawMenu(UiFrame f)
         {
             foreach (var p in Parts(1, MenuX, MenuY))
                 Node(f, p);
+            if (Tr.Rtl)
+                DeclareMenuBounds(f);
         }
     }
 }

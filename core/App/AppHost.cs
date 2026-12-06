@@ -42,6 +42,11 @@ namespace Ru7100.Core.App
         public IProgressSink Progress { get; set; }
         public ISubtitleLoader Subtitles { get; set; }
         public ICatalogRowSource CatalogRows { get; set; }
+        /// The TV's discovery engine: null = on when the host builds the network catalog itself; true/false forces it.
+        /// Off, the recommendation rows come only from recommendations.set.
+        public bool? Discovery { get; set; }
+        /// Whether discovery learns from the library (off in the preview's fixture library).
+        public bool DiscoveryReadsLibrary { get; set; } = true;
     }
 
     /// COMPOSITION ROOT for the TV app and the Mac host. One instance owns one PlaybackSession, one PlayerSettings
@@ -148,6 +153,21 @@ namespace Ru7100.Core.App
                 if (Registry != null)
                     Ui.Search = new AddonSearchService(Registry, Library, platform.Http);
             }
+            // Discovery on the TV (AGENTS.md, 2026-11-27): profile, candidates and rows built here, no Mac needed. On by
+            // default when this host owns the network catalog (the TV); a composition can force it either way.
+            if (platform.Discovery ?? (platform.Catalog == null && Http != null))
+            {
+                var discoveryHttp = Http ?? new AddonHttp(platform.Http);
+                if (Http == null) owned.Add(discoveryHttp);
+                DiscoveryEngine = new Ru7100.Core.Discovery.DiscoveryEngine(new Ru7100.Core.Discovery.CinemetaDiscoveryCatalog(discoveryHttp), Store, Recommendations,
+                    Ru7100.Core.Discovery.AppDiscoveryInputs.Create(Recommendations, platform.DiscoveryReadsLibrary ? Library : null, Store, Sources, Addons), now, null, Log);
+                DiscoveryEngine.Busy = () => Session.GetStatus().Active;
+                DiscoveryEngine.Sources.Add(Ru7100.Core.Discovery.AddonCatalogSource.KitsuAnime(discoveryHttp));
+                DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.TvMazeShowUpdates(discoveryHttp));
+                DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.TmdbSource(token => Ru7100.Core.Discovery.DiscoveryApiKeys.LoadAsync(Store, token), platform.Http));
+                Discovery = new Ru7100.Core.Discovery.DiscoveryRefresher(DiscoveryEngine, Recommendations, now, DiscoveryEngine.Busy, null, Log);
+                Discovery.Refreshed += _ => Ui.NotifyRecommendationsChanged();
+            }
             if (Sources is SourceResolver resolver)
                 Ui.SourceCatalog = new AddonSourceCatalog(resolver);
             Router = new ApiRouter(new ApiServices
@@ -195,6 +215,14 @@ namespace Ru7100.Core.App
                     return Task.FromResult<object>(new { total = timeline.Count, entries = timeline.Lines(max, kind) });
                 }));
             Session.StatusChanged += OnStatus;
+
+            // ---- phone companion (docs/phone-api.md): status.wait, sync.snapshot, feedback.record ----
+            PlaybackChanges = new PlaybackSequence(Session, platform.Clock, platform.Player);
+            owned.Add(PlaybackChanges);
+            SyncSnapshot = new SyncSnapshotBuilder(Library, Catalog, Ui.Recommendations as IRecommendationRowsFeed, PlaybackCommands, now,
+                () => Ru7100.Core.Ui.Tr.Code);
+            PhoneApi.Register(Router, PlaybackCommands, PlaybackChanges, SyncSnapshot, Feedback, () => Ui.NotifyRecommendationsChanged());
+            TitleEpisodes.Register(Router, Library, Catalog, () => Ui.Extras, now, Sources);
         }
 
         public IKeyValueStore Store { get; }
@@ -211,6 +239,9 @@ namespace Ru7100.Core.App
         public IProgressSink Progress { get; }
         public KeyValueRecommendationsStore Recommendations { get; }
         public FeedbackRecorder Feedback { get; }
+        /// The TV's own recommendation engine and its schedule; null with fake catalogs (tests) or when disabled.
+        public Ru7100.Core.Discovery.DiscoveryEngine DiscoveryEngine { get; }
+        public Ru7100.Core.Discovery.DiscoveryRefresher Discovery { get; }
         public PlayerSettings Settings { get; }
         public EngineSession Session { get; }
         public SessionPlayerControls PlayerControls { get; }
@@ -218,6 +249,10 @@ namespace Ru7100.Core.App
         public UiServices Ui { get; }
         public ApiRouter Router { get; }
         public IFeedbackSink FeedbackSink => Feedback;
+        /// The playback change counter behind status.wait.
+        public PlaybackSequence PlaybackChanges { get; }
+        /// The phone's Home (sync.snapshot).
+        public SyncSnapshotBuilder SyncSnapshot { get; }
 
         /// Loads persisted state (settings, Stremio sign-in, library cache and outbox, unfinished session).
         /// Each step is independent: a failure is logged and the app starts with what it has.
@@ -241,6 +276,7 @@ namespace Ru7100.Core.App
                 Step("settings", () => Settings.LoadAsync(token)),
                 AccountAndLibrary(),
                 Step("playback", () => Session.InitializeAsync(token))).ConfigureAwait(false);
+            Discovery?.Start();   // first refresh waits StartDelay, so launch reads go first
         }
 
         /// The new-episodes availability check (parity C8) wired to this app's resolver.
@@ -253,22 +289,29 @@ namespace Ru7100.Core.App
             wasActive = Session.GetStatus().Active;
         }
 
+        /// The UI that drew `tvShell` is gone: sessions started elsewhere and the restore offer no longer go to it. A
+        /// different shell attached since is kept.
+        public void DetachShell(TvShell tvShell)
+        {
+            if (tvShell != null && shell == tvShell)
+                shell = null;
+        }
+
         /// I10: offers to resume the session the app was playing when it last closed. "Not now" or Back forgets it.
         public bool OfferRestore()
         {
             var restorable = Session.Restorable;
             var target = shell;
             if (restorable == null || target == null) return false;
-            var what = restorable.Name ?? "your last title";
+            var name = restorable.Name ?? Tr.T("restore.last-title", "your last title");
             if (restorable.Season.HasValue && restorable.Episode.HasValue)
-                what += " " + UiFormat.Episode(restorable.Season.Value, restorable.Episode.Value);
-            if (restorable.PositionMs > 0)
-                what += " at " + UiFormat.Clock(restorable.PositionMs);
+                name += " " + UiFormat.Episode(restorable.Season.Value, restorable.Episode.Value);
+            var what = restorable.PositionMs > 0 ? Tr.F("restore.at", "{0} at {1}", name, UiFormat.Clock(restorable.PositionMs)) : name;
             Session.PreloadRestorable();   // Resume is the likely answer
             Action discard = () => target.RunDetached(t => Session.DiscardRestorableAsync(t));
-            target.ShowDialog(new ConfirmDialog("Continue watching?", what,
-                new DialogButton("Resume", () => Restore(target)),
-                new DialogButton("Not now", discard)) { OnCancel = discard });
+            target.ShowDialog(new ConfirmDialog(Tr.T("restore.title", "Continue watching?"), what,
+                new DialogButton(Tr.T("restore.resume", "Resume"), () => Restore(target)),
+                new DialogButton(Tr.T("restore.not-now", "Not now"), discard)) { OnCancel = discard });
             return true;
         }
 
@@ -281,7 +324,7 @@ namespace Ru7100.Core.App
                 if (result.Status == PlayStatus.Playing || result.Status == PlayStatus.Superseded) return;
                 Ui.Dispatcher.Post(() =>
                 {
-                    target.ShowToast("Could not resume: " + (result.Error ?? result.Status));
+                    target.ShowToast(Tr.F("restore.failed", "Could not resume: {0}", result.Error ?? result.Status));
                     if (target.Stack.Contains(player)) target.Pop(player);
                 });
             });
@@ -335,6 +378,7 @@ namespace Ru7100.Core.App
         public void Dispose()
         {
             Session.StatusChanged -= OnStatus;
+            Discovery?.Dispose();
             Feedback.Dispose();
             PlayerControls.Dispose();
             Session.Dispose();
