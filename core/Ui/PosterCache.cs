@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -19,6 +20,16 @@ namespace Ru7100.Core.Ui
     /// The index lock guards memory only and is never held across file IO.
     public sealed class PosterCache
     {
+        private const int HashMemoLimit = 4000;
+        private const int MaxQueuedSpeculative = 8;
+        private const int StreamBufferSize = 16384;
+        private const int TouchFlushBatch = 32;
+        private const int TouchForceCount = 128;
+        private static readonly TimeSpan TouchFlushInterval = TimeSpan.FromSeconds(45);
+        private static readonly char[] HexChars = "0123456789abcdef".ToCharArray();
+        [ThreadStatic] private static SHA1 threadSha1;
+        private static readonly ConcurrentBag<byte[]> streamBufferPool = new ConcurrentBag<byte[]>();
+
         /// The only extensions the cache ever stores or returns. WebP is left out for painters that cannot decode
         /// it (Tizen 5's EFL has no WebP loader); the browser preview keeps it.
         private readonly string[] Extensions;
@@ -31,7 +42,7 @@ namespace Ru7100.Core.Ui
         private readonly int maxFiles;
         private readonly object gate = new object();
         private readonly Dictionary<string, Task<string>> inflight = new Dictionary<string, Task<string>>();
-        /// Speculative downloads still allowed to wait for a speculative slot, by URL (guarded by `gate`).
+        /// Speculative downloads currently queued waiting for a speculative slot, by URL (guarded by `gate`).
         private readonly Dictionary<string, TaskCompletionSource<bool>> queuedSpeculative = new Dictionary<string, TaskCompletionSource<bool>>();
         /// Orders file writes against file deletes (workers only; never taken on the UI thread).
         private readonly object fileGate = new object();
@@ -57,16 +68,17 @@ namespace Ru7100.Core.Ui
 
         /// Index by URL hash (the file name without extension). Guarded by `gate`.
         private readonly Dictionary<string, Item> index = new Dictionary<string, Item>();
-        /// URL -> hash memo, so a card that repaints never hashes its URL again. Guarded by `gate`.
+        /// URL -> hash memo with FIFO eviction at cap, so a card that repaints never hashes its URL again. Guarded by `gate`.
         private readonly Dictionary<string, string> hashes = new Dictionary<string, string>();
+        private readonly Queue<string> hashOrder = new Queue<string>();
         private long totalBytes;
         private long useCounter;
         /// Files whose recency changed since the last write-back. Guarded by `gate`.
         private readonly HashSet<string> touched = new HashSet<string>();
-        private const int TouchFlushBatch = 32;
         private int pendingTouches;
-        /// Index load (legacy migration plus one directory scan). Lookups made before it finishes wait on it off the
-        /// calling thread instead of treating the cache as empty (which would download everything again).
+        private DateTime lastTouchFlush = DateTime.UtcNow;
+        /// Index load (single-pass legacy migration and directory scan). Lookups made before it finishes wait on it
+        /// off the calling thread instead of treating the cache as empty (which would download everything again).
         private readonly Task ready;
         private Task maintenance = Task.CompletedTask;
         private bool maintenanceQueued;
@@ -84,7 +96,7 @@ namespace Ru7100.Core.Ui
             Extensions = webp ? new[] { ".jpg", ".png", ".webp" } : new[] { ".jpg", ".png" };
             this.maxBytes = maxBytes;
             this.maxFiles = maxFiles;
-            http = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
+            http = new HttpClient(handler ?? new HttpClientHandler(), disposeHandler: handler == null);
             http.Timeout = TimeSpan.FromSeconds(20);
             if (migrateInBackground)
                 ready = Task.Run(() => LoadIndex());
@@ -110,117 +122,105 @@ namespace Ru7100.Core.Ui
         /// Legacy files of an unknown format deleted on startup (diagnostics).
         public int Purged { get; private set; }
 
+        private bool IsAllowedExtension(string ext)
+        {
+            for (var i = 0; i < Extensions.Length; i++)
+                if (Extensions[i] == ext)
+                    return true;
+            return false;
+        }
+
+        /// Single-pass startup scan: migrates or purges legacy/unsupported files (e.g. ".img" or ".webp" when webp
+        /// is off) and populates the in-memory LRU index without scanning the directory twice.
         private void LoadIndex()
         {
             try
             {
                 Directory.CreateDirectory(directory);
-                MigrateLegacyFiles();
-                ScanIndex();
+                var files = new DirectoryInfo(directory).GetFiles();
+                var derived = new List<FileInfo>();
+                var items = new List<KeyValuePair<string, FileInfo>>(files.Length);
+                var head = new byte[16];
+                foreach (var file in files)
+                {
+                    var name = file.Name;
+                    if (name.EndsWith(".tmp", StringComparison.Ordinal))
+                        continue;
+                    if (name.IndexOf(".fit", StringComparison.Ordinal) > 0)
+                    {
+                        derived.Add(file);
+                        continue;
+                    }
+                    var ext = file.Extension.ToLowerInvariant();
+                    if (IsAllowedExtension(ext))
+                    {
+                        items.Add(new KeyValuePair<string, FileInfo>(Path.GetFileNameWithoutExtension(name), file));
+                        continue;
+                    }
+                    // Earlier builds cached everything as "<hash>.img", which EFL cannot decode; also purges ".webp"
+                    // when WebP decoding is disabled.
+                    try
+                    {
+                        int read;
+                        using (var stream = file.OpenRead())
+                            read = stream.Read(head, 0, head.Length);
+                        var real = ExtensionFor(head, read);
+                        if (real != null && !IsAllowedExtension(real))
+                            real = null;
+                        var stem = Path.GetFileNameWithoutExtension(name);
+                        var target = real == null ? null : Path.Combine(directory, stem + real);
+                        if (target != null && !File.Exists(target))
+                        {
+                            file.MoveTo(target);
+                            Migrated++;
+                            items.Add(new KeyValuePair<string, FileInfo>(stem, new FileInfo(target)));
+                        }
+                        else
+                        {
+                            file.Delete();
+                            Purged++;
+                        }
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+                }
+                var orphans = new List<string>();
+                lock (gate)
+                {
+                    foreach (var entry in items.OrderBy(i => i.Value.LastWriteTimeUtc))
+                    {
+                        if (index.ContainsKey(entry.Key))
+                            continue;
+                        var item = new Item { Path = entry.Value.FullName, Bytes = entry.Value.Length, Used = ++useCounter };
+                        index[entry.Key] = item;
+                        totalBytes += item.Bytes;
+                    }
+                    foreach (var file in derived)
+                    {
+                        // "<hash>.png.fit320x120.png" belongs to "<hash>.png".
+                        var name = file.Name;
+                        var dot = name.IndexOf('.');
+                        if (dot > 0 && index.TryGetValue(name.Substring(0, dot), out var owner) && name.StartsWith(Path.GetFileName(owner.Path) + ".", StringComparison.Ordinal))
+                        {
+                            (owner.Derived ?? (owner.Derived = new List<string>())).Add(file.FullName);
+                            owner.Bytes += file.Length;
+                            totalBytes += file.Length;
+                        }
+                        else
+                            orphans.Add(file.FullName);   // its source is gone
+                    }
+                }
+                foreach (var orphan in orphans)
+                    TryDelete(orphan);
+                ScheduleMaintenance();   // the budget may be smaller than what an earlier build left behind
             }
             catch (Exception)
             {
                 // An unreadable folder leaves the index empty: pictures download again and are written as usual.
-            }
-        }
-
-        /// Reads the folder once into the index; file times give the initial recency order.
-        private void ScanIndex()
-        {
-            var files = new DirectoryInfo(directory).GetFiles();
-            var derived = new List<FileInfo>();
-            var items = new List<KeyValuePair<string, FileInfo>>();
-            foreach (var file in files)
-            {
-                var name = file.Name;
-                if (name.EndsWith(".tmp", StringComparison.Ordinal))
-                    continue;
-                if (name.IndexOf(".fit", StringComparison.Ordinal) > 0)
-                {
-                    derived.Add(file);
-                    continue;
-                }
-                if (!Extensions.Contains(file.Extension.ToLowerInvariant()))
-                    continue;
-                items.Add(new KeyValuePair<string, FileInfo>(Path.GetFileNameWithoutExtension(name), file));
-            }
-            var orphans = new List<string>();
-            lock (gate)
-            {
-                foreach (var entry in items.OrderBy(i => i.Value.LastWriteTimeUtc))
-                {
-                    if (index.ContainsKey(entry.Key))
-                        continue;
-                    var item = new Item { Path = entry.Value.FullName, Bytes = entry.Value.Length, Used = ++useCounter };
-                    index[entry.Key] = item;
-                    totalBytes += item.Bytes;
-                }
-                foreach (var file in derived)
-                {
-                    // "<hash>.png.fit320x120.png" belongs to "<hash>.png".
-                    var name = file.Name;
-                    if (index.TryGetValue(name.Substring(0, name.IndexOf('.')), out var owner) && name.StartsWith(Path.GetFileName(owner.Path) + ".", StringComparison.Ordinal))
-                    {
-                        (owner.Derived ?? (owner.Derived = new List<string>())).Add(file.FullName);
-                        owner.Bytes += file.Length;
-                        totalBytes += file.Length;
-                    }
-                    else
-                        orphans.Add(file.FullName);   // its source is gone
-                }
-            }
-            foreach (var orphan in orphans)
-                TryDelete(orphan);
-            ScheduleMaintenance();   // the budget may be smaller than what an earlier build left behind
-        }
-
-        /// Earlier builds cached everything as "<hash>.img", which EFL cannot decode. On startup every file with
-        /// an extension outside the supported set is renamed to its real format (sniffed from its first bytes),
-        /// or deleted when the format is unknown, so a stale file is never served again.
-        private void MigrateLegacyFiles()
-        {
-            FileInfo[] files;
-            try
-            {
-                files = new DirectoryInfo(directory).GetFiles();
-            }
-            catch (IOException)
-            {
-                return;
-            }
-            foreach (var file in files)
-            {
-                var ext = file.Extension.ToLowerInvariant();
-                if (Extensions.Contains(ext) || ext == ".tmp")
-                    continue;
-                try
-                {
-                    var head = new byte[16];
-                    int read;
-                    using (var stream = file.OpenRead())
-                        read = stream.Read(head, 0, head.Length);
-                    Array.Resize(ref head, read);
-                    var real = ExtensionFor(head);
-                    if (real != null && !Extensions.Contains(real))
-                        real = null;   // a format this painter cannot decode (WebP on the TV)
-                    var target = real == null ? null : Path.Combine(directory, Path.GetFileNameWithoutExtension(file.Name) + real);
-                    if (target != null && !File.Exists(target))
-                    {
-                        file.MoveTo(target);
-                        Migrated++;
-                    }
-                    else
-                    {
-                        file.Delete();
-                        Purged++;
-                    }
-                }
-                catch (IOException)
-                {
-                }
-                catch (UnauthorizedAccessException)
-                {
-                }
             }
         }
 
@@ -242,33 +242,34 @@ namespace Ru7100.Core.Ui
 
         private static string Hash(string url)
         {
-            using (var sha = SHA1.Create())
+            var sha = threadSha1 ?? (threadSha1 = SHA1.Create());
+            var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(url));
+            var chars = new char[hash.Length * 2];
+            for (var i = 0; i < hash.Length; i++)
             {
-                var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(url));
-                var text = new StringBuilder(hash.Length * 2);
-                foreach (var b in hash)
-                    text.Append(b.ToString("x2"));
-                return text.ToString();
+                var b = hash[i];
+                chars[i * 2] = HexChars[b >> 4];
+                chars[i * 2 + 1] = HexChars[b & 0xF];
             }
-        }
-
-        private bool TryKnownHash(string url, out string hash)
-        {
-            lock (gate)
-                return hashes.TryGetValue(url, out hash);
+            return new string(chars);
         }
 
         /// The URL's hash, memoised (a repainting card asks for the same URL many times).
         private string HashOf(string url)
         {
-            if (TryKnownHash(url, out var known))
-                return known;
+            lock (gate)
+                if (hashes.TryGetValue(url, out var known))
+                    return known;
             var hash = Hash(url);
             lock (gate)
             {
-                if (hashes.Count >= 4000)
-                    hashes.Clear();
-                hashes[url] = hash;
+                if (!hashes.ContainsKey(url))
+                {
+                    if (hashes.Count >= HashMemoLimit && hashOrder.Count > 0)
+                        hashes.Remove(hashOrder.Dequeue());
+                    hashes[url] = hash;
+                    hashOrder.Enqueue(url);
+                }
             }
             return hash;
         }
@@ -284,6 +285,33 @@ namespace Ru7100.Core.Ui
                 return index.TryGetValue(hash, out var item) ? item.Path : null;
         }
 
+        /// Synchronous memory-only cache lookup returning both the local path and cached byte size (no Task allocation,
+        /// no ThreadPool hop, no FileInfo stat). Updates LRU recency identically to GetAsync.
+        public bool TryGetCached(string url, out string path, out long bytes)
+        {
+            path = null;
+            bytes = 0;
+            if (string.IsNullOrEmpty(url) || !ready.IsCompleted)
+                return false;
+            var hash = HashOf(url);
+            var schedule = false;
+            lock (gate)
+            {
+                if (!index.TryGetValue(hash, out var item))
+                    return false;
+                item.Used = ++useCounter;
+                hits++;
+                path = item.Path;
+                bytes = item.Bytes;
+                touched.Add(path);
+                if (++pendingTouches >= TouchFlushBatch)
+                    schedule = true;
+            }
+            if (schedule)
+                ScheduleMaintenance();
+            return true;
+        }
+
         /// Local file path for the image, downloading it when missing. Concurrent requests share one download.
         /// Never blocks on disk or on eviction: a hit completes at once from the in-memory index.
         /// `speculative`: prefetch of art not yet on screen; it never takes more than half the download slots.
@@ -293,9 +321,7 @@ namespace Ru7100.Core.Ui
                 return Task.FromResult<string>(null);
             if (!ready.IsCompleted)
                 return ready.ContinueWith(_ => GetAsync(url, token, speculative), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
-            // A URL seen for the first time is hashed on a worker; from then on the memo answers.
-            if (!TryKnownHash(url, out var hash))
-                return Task.Run(() => { HashOf(url); return GetAsync(url, token, speculative); });
+            var hash = HashOf(url);
             string path;
             lock (gate)
             {
@@ -318,6 +344,9 @@ namespace Ru7100.Core.Ui
                             queued.TrySetResult(true);
                         return running;
                     }
+                    // Cap speculative queue depth so rapid scrolling never parks dozens of prefetch tasks on the pool.
+                    if (speculative && queuedSpeculative.Count >= MaxQueuedSpeculative)
+                        return Task.FromResult<string>(null);
                     // Task.Run: the download (and everything before its first await) starts on a worker, never on
                     // the caller's thread or its synchronization context (the TV's main loop).
                     var basePath = Path.Combine(directory, hash);
@@ -376,12 +405,30 @@ namespace Ru7100.Core.Ui
         }
 
         /// File extension for the image bytes (magic numbers), or null for a format the TV cannot decode.
-        public static string ExtensionFor(byte[] bytes)
+        public static string ExtensionFor(byte[] bytes) => bytes == null ? null : ExtensionFor(bytes, bytes.Length);
+
+        private static string ExtensionFor(byte[] bytes, int length)
         {
-            if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return ".jpg";
-            if (bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return ".png";
-            if (bytes.Length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') return ".webp";
+            if (length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) return ".jpg";
+            if (length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) return ".png";
+            if (length >= 12 && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') return ".webp";
             return null;
+        }
+
+        private static byte[] RentStreamBuffer() => streamBufferPool.TryTake(out var buf) ? buf : new byte[StreamBufferSize];
+
+        private static void ReturnStreamBuffer(byte[] buffer)
+        {
+            if (buffer != null && streamBufferPool.Count < 8)
+                streamBufferPool.Add(buffer);
+        }
+
+        private struct DownloadResult
+        {
+            public string Extension;
+            public string Path;
+            public string TempPath;
+            public long Bytes;
         }
 
         /// `promote`: set for a speculative download; completing it (a visible request joined) lifts the
@@ -391,20 +438,29 @@ namespace Ru7100.Core.Ui
             var speculative = false;   // holds one of the speculative slots (released at the end)
             if (promote != null)
             {
-                using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
+                try
                 {
-                    var wait = speculativeSlots.WaitAsync(stop.Token);
-                    if (await Task.WhenAny(wait, promote.Task).ConfigureAwait(false) != wait)
-                        stop.Cancel();
-                    try
+                    using (var stop = CancellationTokenSource.CreateLinkedTokenSource(token))
                     {
-                        await wait.ConfigureAwait(false);
-                        speculative = true;
+                        var wait = speculativeSlots.WaitAsync(stop.Token);
+                        if (await Task.WhenAny(wait, promote.Task).ConfigureAwait(false) != wait)
+                            stop.Cancel();
+                        try
+                        {
+                            await wait.ConfigureAwait(false);
+                            speculative = true;
+                        }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                        {
+                            // promoted before a speculative slot came free
+                        }
                     }
-                    catch (OperationCanceledException) when (!token.IsCancellationRequested)
-                    {
-                        // promoted before a speculative slot came free
-                    }
+                }
+                finally
+                {
+                    // No longer queued waiting for a speculative slot (either downloading now or cancelled).
+                    lock (gate)
+                        queuedSpeculative.Remove(url);
                 }
             }
             try
@@ -417,45 +473,46 @@ namespace Ru7100.Core.Ui
                     speculativeSlots.Release();
                 throw;
             }
+            string pendingTemp = null;
             try
             {
                 // Without WebP: metahub posters and backgrounds get the format hint up front (one request instead
                 // of a WebP download and a retry); every other host is retried only when it answers with WebP.
                 var hinted = !webp && NeedsFormatHint(url);
-                var bytes = await FetchAsync(hinted ? WithFormatHint(url) : url, token).ConfigureAwait(false);
-                var extension = ExtensionFor(bytes);
-                if (extension == ".webp" && !webp && !hinted)
+                var result = await FetchToTempAsync(hinted ? WithFormatHint(url) : url, basePath, token).ConfigureAwait(false);
+                pendingTemp = result.TempPath;
+                if (result.Extension == ".webp" && !webp && !hinted)
                 {
+                    if (pendingTemp != null) { TryDelete(pendingTemp); pendingTemp = null; }
                     // Image CDNs (metahub) answer from a shared cache whatever the Accept header says. A format hint
                     // in the query makes a fresh cache key, so the request is negotiated again and returns JPEG.
                     lock (gate) webpRetries++;
-                    bytes = await FetchAsync(WithFormatHint(url), token).ConfigureAwait(false);
-                    extension = ExtensionFor(bytes);
+                    result = await FetchToTempAsync(WithFormatHint(url), basePath, token).ConfigureAwait(false);
+                    pendingTemp = result.TempPath;
                 }
-                if (extension == ".webp" && !webp)
+                if (result.Extension == ".webp" && !webp)
                 {
                     lock (gate) webpRejected++;
-                    throw new InvalidDataException("WebP is not supported on this device (" + bytes.Length + " bytes)");
+                    throw new InvalidDataException("WebP is not supported on this device (" + result.Bytes + " bytes)");
                 }
-                if (extension == null)
-                    throw new InvalidDataException("Unsupported image format (" + bytes.Length + " bytes)");
-                var path = basePath + extension;
-                var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                File.WriteAllBytes(temp, bytes);
+                if (result.Extension == null)
+                    throw new InvalidDataException("Unsupported image format (" + result.Bytes + " bytes)");
+                var path = result.Path;
                 // The fresh file always wins (an older copy may be on its way out), and it is in the index before
                 // an eviction or invalidation can look at it again (both check the index under the same lock).
                 lock (fileGate)
                 {
                     if (File.Exists(path))
                         File.Delete(path);
-                    File.Move(temp, path);
+                    File.Move(pendingTemp, path);
+                    pendingTemp = null;
                     lock (gate)
                     {
                         downloaded++;
                         if (index.TryGetValue(hash, out var existing))
                             totalBytes -= existing.Bytes;
-                        index[hash] = new Item { Path = path, Bytes = bytes.Length, Used = ++useCounter, Derived = existing?.Derived };
-                        totalBytes += bytes.Length;
+                        index[hash] = new Item { Path = path, Bytes = result.Bytes, Used = ++useCounter, Derived = existing?.Derived };
+                        totalBytes += result.Bytes;
                     }
                 }
                 ScheduleMaintenance();
@@ -474,29 +531,80 @@ namespace Ru7100.Core.Ui
             }
             finally
             {
+                if (pendingTemp != null)
+                    TryDelete(pendingTemp);
                 downloads.Release();
                 if (speculative)
                     speculativeSlots.Release();
             }
         }
 
-        private async Task<byte[]> FetchAsync(string url, CancellationToken token)
+        /// Streams an image directly to a temp file using a pooled 16 KB buffer after sniffing its first 12 bytes,
+        /// avoiding 150-600 KB LOH byte[] allocations for backdrops. Unsupported formats (including WebP when webp
+        /// is false) abort immediately after the header without writing a file.
+        private async Task<DownloadResult> FetchToTempAsync(string url, string basePath, CancellationToken token)
         {
-            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
+            var buffer = RentStreamBuffer();
+            string temp = null;
+            try
             {
-                if (!webp)
-                    request.Headers.TryAddWithoutValidation("Accept", "image/jpeg,image/png;q=0.9,*/*;q=0.1");
-                using (var response = await http.SendAsync(request, token).ConfigureAwait(false))
+                using (var request = new HttpRequestMessage(HttpMethod.Get, url))
                 {
-                    if (!response.IsSuccessStatusCode)
+                    if (!webp)
+                        request.Headers.TryAddWithoutValidation("Accept", "image/jpeg,image/png;q=0.9,*/*;q=0.1");
+                    using (var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false))
                     {
-                        var code = (int)response.StatusCode;
-                        if (code == 404 || code == 410)
-                            UiMissingImages.Report(url);   // the layout picks the next picture (UiMissingImages)
-                        throw new HttpRequestException("HTTP " + code + " for " + url);
+                        if (!response.IsSuccessStatusCode)
+                        {
+                            var code = (int)response.StatusCode;
+                            if (code == 404 || code == 410)
+                                UiMissingImages.Report(url);   // the layout picks the next picture (UiMissingImages)
+                            throw new HttpRequestException("HTTP " + code + " for " + url);
+                        }
+                        using (var body = await response.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                        {
+                            var headerLen = 0;
+                            while (headerLen < 12)
+                            {
+                                var n = await body.ReadAsync(buffer, headerLen, buffer.Length - headerLen, token).ConfigureAwait(false);
+                                if (n <= 0) break;
+                                headerLen += n;
+                            }
+                            var extension = ExtensionFor(buffer, headerLen);
+                            if (extension == null || (extension == ".webp" && !webp))
+                            {
+                                return new DownloadResult
+                                {
+                                    Extension = extension,
+                                    Bytes = response.Content.Headers.ContentLength ?? headerLen
+                                };
+                            }
+                            var path = basePath + extension;
+                            temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                            long written = 0;
+                            using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, StreamBufferSize, useAsync: false))
+                            {
+                                output.Write(buffer, 0, headerLen);
+                                written = headerLen;
+                                int read;
+                                while ((read = await body.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) > 0)
+                                {
+                                    output.Write(buffer, 0, read);
+                                    written += read;
+                                }
+                            }
+                            var committedTemp = temp;
+                            temp = null;
+                            return new DownloadResult { Extension = extension, Path = path, TempPath = committedTemp, Bytes = written };
+                        }
                     }
-                    return await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                 }
+            }
+            finally
+            {
+                if (temp != null)
+                    TryDelete(temp);
+                ReturnStreamBuffer(buffer);
             }
         }
 
@@ -533,30 +641,43 @@ namespace Ru7100.Core.Ui
                 if (maintenanceQueued)
                     return;
                 maintenanceQueued = true;
-                maintenance = maintenance.ContinueWith(_ => RunMaintenance(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                maintenance = maintenance.ContinueWith(_ => RunMaintenance(forceTouchFlush: false), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
             }
         }
 
-        /// Completes when every maintenance pass queued so far has run (tests; shutdown).
+        /// Completes when every maintenance pass queued so far has run (tests; shutdown), forcing any debounced
+        /// recency file-time writes to disk.
         public Task FlushAsync()
         {
             lock (gate)
+            {
+                if (touched.Count > 0)
+                {
+                    maintenanceQueued = true;
+                    maintenance = maintenance.ContinueWith(_ => RunMaintenance(forceTouchFlush: true), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+                }
                 return maintenance;
+            }
         }
 
         /// Test seam: deletes one file during eviction. Runs on the maintenance worker.
         internal Action<string> DeleteFile = path => File.Delete(path);
 
-        private void RunMaintenance()
+        private void RunMaintenance(bool forceTouchFlush)
         {
-            string[] touches;
+            string[] touches = null;
             List<Item> victims = null;
             lock (gate)
             {
                 maintenanceQueued = false;
-                touches = touched.Count == 0 ? null : touched.ToArray();
-                touched.Clear();
                 pendingTouches = 0;
+                var nowUtc = DateTime.UtcNow;
+                if (touched.Count > 0 && (forceTouchFlush || nowUtc - lastTouchFlush >= TouchFlushInterval || touched.Count >= TouchForceCount))
+                {
+                    touches = touched.ToArray();
+                    touched.Clear();
+                    lastTouchFlush = nowUtc;
+                }
                 if (index.Count > maxFiles || totalBytes > maxBytes)
                 {
                     // In memory only (a few hundred entries): the newest stay while they fit both budgets.

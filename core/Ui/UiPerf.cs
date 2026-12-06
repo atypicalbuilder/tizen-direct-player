@@ -29,6 +29,8 @@ namespace Ru7100.Core.Ui
     /// action can say what it was. UI thread only.
     public static class UiWork
     {
+        /// True only while a launch/perf profiler is actively recording UiWork labels.
+        public static volatile bool Enabled;
         [System.ThreadStatic] public static string Current;
     }
 

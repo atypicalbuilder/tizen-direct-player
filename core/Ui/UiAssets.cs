@@ -1,8 +1,10 @@
 using System;
-using System.Linq;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
+using System.Threading;
 
 namespace Ru7100.Core.Ui
 {
@@ -23,7 +25,25 @@ namespace Ru7100.Core.Ui
         /// reuses files written by an older encoder. Both TV hosts use it.
         public static string DirectoryIn(string parent) => Path.Combine(parent, "ui-assets-v" + Version);
 
+        private const int FastRadiusLimit = 128;
+
         private readonly string directory;
+        private readonly string[] roundedRectPaths = new string[FastRadiusLimit];
+        private readonly string[] roundedRectUrls = new string[FastRadiusLimit];
+        private readonly ConcurrentDictionary<int, string> roundedRectExtraPaths = new ConcurrentDictionary<int, string>();
+        private readonly ConcurrentDictionary<int, string> roundedRectExtraUrls = new ConcurrentDictionary<int, string>();
+        private readonly string[] cornerFramePaths = new string[FastRadiusLimit];
+        private readonly ConcurrentDictionary<int, string> cornerFrameExtraPaths = new ConcurrentDictionary<int, string>();
+        private readonly string[] cornerMaskPaths = new string[FastRadiusLimit * 4];
+        private readonly string[] cornerMaskUrls = new string[FastRadiusLimit * 4];
+        private readonly ConcurrentDictionary<int, string> cornerMaskExtraPaths = new ConcurrentDictionary<int, string>();
+        private readonly ConcurrentDictionary<int, string> cornerMaskExtraUrls = new ConcurrentDictionary<int, string>();
+        private readonly string[] rampPaths = new string[4];
+        private readonly string[] rampUrls = new string[4];
+        private readonly ConcurrentDictionary<string, string> glyphDefaultPaths = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, string> glyphDefaultUrls = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<long, string> shadowPaths = new ConcurrentDictionary<long, string>();
+        private readonly ConcurrentDictionary<long, string> shadowUrls = new ConcurrentDictionary<long, string>();
 
         public UiAssets(string directory)
         {
@@ -32,83 +52,277 @@ namespace Ru7100.Core.Ui
         }
 
         /// 9-patch: (2r+2)² image, stretch borders = r on every side.
-        public string RoundedRect(int radius) => Ensure("round-" + radius + ".png", () =>
+        public string RoundedRect(int radius)
         {
-            var size = radius * 2 + 2;
-            return Render(size, size, (x, y) => CoverageInsideRoundRect(x, y, size, size, radius));
-        });
+            if ((uint)radius < FastRadiusLimit)
+            {
+                var hit = Volatile.Read(ref roundedRectPaths[radius]);
+                if (hit != null)
+                    return hit;
+            }
+            else if (roundedRectExtraPaths.TryGetValue(radius, out var extraHit))
+                return extraHit;
+
+            var path = Ensure("round-" + radius + ".png", () =>
+            {
+                var size = radius * 2 + 2;
+                return Render(size, size, (x, y) => CoverageInsideRoundRect(x, y, size, size, radius));
+            });
+            var url = "file://" + path;
+            if ((uint)radius < FastRadiusLimit)
+            {
+                Volatile.Write(ref roundedRectUrls[radius], url);
+                Volatile.Write(ref roundedRectPaths[radius], path);
+            }
+            else
+            {
+                roundedRectExtraUrls[radius] = url;
+                roundedRectExtraPaths[radius] = path;
+            }
+            return path;
+        }
+
+        internal string RoundedRectUrl(int radius)
+        {
+            if ((uint)radius < FastRadiusLimit)
+            {
+                var hit = Volatile.Read(ref roundedRectUrls[radius]);
+                if (hit != null)
+                    return hit;
+            }
+            else if (roundedRectExtraUrls.TryGetValue(radius, out var extraHit))
+                return extraHit;
+            RoundedRect(radius);
+            return (uint)radius < FastRadiusLimit ? Volatile.Read(ref roundedRectUrls[radius]) : roundedRectExtraUrls[radius];
+        }
 
         /// Corner frame, a 9-patch (2r+2)² with stretch borders = r: opaque outside the rounded rectangle, clear
         /// inside. Drawn over a square picture without its centre (BorderOnly / BorderCenterFillMode.None), it
         /// rounds all four corners with one object instead of four corner masks.
-        public string CornerFrame(int radius) => Ensure("frame-" + radius + ".png", () =>
+        public string CornerFrame(int radius)
         {
-            var size = radius * 2 + 2;
-            return Render(size, size, (x, y) => 1 - CoverageInsideRoundRect(x, y, size, size, radius));
-        });
+            if ((uint)radius < FastRadiusLimit)
+            {
+                var hit = Volatile.Read(ref cornerFramePaths[radius]);
+                if (hit != null)
+                    return hit;
+            }
+            else if (cornerFrameExtraPaths.TryGetValue(radius, out var extraHit))
+                return extraHit;
+
+            var path = Ensure("frame-" + radius + ".png", () =>
+            {
+                var size = radius * 2 + 2;
+                return Render(size, size, (x, y) => 1 - CoverageInsideRoundRect(x, y, size, size, radius));
+            });
+            if ((uint)radius < FastRadiusLimit)
+                Volatile.Write(ref cornerFramePaths[radius], path);
+            else
+                cornerFrameExtraPaths[radius] = path;
+            return path;
+        }
 
         /// Corner mask r×r: opaque outside the quarter circle, transparent inside. corner: 0 TL, 1 TR, 2 BR, 3 BL.
-        public string CornerMask(int radius, int corner) => Ensure("corner-" + radius + "-" + corner + ".png", () =>
-            Render(radius, radius, (x, y) =>
+        public string CornerMask(int radius, int corner)
+        {
+            var idx = (radius << 2) | (corner & 3);
+            var fast = (uint)radius < FastRadiusLimit && (uint)corner < 4u;
+            if (fast)
             {
-                // Distance from the circle centre placed at the inner corner of this quadrant.
-                double cx = corner == 0 || corner == 3 ? radius : 0;
-                double cy = corner == 0 || corner == 1 ? radius : 0;
-                return 1 - Coverage(x, y, cx, cy, radius);
-            }));
+                var hit = Volatile.Read(ref cornerMaskPaths[idx]);
+                if (hit != null)
+                    return hit;
+            }
+            else if (cornerMaskExtraPaths.TryGetValue(idx, out var extraHit))
+                return extraHit;
+
+            var path = Ensure("corner-" + radius + "-" + corner + ".png", () =>
+                Render(radius, radius, (x, y) =>
+                {
+                    // Distance from the circle centre placed at the inner corner of this quadrant.
+                    double cx = corner == 0 || corner == 3 ? radius : 0;
+                    double cy = corner == 0 || corner == 1 ? radius : 0;
+                    return 1 - Coverage(x, y, cx, cy, radius);
+                }));
+            var url = "file://" + path;
+            if (fast)
+            {
+                Volatile.Write(ref cornerMaskUrls[idx], url);
+                Volatile.Write(ref cornerMaskPaths[idx], path);
+            }
+            else
+            {
+                cornerMaskExtraUrls[idx] = url;
+                cornerMaskExtraPaths[idx] = path;
+            }
+            return path;
+        }
+
+        internal string CornerMaskUrl(int radius, int corner)
+        {
+            var idx = (radius << 2) | (corner & 3);
+            var fast = (uint)radius < FastRadiusLimit && (uint)corner < 4u;
+            if (fast)
+            {
+                var hit = Volatile.Read(ref cornerMaskUrls[idx]);
+                if (hit != null)
+                    return hit;
+            }
+            else if (cornerMaskExtraUrls.TryGetValue(idx, out var extraHit))
+                return extraHit;
+            CornerMask(radius, corner);
+            return fast ? Volatile.Read(ref cornerMaskUrls[idx]) : cornerMaskExtraUrls[idx];
+        }
 
         /// 1×256 (vertical) or 256×1 ramp, alpha 0 → 255 (or 255 → 0 when descending).
-        public string Ramp(bool vertical, bool descending) => Ensure("ramp-" + (vertical ? "v" : "h") + (descending ? "-down" : "-up") + ".png", () =>
-            Render(vertical ? 1 : 256, vertical ? 256 : 1, (x, y) =>
-            {
-                var t = (vertical ? y : x) / 255.0;
-                return descending ? 1 - t : t;
-            }));
+        public string Ramp(bool vertical, bool descending)
+        {
+            var idx = (vertical ? 2 : 0) | (descending ? 1 : 0);
+            var hit = Volatile.Read(ref rampPaths[idx]);
+            if (hit != null)
+                return hit;
+            var path = Ensure("ramp-" + (vertical ? "v" : "h") + (descending ? "-down" : "-up") + ".png", () =>
+                Render(vertical ? 1 : 256, vertical ? 256 : 1, (x, y) =>
+                {
+                    var t = (vertical ? y : x) / 255.0;
+                    return descending ? 1 - t : t;
+                }));
+            Volatile.Write(ref rampUrls[idx], "file://" + path);
+            Volatile.Write(ref rampPaths[idx], path);
+            return path;
+        }
+
+        internal string RampUrl(bool vertical, bool descending)
+        {
+            var idx = (vertical ? 2 : 0) | (descending ? 1 : 0);
+            var hit = Volatile.Read(ref rampUrls[idx]);
+            if (hit != null)
+                return hit;
+            Ramp(vertical, descending);
+            return Volatile.Read(ref rampUrls[idx]);
+        }
 
         /// A glyph (UiGlyphs) as a white alpha square, `size` px a side (default UiGlyphs.RasterSize). Painters stretch and tint it.
         public string Glyph(string name, int size = 0)
         {
+            if (size <= 0 && glyphDefaultPaths.TryGetValue(name, out var hit))
+                return hit;
             var px = size > 0 ? size : UiGlyphs.RasterSize(name);
-            return Ensure("glyph-" + name + "-" + px + ".png", () => Render(px, px, (x, y) => UiGlyphs.Coverage(name, x, y, px)));
+            var path = Ensure("glyph-" + name + "-" + px + ".png", () => Render(px, px, (x, y) => UiGlyphs.Coverage(name, x, y, px)));
+            if (size <= 0)
+            {
+                glyphDefaultUrls[name] = "file://" + path;
+                glyphDefaultPaths[name] = path;
+            }
+            return path;
+        }
+
+        internal string GlyphUrl(string name)
+        {
+            if (glyphDefaultUrls.TryGetValue(name, out var hit))
+                return hit;
+            Glyph(name);
+            return glyphDefaultUrls[name];
         }
 
         /// Whether the glyph's file exists already (no generation): the launch intro waits for the logo parts so the
         /// UI thread never rasterises them in the middle of the animation.
         public bool HasGlyph(string name)
         {
-            return Has("glyph-" + name + "-" + UiGlyphs.RasterSize(name) + ".png");
+            if (glyphDefaultPaths.ContainsKey(name))
+                return true;
+            var file = "glyph-" + name + "-" + UiGlyphs.RasterSize(name) + ".png";
+            lock (ensured)
+            {
+                if (ensured.TryGetValue(file, out var cached))
+                {
+                    glyphDefaultUrls[name] = "file://" + cached;
+                    glyphDefaultPaths[name] = cached;
+                    return true;
+                }
+            }
+            var path = Path.Combine(directory, file);
+            if (!File.Exists(path))
+                return false;
+            lock (ensured)
+                ensured[file] = path;
+            glyphDefaultUrls[name] = "file://" + path;
+            glyphDefaultPaths[name] = path;
+            return true;
         }
 
         /// Whether the shadow's file exists already (no generation).
-        public bool HasShadow(int radius, int spread) => Has("shadow-" + radius + "-" + spread + ".png");
+        public bool HasShadow(int radius, int spread)
+        {
+            var key = ((long)radius << 32) | (uint)spread;
+            if (shadowPaths.ContainsKey(key))
+                return true;
+            var file = "shadow-" + radius + "-" + spread + ".png";
+            lock (ensured)
+            {
+                if (ensured.TryGetValue(file, out var cached))
+                {
+                    shadowUrls[key] = "file://" + cached;
+                    shadowPaths[key] = cached;
+                    return true;
+                }
+            }
+            var path = Path.Combine(directory, file);
+            if (!File.Exists(path))
+                return false;
+            lock (ensured)
+                ensured[file] = path;
+            shadowUrls[key] = "file://" + path;
+            shadowPaths[key] = path;
+            return true;
+        }
 
         /// Everything the launch intro draws from its first frame: the logo parts and the glow. The intro waits for
         /// these, so its first beats never rasterise an image on the UI thread (the glow is 882 × 882).
-        public bool IntroAssetsReady => UiGlyphs.Names.Where(UiGlyphs.IsLogo).All(HasGlyph) && HasShadow(0, LaunchIntro.GlowSpread);
-
-        private bool Has(string file)
+        public bool IntroAssetsReady
         {
-            lock (ensured)
-                if (ensured.ContainsKey(file))
-                    return true;
-            return File.Exists(Path.Combine(directory, file));
+            get
+            {
+                for (var i = 0; i < UiGlyphs.LogoNames.Length; i++)
+                    if (!HasGlyph(UiGlyphs.LogoNames[i]))
+                        return false;
+                return HasShadow(0, LaunchIntro.GlowSpread);
+            }
         }
 
         /// 9-patch soft shadow for a rounded box: opaque under the box, fading to nothing over `spread` px.
         /// Stretch borders = radius + spread on every side; the node is the box grown by `spread`.
-        public string Shadow(int radius, int spread) => Ensure("shadow-" + radius + "-" + spread + ".png", () =>
+        public string Shadow(int radius, int spread)
         {
-            var border = radius + spread;
-            var size = border * 2 + 2;
-            return Render(size, size, (x, y) =>
+            var key = ((long)radius << 32) | (uint)spread;
+            if (shadowPaths.TryGetValue(key, out var hit))
+                return hit;
+            var path = Ensure("shadow-" + radius + "-" + spread + ".png", () =>
             {
-                // Distance from the pixel centre to the rounded box inset by `spread`.
-                double px = x + 0.5, py = y + 0.5;
-                double cx = Math.Max(border, Math.Min(px, size - border)), cy = Math.Max(border, Math.Min(py, size - border));
-                var d = Math.Sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)) - radius;
-                return UiGlyphs.ShadowAlpha(d, spread);
+                var border = radius + spread;
+                var size = border * 2 + 2;
+                return Render(size, size, (x, y) =>
+                {
+                    // Distance from the pixel centre to the rounded box inset by `spread`.
+                    double px = x + 0.5, py = y + 0.5;
+                    double cx = Math.Max(border, Math.Min(px, size - border)), cy = Math.Max(border, Math.Min(py, size - border));
+                    var d = Math.Sqrt((px - cx) * (px - cx) + (py - cy) * (py - cy)) - radius;
+                    return UiGlyphs.ShadowAlpha(d, spread);
+                });
             });
-        });
+            shadowUrls[key] = "file://" + path;
+            shadowPaths[key] = path;
+            return path;
+        }
+
+        internal string ShadowUrl(int radius, int spread)
+        {
+            var key = ((long)radius << 32) | (uint)spread;
+            if (shadowUrls.TryGetValue(key, out var hit))
+                return hit;
+            Shadow(radius, spread);
+            return shadowUrls[key];
+        }
 
         /// Generates everything the UI is known to use (every glyph, the card and panel shadows, the common corner
         /// radii and the gradient ramps), so the first focus ring, pop-out card or sheet never pays for an image in
@@ -116,11 +330,11 @@ namespace Ru7100.Core.Ui
         public void Prewarm()
         {
             // The launch intro's parts first: it waits for them (IntroAssetsReady).
-            foreach (var name in UiGlyphs.Names.Where(UiGlyphs.IsLogo))
-                Glyph(name);
+            for (var i = 0; i < UiGlyphs.LogoNames.Length; i++)
+                Glyph(UiGlyphs.LogoNames[i]);
             Shadow(0, LaunchIntro.GlowSpread);
-            foreach (var name in UiGlyphs.Names.Where(n => !UiGlyphs.IsLogo(n)))
-                Glyph(name);
+            for (var i = 0; i < UiGlyphs.NonLogoNames.Length; i++)
+                Glyph(UiGlyphs.NonLogoNames[i]);
             for (var radius = 1; radius <= MaxPrewarmRadius; radius++)
                 RoundedRect(radius);
             Shadow(UiTheme.RadiusCard, UiTheme.ShadowSpread);
@@ -133,12 +347,19 @@ namespace Ru7100.Core.Ui
         }
 
         /// Lowered forms of the nodes this painter host was handed, kept while the source node lives (UiFrameLowering).
-        internal readonly System.Collections.Generic.Dictionary<string, LoweredNode> Lowered = new System.Collections.Generic.Dictionary<string, LoweredNode>();
+        internal readonly Dictionary<string, LoweredNode> Lowered = new Dictionary<string, LoweredNode>();
+        internal readonly List<string> PruneScratch = new List<string>();
+        internal int LoweredGen;
+        internal int LastLoweredCount;
 
         internal struct LoweredNode
         {
             public UiNode Source;
-            public UiNode[] Result;
+            public byte Form;   // 0 = Same, 1 = Single, 2 = Corners
+            public UiNode Single;
+            public UiNode C0, C1, C2, C3;
+            public string Key0, Key1, Key2, Key3;
+            public int LastGen;
         }
 
         private readonly System.Collections.Generic.Dictionary<string, string> ensured = new System.Collections.Generic.Dictionary<string, string>();
@@ -244,13 +465,21 @@ namespace Ru7100.Core.Ui
             {
                 output.WriteByte(0x78);
                 output.WriteByte(0x9C);
-                using (var deflate = new DeflateStream(output, CompressionLevel.Optimal, leaveOpen: true))
+                using (var deflate = new DeflateStream(output, CompressionLevel.Fastest, leaveOpen: true))
                     deflate.Write(data, 0, data.Length);
                 uint a = 1, b = 0;
-                foreach (var d in data)
+                var idx = 0;
+                var len = data.Length;
+                while (idx < len)
                 {
-                    a = (a + d) % 65521;
-                    b = (b + a) % 65521;
+                    var end = Math.Min(len, idx + 5552);   // RFC 1950 NMAX: largest run without uint32 overflow
+                    for (; idx < end; idx++)
+                    {
+                        a += data[idx];
+                        b += a;
+                    }
+                    a %= 65521;
+                    b %= 65521;
                 }
                 var adler = new byte[4];
                 WriteBig(adler, 0, (b << 16) | a);
@@ -301,88 +530,181 @@ namespace Ru7100.Core.Ui
     /// rectangles and images (ElmSharp): tinted 9-patch images, stretched ramps and corner masks.
     public static class UiFrameLowering
     {
-        // A node at rest reaches lowering as the same object frame after frame (UiAnimator reuses it), so its lowered
-        // form is remembered and handed to the painter again: no allocation, and the painter sees nothing to do.
-        private static readonly UiNode[] Same = new UiNode[0];
-
         public static UiFrame Lower(UiFrame frame, UiAssets assets)
         {
-            var output = new UiFrame { Background = frame.Background, ScreenKey = frame.ScreenKey, Rtl = frame.Rtl, LanguageVersion = frame.LanguageVersion };
-            output.Nodes.Capacity = frame.Nodes.Count + 8;
+            var capacity = Math.Max(frame.Nodes.Count + 8, assets.LastLoweredCount);
+            var output = new UiFrame(capacity) { Background = frame.Background, ScreenKey = frame.ScreenKey, Rtl = frame.Rtl, LanguageVersion = frame.LanguageVersion };
+            var gen = ++assets.LoweredGen;
+            var nodes = frame.Nodes;
+            var outNodes = output.Nodes;
             // Defer a card image's corner masks past its immediately-following rounded gradients (:tint, :ink, :scrim),
             // so card scrims and Services tints get rounded corners on TV too (matching the Mac preview) at zero extra cost.
-            UiNode[] pendingCorners = null;
+            var hasPendingCorners = false;
+            var pendingCorners = default(UiAssets.LoweredNode);
             string pendingPrefix = null;
             void FlushCorners()
             {
-                if (pendingCorners == null)
+                if (!hasPendingCorners)
                     return;
-                for (var c = 1; c < pendingCorners.Length; c++)
-                    output.Nodes.Add(pendingCorners[c]);
-                pendingCorners = null;
+                outNodes.Add(pendingCorners.C0);
+                outNodes.Add(pendingCorners.C1);
+                outNodes.Add(pendingCorners.C2);
+                outNodes.Add(pendingCorners.C3);
+                hasPendingCorners = false;
+                pendingCorners = default(UiAssets.LoweredNode);
                 pendingPrefix = null;
             }
-            foreach (var n in frame.Nodes)
+            void EmitOrDefer(UiNode source, ref UiAssets.LoweredNode slot)
             {
-                if (pendingCorners != null && !IsCardRoundedGradient(n, pendingPrefix))
+                if (slot.Form == 2 && source.Kind == UiNodeKind.Image && source.Key != null && source.Key.EndsWith(":art", StringComparison.Ordinal))
+                {
+                    outNodes.Add(source);
+                    hasPendingCorners = true;
+                    pendingCorners = slot;
+                    pendingPrefix = source.Key.Substring(0, source.Key.Length - 4);
+                }
+                else
+                    Emit(outNodes, source, ref slot);
+            }
+            for (var i = 0; i < nodes.Count; i++)
+            {
+                var n = nodes[i];
+                if (hasPendingCorners && !IsCardRoundedGradient(n, pendingPrefix))
                     FlushCorners();
-                // One slot per node key: a hit only while the source is the very same object (a node at rest).
-                UiNode[] result;
                 if (n.Key == null)
-                    result = LowerNode(n, assets);
-                else if (assets.Lowered.TryGetValue(n.Key, out var slot) && ReferenceEquals(slot.Source, n))
-                    result = slot.Result;
-                else
                 {
-                    result = LowerNode(n, assets);
-                    assets.Lowered[n.Key] = new UiAssets.LoweredNode { Source = n, Result = result };
+                    var anon = default(UiAssets.LoweredNode);
+                    LowerNode(n, assets, ref anon);
+                    Emit(outNodes, n, ref anon);
+                    continue;
                 }
-                if (result == Same)
-                    output.Nodes.Add(n);
-                else if (result.Length == 5 && n.Kind == UiNodeKind.Image && n.Key != null && n.Key.EndsWith(":art", StringComparison.Ordinal))
+                if (assets.Lowered.TryGetValue(n.Key, out var slot))
                 {
-                    output.Nodes.Add(result[0]);
-                    pendingCorners = result;
-                    pendingPrefix = n.Key.Substring(0, n.Key.Length - 4);
+                    if (ReferenceEquals(slot.Source, n))
+                    {
+                        slot.LastGen = gen;
+                        assets.Lowered[n.Key] = slot;
+                        EmitOrDefer(n, ref slot);
+                        continue;
+                    }
+                    if (slot.Form == 0 && !NeedsLowering(n))
+                    {
+                        slot.Source = n;
+                        slot.LastGen = gen;
+                        assets.Lowered[n.Key] = slot;
+                        outNodes.Add(n);
+                        continue;
+                    }
+                    if (slot.Source != null && SameLoweredIdentity(slot.Source, n))
+                    {
+                        slot.Source = n;
+                        slot.LastGen = gen;
+                        assets.Lowered[n.Key] = slot;
+                        EmitOrDefer(n, ref slot);
+                        continue;
+                    }
                 }
-                else
-                    output.Nodes.AddRange(result);
+                LowerNode(n, assets, ref slot);
+                slot.Source = n;
+                slot.LastGen = gen;
+                assets.Lowered[n.Key] = slot;
+                EmitOrDefer(n, ref slot);
             }
             FlushCorners();
-            // Keys that left the screen are dropped now and then, so the table follows what is on screen.
-            if (assets.Lowered.Count > 4 * frame.Nodes.Count + 256)
-                assets.Lowered.Clear();
+            assets.LastLoweredCount = outNodes.Count;
+            // Prune only keys that left the screen, avoiding a full-cache wipe spike.
+            if (assets.Lowered.Count > 4 * nodes.Count + 256)
+            {
+                var prune = assets.PruneScratch;
+                prune.Clear();
+                foreach (var kv in assets.Lowered)
+                    if (kv.Value.LastGen != gen)
+                        prune.Add(kv.Key);
+                for (var i = 0; i < prune.Count; i++)
+                    assets.Lowered.Remove(prune[i]);
+                prune.Clear();
+            }
             return output;
+        }
+
+        private static bool NeedsLowering(UiNode n)
+        {
+            if (n.Kind == UiNodeKind.Text || n.Kind == UiNodeKind.Trailer)
+                return false;
+            if (n.Kind == UiNodeKind.Gradient)
+                return true;
+            if (n.Kind == UiNodeKind.Box)
+                return n.EffectiveRadius > 0;
+            // UiNodeKind.Image
+            if (n.CornerMask != null && n.EffectiveRadius > 0)
+                return true;
+            var url = n.ImageUrl;
+            return url != null && url.Length > 6 && (url[0] == 'g' || url[0] == 's') && (UiGlyphs.IsGlyph(url, out _) || UiGlyphs.IsShadow(url, out _, out _));
         }
 
         private static bool IsCardRoundedGradient(UiNode n, string prefix) =>
             n != null && n.Kind == UiNodeKind.Gradient && n.EffectiveRadius > 0 && n.Key != null
             && n.Key.Length > prefix.Length + 1 && n.Key.StartsWith(prefix, StringComparison.Ordinal) && n.Key[prefix.Length] == ':';
 
-        private static UiNode[] LowerNode(UiNode n, UiAssets assets)
+        private static bool SameLoweredIdentity(UiNode a, UiNode b) =>
+            a.Kind == b.Kind && a.X == b.X && a.Y == b.Y && a.W == b.W && a.H == b.H && a.Opacity == b.Opacity
+            && a.Radius == b.Radius && a.Vertical == b.Vertical && a.Contain == b.Contain && a.AnchorBottom == b.AnchorBottom && a.AnchorRight == b.AnchorRight
+            && a.CropX == b.CropX && a.CropY == b.CropY && a.NinePatch == b.NinePatch && a.Stretch == b.Stretch
+            && a.Fill == b.Fill && a.Color == b.Color && a.ImageUrl == b.ImageUrl && a.CornerMask == b.CornerMask;
+
+        private static void Emit(List<UiNode> outNodes, UiNode source, ref UiAssets.LoweredNode slot)
+        {
+            switch (slot.Form)
+            {
+                case 0:
+                    outNodes.Add(source);
+                    break;
+                case 1:
+                    outNodes.Add(slot.Single);
+                    break;
+                default:
+                    outNodes.Add(source);
+                    outNodes.Add(slot.C0);
+                    outNodes.Add(slot.C1);
+                    outNodes.Add(slot.C2);
+                    outNodes.Add(slot.C3);
+                    break;
+            }
+        }
+
+        private static void LowerNode(UiNode n, UiAssets assets, ref UiAssets.LoweredNode slot)
         {
             var r = n.EffectiveRadius;
             if (n.Kind == UiNodeKind.Box && r > 0)
             {
                 var box = n.Clone();
                 box.Kind = UiNodeKind.Image;
-                box.ImageUrl = "file://" + assets.RoundedRect(r);
+                box.ImageUrl = assets.RoundedRectUrl(r);
                 box.NinePatch = r;
-                return new[] { box };
+                slot.Form = 1;
+                slot.Single = box;
+                slot.C0 = slot.C1 = slot.C2 = slot.C3 = null;
+                return;
             }
             if (n.Kind == UiNodeKind.Image && UiGlyphs.IsGlyph(n.ImageUrl, out var glyph))
             {
                 var icon = n.Clone();
-                icon.ImageUrl = "file://" + assets.Glyph(glyph);
+                icon.ImageUrl = assets.GlyphUrl(glyph);
                 icon.Stretch = true;
-                return new[] { icon };
+                slot.Form = 1;
+                slot.Single = icon;
+                slot.C0 = slot.C1 = slot.C2 = slot.C3 = null;
+                return;
             }
             if (n.Kind == UiNodeKind.Image && UiGlyphs.IsShadow(n.ImageUrl, out var shadowRadius, out var shadowSpread))
             {
                 var shadow = n.Clone();
-                shadow.ImageUrl = "file://" + assets.Shadow(shadowRadius, shadowSpread);
+                shadow.ImageUrl = assets.ShadowUrl(shadowRadius, shadowSpread);
                 shadow.NinePatch = shadowRadius + shadowSpread;
-                return new[] { shadow };
+                slot.Form = 1;
+                slot.Single = shadow;
+                slot.C0 = slot.C1 = slot.C2 = slot.C3 = null;
+                return;
             }
             if (n.Kind == UiNodeKind.Gradient)
             {
@@ -390,30 +712,63 @@ namespace Ru7100.Core.Ui
                 var to = Alpha(n.Color);
                 var g = n.Clone();
                 g.Kind = UiNodeKind.Image;
-                g.ImageUrl = "file://" + assets.Ramp(n.Vertical, from > to);
-                g.Fill = (n.Fill ?? "#000000").Substring(0, 7) + Math.Max(from, to).ToString("X2", CultureInfo.InvariantCulture);
+                g.ImageUrl = assets.RampUrl(n.Vertical, from > to);
+                var maxAlpha = Math.Max(from, to);
+                var fill = n.Fill ?? "#000000";
+                if (fill.Length == 9 && from == maxAlpha)
+                    g.Fill = fill;
+                else if (fill.StartsWith(UiTheme.BackgroundRgb, StringComparison.Ordinal))
+                    g.Fill = UiFrame.Rgba(UiTheme.BackgroundRgb, maxAlpha);
+                else if (fill.StartsWith("#000000", StringComparison.Ordinal))
+                    g.Fill = UiFrame.Rgba("#000000", maxAlpha);
+                else
+                    g.Fill = fill.Substring(0, 7) + UiFrame.Hex2[maxAlpha];
                 g.Stretch = true;
-                return new[] { g };
+                slot.Form = 1;
+                slot.Single = g;
+                slot.C0 = slot.C1 = slot.C2 = slot.C3 = null;
+                return;
             }
             if (n.Kind == UiNodeKind.Image && r > 0 && n.CornerMask != null)
             {
-                var nodes = new UiNode[5];
-                nodes[0] = n;
-                for (var c = 0; c < 4; c++)
+                if (slot.Key0 == null)
                 {
-                    nodes[c + 1] = new UiNode
-                    {
-                        Key = n.Key + ":corner" + c, Kind = UiNodeKind.Image, ImageUrl = "file://" + assets.CornerMask(r, c),
-                        X = c == 0 || c == 3 ? n.X : n.X + n.W - r, Y = c == 0 || c == 1 ? n.Y : n.Y + n.H - r, W = r, H = r,
-                        Fill = n.CornerMask, Stretch = true, Opacity = n.Opacity, Enter = UiEnter.None
-                    };
+                    slot.Key0 = n.Key + ":corner0";
+                    slot.Key1 = n.Key + ":corner1";
+                    slot.Key2 = n.Key + ":corner2";
+                    slot.Key3 = n.Key + ":corner3";
                 }
-                return nodes;
+                int xLeft = n.X, xRight = n.X + n.W - r, yTop = n.Y, yBottom = n.Y + n.H - r;
+                var mask = n.CornerMask;
+                var opacity = n.Opacity;
+                slot.Form = 2;
+                slot.Single = null;
+                slot.C0 = new UiNode { Key = slot.Key0, Kind = UiNodeKind.Image, ImageUrl = assets.CornerMaskUrl(r, 0), X = xLeft, Y = yTop, W = r, H = r, Fill = mask, Stretch = true, Opacity = opacity, Enter = UiEnter.None };
+                slot.C1 = new UiNode { Key = slot.Key1, Kind = UiNodeKind.Image, ImageUrl = assets.CornerMaskUrl(r, 1), X = xRight, Y = yTop, W = r, H = r, Fill = mask, Stretch = true, Opacity = opacity, Enter = UiEnter.None };
+                slot.C2 = new UiNode { Key = slot.Key2, Kind = UiNodeKind.Image, ImageUrl = assets.CornerMaskUrl(r, 2), X = xRight, Y = yBottom, W = r, H = r, Fill = mask, Stretch = true, Opacity = opacity, Enter = UiEnter.None };
+                slot.C3 = new UiNode { Key = slot.Key3, Kind = UiNodeKind.Image, ImageUrl = assets.CornerMaskUrl(r, 3), X = xLeft, Y = yBottom, W = r, H = r, Fill = mask, Stretch = true, Opacity = opacity, Enter = UiEnter.None };
+                return;
             }
-            return Same;
+            slot.Form = 0;
+            slot.Single = null;
+            slot.C0 = slot.C1 = slot.C2 = slot.C3 = null;
         }
 
-        private static int Alpha(string color) =>
-            color != null && color.Length == 9 ? int.Parse(color.Substring(7, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture) : 255;
+        private static int Alpha(string color)
+        {
+            if (color == null || color.Length != 9)
+                return 255;
+            var hi = HexVal(color[7]);
+            var lo = HexVal(color[8]);
+            return hi >= 0 && lo >= 0 ? (hi << 4) | lo : 255;
+        }
+
+        private static int HexVal(char c)
+        {
+            if ((uint)(c - '0') <= 9u) return c - '0';
+            if ((uint)(c - 'A') <= 5u) return c - 'A' + 10;
+            if ((uint)(c - 'a') <= 5u) return c - 'a' + 10;
+            return -1;
+        }
     }
 }

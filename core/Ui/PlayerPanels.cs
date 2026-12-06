@@ -51,6 +51,53 @@ namespace Ru7100.Core.Ui
         /// With binge on (and no stop-after) the card counts down and the engine advances by itself.
         public bool CreditsAutoplay => Snapshot.Binge && !Snapshot.StopAfterCurrent;
 
+        private MetaDetail cachedNavMeta;
+        private int cachedNavVideoCount = -1;
+        private string cachedNavVideoId;
+        private bool cachedNavSkipSpecials;
+        private VideoInfo cachedPrevVideo;
+        private VideoInfo cachedNextVideo;
+
+        private void EnsureNavCache(MetaDetail meta, VideoInfo current)
+        {
+            var videos = meta?.Videos;
+            var count = videos?.Count ?? 0;
+            var skipSpecials = current != null && current.Season > 0;
+            if (ReferenceEquals(cachedNavMeta, meta) && cachedNavVideoCount == count
+                && cachedNavVideoId == current?.Id && cachedNavSkipSpecials == skipSpecials)
+                return;
+            cachedNavMeta = meta;
+            cachedNavVideoCount = count;
+            cachedNavVideoId = current?.Id;
+            cachedNavSkipSpecials = skipSpecials;
+            cachedPrevVideo = null;
+            cachedNextVideo = null;
+            if (videos == null || current == null)
+                return;
+            VideoInfo prev = null;
+            var found = false;
+            for (var i = 0; i < count; i++)
+            {
+                var v = videos[i];
+                if (skipSpecials && v.Season <= 0)
+                    continue;
+                if (found)
+                {
+                    cachedNextVideo = v;
+                    return;
+                }
+                if (v.Id == current.Id)
+                {
+                    cachedPrevVideo = prev;
+                    found = true;
+                }
+                else
+                {
+                    prev = v;
+                }
+            }
+        }
+
         /// The episode before the current one, or null.
         public VideoInfo PreviousVideo
         {
@@ -60,9 +107,8 @@ namespace Ru7100.Core.Ui
                 var current = CurrentVideo;
                 if (meta == null || current == null)
                     return null;
-                var list = meta.Videos.Where(v => current.Season <= 0 || v.Season > 0).ToList();
-                var index = list.FindIndex(v => v.Id == current.Id);
-                return index > 0 ? list[index - 1] : null;
+                EnsureNavCache(meta, current);
+                return cachedPrevVideo;
             }
         }
 
@@ -75,9 +121,8 @@ namespace Ru7100.Core.Ui
                 var current = CurrentVideo;
                 if (meta == null || current == null)
                     return null;
-                var list = meta.Videos.Where(v => current.Season <= 0 || v.Season > 0).ToList();
-                var index = list.FindIndex(v => v.Id == current.Id);
-                var next = index >= 0 && index + 1 < list.Count ? list[index + 1] : null;
+                EnsureNavCache(meta, current);
+                var next = cachedNextVideo;
                 return next != null && UiFormat.IsReleased(next, Services.Clock.UtcNow) ? next : null;
             }
         }
@@ -96,48 +141,171 @@ namespace Ru7100.Core.Ui
 
         // ---- Audio & subtitles: audio with [Original] first; subtitles Off, preferred languages, divider, rest ----
 
+        private IReadOnlyList<TrackInfo> cachedAudioTracks;
+        private int cachedAudioTracksCount = -1;
+        private int cachedSelectedAudio = int.MinValue;
+        private int cachedAudioTrVersion = -1;
+        private TrackChoice[] cachedAudioChoices;
+
         public IReadOnlyList<TrackChoice> AudioChoices
         {
             get
             {
                 var s = Snapshot;
-                var tracks = s.AudioTracks.ToList();
-                // The first track is the stream's original/default audio unless a label says otherwise.
-                var original = tracks.FirstOrDefault(t => (t.Label ?? "").IndexOf("original", StringComparison.OrdinalIgnoreCase) >= 0) ?? tracks.FirstOrDefault();
-                return tracks.OrderBy(t => t == original ? 0 : 1).Select(t => new TrackChoice
+                var tracks = s.AudioTracks;
+                var count = tracks.Count;
+                var trVer = Tr.Version;
+                if (cachedAudioChoices != null
+                    && ReferenceEquals(cachedAudioTracks, tracks)
+                    && cachedAudioTracksCount == count
+                    && cachedSelectedAudio == s.SelectedAudio
+                    && cachedAudioTrVersion == trVer)
+                    return cachedAudioChoices;
+
+                if (count == 0)
                 {
-                    Label = t == original ? Tr.F("player.tracks.original", "{0} [Original]", UiFormat.TrackLabel(t)) : UiFormat.TrackLabel(t),
-                    Selected = t.Index == s.SelectedAudio,
-                    AudioIndex = t.Index,
-                    Language = t.Language
-                }).ToList();
+                    cachedAudioTracks = tracks;
+                    cachedAudioTracksCount = 0;
+                    cachedSelectedAudio = s.SelectedAudio;
+                    cachedAudioTrVersion = trVer;
+                    cachedAudioChoices = Array.Empty<TrackChoice>();
+                    return cachedAudioChoices;
+                }
+                // The first track is the stream's original/default audio unless a label says otherwise.
+                var originalIndex = 0;
+                for (var i = 0; i < count; i++)
+                {
+                    if ((tracks[i].Label ?? "").IndexOf("original", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        originalIndex = i;
+                        break;
+                    }
+                }
+                var result = new TrackChoice[count];
+                var orig = tracks[originalIndex];
+                result[0] = new TrackChoice
+                {
+                    Label = Tr.F("player.tracks.original", "{0} [Original]", UiFormat.TrackLabel(orig)),
+                    Selected = orig.Index == s.SelectedAudio,
+                    AudioIndex = orig.Index,
+                    Language = orig.Language
+                };
+                var write = 1;
+                for (var i = 0; i < count; i++)
+                {
+                    if (i == originalIndex) continue;
+                    var t = tracks[i];
+                    result[write++] = new TrackChoice
+                    {
+                        Label = UiFormat.TrackLabel(t),
+                        Selected = t.Index == s.SelectedAudio,
+                        AudioIndex = t.Index,
+                        Language = t.Language
+                    };
+                }
+                cachedAudioTracks = tracks;
+                cachedAudioTracksCount = count;
+                cachedSelectedAudio = s.SelectedAudio;
+                cachedAudioTrVersion = trVer;
+                cachedAudioChoices = result;
+                return result;
             }
         }
+
+        private IReadOnlyList<SubtitleOption> cachedSubtitles;
+        private int cachedSubtitlesCount = -1;
+        private string cachedSelectedSubtitleId;
+        private int cachedSubtitleOffsetMs = int.MinValue;
+        private MetaDetail cachedSubtitleMeta;
+        private string cachedSubtitleShowId;
+        private int cachedTracksVersion = -1;
+        private string cachedDefaultSubLang;
+        private int cachedSubTrVersion = -1;
+        private IReadOnlyList<TrackChoice> cachedSubtitleChoices;
 
         public IReadOnlyList<TrackChoice> SubtitleChoices
         {
             get
             {
                 var s = Snapshot;
-                var pref = Settings.GetTrackPreference(CurrentMeta?.Summary?.Id, UiFormat.IsAnime(CurrentMeta));
-                var preferred = new[] { pref.SubtitleLanguage }.Concat(Languages.SubtitleOrder(false)).Where(l => l != null && l != "off").Select(PlayerSettings.Normalize).Distinct().ToList();
-                var list = new List<TrackChoice>
+                var meta = CurrentMeta;
+                var showId = meta?.Summary?.Id;
+                var subs = s.Subtitles;
+                var subCount = subs.Count;
+                var tracksVersion = Settings.TracksVersion;
+                var defaultSubLang = Languages.Subtitles;
+                var trVer = Tr.Version;
+                if (cachedSubtitleChoices != null
+                    && ReferenceEquals(cachedSubtitles, subs)
+                    && cachedSubtitlesCount == subCount
+                    && cachedSelectedSubtitleId == s.SelectedSubtitleId
+                    && cachedSubtitleOffsetMs == s.SubtitleOffsetMs
+                    && ReferenceEquals(cachedSubtitleMeta, meta)
+                    && cachedSubtitleShowId == showId
+                    && cachedTracksVersion == tracksVersion
+                    && cachedDefaultSubLang == defaultSubLang
+                    && cachedSubTrVersion == trVer)
+                    return cachedSubtitleChoices;
+
+                var pref = Settings.GetTrackPreference(showId, UiFormat.IsAnime(meta));
+                var preferred = new List<string>(4);
+                void AddPref(string lang)
+                {
+                    if (lang == null || lang == "off") return;
+                    var n = PlayerSettings.Normalize(lang);
+                    if (!preferred.Contains(n)) preferred.Add(n);
+                }
+                AddPref(pref.SubtitleLanguage);
+                foreach (var lang in Languages.SubtitleOrder(false))
+                    AddPref(lang);
+
+                var list = new List<TrackChoice>(subCount + 2)
                 {
                     new TrackChoice { Label = SettingsLabel(s.SubtitleOffsetMs), IsSettings = true },
                     new TrackChoice { Label = Tr.T("subtitles.off", "Off"), IsOff = true, Selected = s.SelectedSubtitleId == null, Divider = true }
                 };
-                var top = s.Subtitles.Where(o => preferred.Contains(PlayerSettings.Normalize(o.Language)))
-                    .OrderBy(o => preferred.IndexOf(PlayerSettings.Normalize(o.Language))).ThenBy(o => o.External ? 1 : 0).ToList();
-                var rest = s.Subtitles.Except(top).OrderBy(o => UiFormat.LanguageName(o.Language)).ToList();
-                list.AddRange(top.Select(o => Choice(o, s)));
-                var first = true;
-                foreach (var o in rest)
+                var top = new List<(SubtitleOption Option, int PrefIdx, int OrigIdx)>(subCount);
+                var rest = new List<(SubtitleOption Option, string Name, int OrigIdx)>(subCount);
+                for (var i = 0; i < subCount; i++)
                 {
-                    var choice = Choice(o, s);
-                    choice.Divider = first;
-                    first = false;
+                    var o = subs[i];
+                    var norm = PlayerSettings.Normalize(o.Language);
+                    var pIdx = preferred.IndexOf(norm);
+                    if (pIdx >= 0)
+                        top.Add((o, pIdx, i));
+                    else
+                        rest.Add((o, UiFormat.LanguageName(o.Language), i));
+                }
+                top.Sort((a, b) =>
+                {
+                    var c = a.PrefIdx.CompareTo(b.PrefIdx);
+                    if (c != 0) return c;
+                    c = (a.Option.External ? 1 : 0).CompareTo(b.Option.External ? 1 : 0);
+                    return c != 0 ? c : a.OrigIdx.CompareTo(b.OrigIdx);
+                });
+                rest.Sort((a, b) =>
+                {
+                    var c = string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
+                    return c != 0 ? c : a.OrigIdx.CompareTo(b.OrigIdx);
+                });
+                for (var i = 0; i < top.Count; i++)
+                    list.Add(Choice(top[i].Option, s));
+                for (var i = 0; i < rest.Count; i++)
+                {
+                    var choice = Choice(rest[i].Option, s);
+                    if (i == 0) choice.Divider = true;
                     list.Add(choice);
                 }
+                cachedSubtitles = subs;
+                cachedSubtitlesCount = subCount;
+                cachedSelectedSubtitleId = s.SelectedSubtitleId;
+                cachedSubtitleOffsetMs = s.SubtitleOffsetMs;
+                cachedSubtitleMeta = meta;
+                cachedSubtitleShowId = showId;
+                cachedTracksVersion = tracksVersion;
+                cachedDefaultSubLang = defaultSubLang;
+                cachedSubTrVersion = trVer;
+                cachedSubtitleChoices = list;
                 return list;
             }
         }

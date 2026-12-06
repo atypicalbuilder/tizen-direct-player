@@ -39,19 +39,38 @@ namespace Ru7100.TvUi
                 Run(action);
                 return;
             }
-            context.Post(_ =>
-            {
-                if (Hold != null && Hold())
-                {
-                    held.Enqueue(action);
-                    return;
-                }
-                Run(action);
-            }, null);
+            PostDeferred(action);
         }
 
-        private static void Run(Action action) =>
+        /// Always queues onto the Ecore/NUI main loop (never executes inline even when already on the main thread).
+        /// Used for coalesced repaints, VideoChanged callbacks (preventing re-entrant Paint), and deferred native disposes.
+        public void PostDeferred(Action action)
+        {
+            if (action == null)
+                return;
+            context.Post(InvokePosted, action);
+        }
+
+        private static readonly SendOrPostCallback InvokePosted = state =>
+        {
+            var action = (Action)state;
+            if (Hold != null && Hold())
+            {
+                held.Enqueue(action);
+                return;
+            }
+            Run(action);
+        };
+
+        private static void Run(Action action)
+        {
+            if (!LaunchProfile.Recording)
+            {
+                action();
+                return;
+            }
             LaunchProfile.Timed("post " + action.Method.DeclaringType?.Name + "." + action.Method.Name, action);
+        }
 
         public static void DrainHeld()
         {

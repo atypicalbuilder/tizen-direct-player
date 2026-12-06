@@ -18,8 +18,14 @@ namespace Ru7100.TvUi
         private static readonly List<string> Lines = new List<string>();
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
         private static long untilMs = 25_000;   // stops itself (intro done + a few seconds, or this cap)
+        private static volatile bool active = true;
         private static int gc0 = GC.CollectionCount(0), gc1 = GC.CollectionCount(1), gc2 = GC.CollectionCount(2);
         private static double lastTickMs = -1;
+
+        static LaunchProfile()
+        {
+            UiWork.Enabled = true;
+        }
 
         /// Process-relative milliseconds (the same clock as the "+N ms" start-up trace).
         public static Func<long> ProcessMs = () => Clock.ElapsedMilliseconds;
@@ -30,7 +36,19 @@ namespace Ru7100.TvUi
         public static double NowMs => Clock.Elapsed.TotalMilliseconds;
         public static double MsSinceHeavy => HeavyAt < 0 ? double.MaxValue : Clock.Elapsed.TotalMilliseconds - HeavyAt;
 
-        public static bool Recording => ProcessMs() < untilMs && Lines.Count < MaxLines;
+        public static bool Recording
+        {
+            get
+            {
+                if (!active)
+                    return false;
+                if (ProcessMs() < untilMs && Lines.Count < MaxLines)
+                    return true;
+                active = false;
+                UiWork.Enabled = false;
+                return false;
+            }
+        }
 
         /// Keep recording for `ms` more (called when the intro finishes).
         public static void StopAfter(long ms) => untilMs = Math.Min(untilMs, ProcessMs() + ms);
@@ -77,6 +95,11 @@ namespace Ru7100.TvUi
         /// Runs `action`, noting it when it held the main loop for long.
         public static void Timed(string what, Action action)
         {
+            if (!Recording)
+            {
+                action();
+                return;
+            }
             var start = Clock.Elapsed.TotalMilliseconds;
             UiWork.Current = null;
             try { action(); }

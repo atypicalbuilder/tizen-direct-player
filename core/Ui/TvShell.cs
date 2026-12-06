@@ -13,9 +13,11 @@ namespace Ru7100.Core.Ui
     public abstract class Screen
     {
         private CancellationTokenSource lifetime = new CancellationTokenSource();
+        private string screenKey;
 
         public TvShell Shell { get; internal set; }
         public abstract ScreenKind Kind { get; }
+        internal string ScreenKey => screenKey ?? (screenKey = Kind.ToString() + "#" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this));
         public virtual string Title => Kind.ToString();
         public bool IsAlive => !lifetime.IsCancellationRequested;
         /// True while a Load call is running.
@@ -79,7 +81,8 @@ namespace Ru7100.Core.Ui
                 }
                 else
                 {
-                    UiWork.Current = apply.Method.DeclaringType?.Name + "." + apply.Method.Name;
+                    if (UiWork.Enabled)
+                        UiWork.Current = apply.Method.DeclaringType?.Name + "." + apply.Method.Name;
                     apply(done.Result);
                 }
                 shell.MarkChanged();
@@ -394,8 +397,19 @@ namespace Ru7100.Core.Ui
                 exitArmedUntilMs = long.MinValue;   // any other key: the next Back asks again
 
             bool handled;
-            var player = stack.OfType<PlayerViewModel>().LastOrDefault();
-            if (player != null && RemoteKeys.IsMediaKey(key) && (Dialog != null || Current != player))
+            PlayerViewModel player = null;
+            if (RemoteKeys.IsMediaKey(key))
+            {
+                for (var i = stack.Count - 1; i >= 0; i--)
+                {
+                    if (stack[i] is PlayerViewModel p)
+                    {
+                        player = p;
+                        break;
+                    }
+                }
+            }
+            if (player != null && (Dialog != null || Current != player))
             {
                 // Dedicated media keys reach a running player even under a dialog or a picker opened from it.
                 if (key == RemoteKey.Stop)

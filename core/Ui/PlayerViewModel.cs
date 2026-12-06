@@ -180,30 +180,41 @@ namespace Ru7100.Core.Ui
         public bool ResumeFlashVisible => NowMs < resumeFlashUntilMs;
         public bool ExitHintVisible => OverlayVisible && NowMs < exitArmedUntilMs;
 
-        public IReadOnlyList<OverlayRow> Rows
+        private static readonly OverlayRow[][] RowsByMask = BuildRowsByMask(includeTransport: true);
+        private static readonly OverlayRow[][] ActionsByMask = BuildRowsByMask(includeTransport: false);
+        private static readonly MoreRow[] SeriesMoreRows = { MoreRow.Restart, MoreRow.Binge, MoreRow.StopAfter };
+        private static readonly MoreRow[] MovieMoreRows = { MoreRow.Restart };
+
+        private static OverlayRow[][] BuildRowsByMask(bool includeTransport)
         {
-            get
+            var table = new OverlayRow[8][];
+            for (var mask = 0; mask < 8; mask++)
             {
-                var rows = new List<OverlayRow> { OverlayRow.Transport };
-                if (IsSeries && CurrentMeta != null)
-                    rows.Add(OverlayRow.Episodes);
-                if (NextVideo != null)
-                    rows.Add(OverlayRow.NextEpisode);
-                rows.Add(OverlayRow.AudioSubtitles);
-                if (CanChooseSource)
-                    rows.Add(OverlayRow.Sources);
-                rows.Add(OverlayRow.More);
-                return rows;
+                var list = new List<OverlayRow>(6);
+                if (includeTransport) list.Add(OverlayRow.Transport);
+                if ((mask & 1) != 0) list.Add(OverlayRow.Episodes);
+                if ((mask & 2) != 0) list.Add(OverlayRow.NextEpisode);
+                list.Add(OverlayRow.AudioSubtitles);
+                if ((mask & 4) != 0) list.Add(OverlayRow.Sources);
+                list.Add(OverlayRow.More);
+                table[mask] = list.ToArray();
             }
+            return table;
         }
 
+        private int OverlayRowMask =>
+            (IsSeries && CurrentMeta != null ? 1 : 0)
+            | (NextVideo != null ? 2 : 0)
+            | (CanChooseSource ? 4 : 0);
+
+        public IReadOnlyList<OverlayRow> Rows => RowsByMask[OverlayRowMask];
+
         /// The button row above the seek bar.
-        public IReadOnlyList<OverlayRow> Actions => Rows.Where(r => r != OverlayRow.Transport).ToList();
+        public IReadOnlyList<OverlayRow> Actions => ActionsByMask[OverlayRowMask];
 
         public static IReadOnlyList<StyleRow> StyleRows { get; } = (StyleRow[])Enum.GetValues(typeof(StyleRow));
 
-        public IReadOnlyList<MoreRow> MoreRows =>
-            IsSeries ? new[] { MoreRow.Restart, MoreRow.Binge, MoreRow.StopAfter } : new[] { MoreRow.Restart };
+        public IReadOnlyList<MoreRow> MoreRows => IsSeries ? SeriesMoreRows : MovieMoreRows;
 
         /// The text the subtitle layer draws now: the live cue, or a sample line while the settings panel is open.
         public string SubtitleText

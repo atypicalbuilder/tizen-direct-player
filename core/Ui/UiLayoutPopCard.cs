@@ -208,7 +208,7 @@ namespace Ru7100.Core.Ui
                 fx += qw + 16;
             }
             Line(f, key + ":card:facts", fx, fy, c.Right - CardPad - fx, CardFacts(tile, extras), UiScale.Secondary, UiTheme.TextDim);
-            var tags = extras == null ? "" : UiFormat.Facts(extras.Genres.Take(3).ToArray());
+            var tags = extras == null ? "" : UiFormat.JoinNonEmpty("  ·  ", extras.Genres, 3);
             Line(f, key + ":card:tags", c.X + CardPad, fy + UiScale.LineH(UiScale.Secondary) + 2, c.W - 2 * CardPad, tags, UiScale.Small, UiTheme.Text);
             for (var n = panel; n < f.Nodes.Count; n++)
             {

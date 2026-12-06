@@ -23,22 +23,28 @@ namespace Ru7100.Core.Ui
         /// Advance of each letter in glyph units (Inter Bold widths with -0.02 em tracking).
         private static readonly double[] Advances = { 12.207, 5.02, 7.745, 11.514, 11.368, 6.924 };
 
+        private static readonly string[] LetterKeys = { "menu:wm-0", "menu:wm-1", "menu:wm-2", "menu:wm-3", "menu:wm-4", "menu:wm-5" };
+        private static readonly double UnitWidth = ComputeUnitWidth();
+        internal static readonly Part[] MenuParts = Parts(1, MenuX, MenuY).ToArray();
+
         public const string BackKey = "menu:mark-back", FrontKey = "menu:mark-front";
-        public static string LetterKey(int i) => "menu:wm-" + i;
+        public static string LetterKey(int i) => (uint)i < (uint)LetterKeys.Length ? LetterKeys[i] : "menu:wm-" + i;
         public static int LetterCount => Letters.Length;
 
         /// Where the menu puts it.
         public static int MenuX => UiScale.SafeX;
         public static int MenuY => UiScale.SafeTop + 12;
 
-        /// Width at `scale`.
-        public static double Width(double scale)
+        private static double ComputeUnitWidth()
         {
             var w = MarkSize + Gap - LetterLeft / 24 * LetterBox;
-            foreach (var a in Advances)
-                w += a / 24 * LetterBox;
-            return w * scale;
+            for (var i = 0; i < Advances.Length; i++)
+                w += Advances[i] / 24 * LetterBox;
+            return w;
         }
+
+        /// Width at `scale`.
+        public static double Width(double scale) => UnitWidth * scale;
 
         public struct Part
         {
@@ -89,8 +95,8 @@ namespace Ru7100.Core.Ui
         /// The logo at menu scale, where the menu shows it.
         public static void DrawMenu(UiFrame f)
         {
-            foreach (var p in Parts(1, MenuX, MenuY))
-                Node(f, p);
+            for (var i = 0; i < MenuParts.Length; i++)
+                Node(f, MenuParts[i]);
             if (Tr.Rtl)
                 DeclareMenuBounds(f);
         }

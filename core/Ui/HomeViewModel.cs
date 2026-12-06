@@ -89,6 +89,8 @@ namespace Ru7100.Core.Ui
 
         private long focusChangedMs;
         private string lastFocusKey;
+        private string lastFocusedRowKey;
+        private string lastFocusedTileId;
         private readonly RowTable rows = new RowTable();
         private readonly RowOrder order = new RowOrder(FixedOrder);
 
@@ -131,6 +133,7 @@ namespace Ru7100.Core.Ui
         private string focusedKey = "continue";
         /// Titles in My Library (not removed, not Stremio's continue-watching-only "temp" items).
         private IReadOnlyList<LibraryEntry> libraryEntries = Array.Empty<LibraryEntry>();
+        private readonly HashSet<string> libraryIds = new HashSet<string>(StringComparer.Ordinal);
         /// Everything Continue watching and the new-episodes check may use: library titles and temp items (see InContinueScope).
         private IReadOnlyList<LibraryEntry> activeEntries = Array.Empty<LibraryEntry>();
         private IReadOnlyList<RecommendationItem> feed = Array.Empty<RecommendationItem>();
@@ -165,7 +168,17 @@ namespace Ru7100.Core.Ui
         private System.Threading.Tasks.Task loadAfter;
 
         /// Home has something to show behind the intro: its first content row and a billboard title.
-        public bool ReadyForReveal => Rows.Any(r => !r.IsMenu);
+        public bool ReadyForReveal
+        {
+            get
+            {
+                var visible = Rows;
+                for (var i = 0; i < visible.Count; i++)
+                    if (!visible[i].IsMenu)
+                        return true;
+                return false;
+            }
+        }
 
         /// True once the initial new-episodes pass (or a persisted cache of it) and the first billboard's extras have
         /// settled (success or failure), so the intro hand-off reveals Home without cards jumping or facts popping in.
@@ -241,15 +254,28 @@ namespace Ru7100.Core.Ui
             }
         }
 
+        private IReadOnlyList<HomeRow> cachedFocusedRowSource;
+        private string cachedFocusedRowKey;
+        private int cachedFocusedRowIndex;
+
         public int FocusedRowIndex
         {
             get
             {
                 var visible = Rows;
+                if (ReferenceEquals(cachedFocusedRowSource, visible) && cachedFocusedRowKey == focusedKey)
+                    return cachedFocusedRowIndex;
+                var index = Math.Min(1, visible.Count - 1);
                 for (var i = 0; i < visible.Count; i++)
                     if (visible[i].Key == focusedKey)
-                        return i;
-                return Math.Min(1, visible.Count - 1);
+                    {
+                        index = i;
+                        break;
+                    }
+                cachedFocusedRowSource = visible;
+                cachedFocusedRowKey = focusedKey;
+                cachedFocusedRowIndex = index;
+                return index;
             }
         }
 
@@ -301,7 +327,7 @@ namespace Ru7100.Core.Ui
         public bool CardTrailerPlaying => CardTrailerTitleId != null;
         /// Facts for the popped card (the billboard's extras when they belong to the same title).
         public MetaExtras CardExtras => PoppedTile != null && HeroTile != null && HeroTile.Id == PoppedTile.Id ? HeroExtras : null;
-        public bool InLibrary(string id) => id != null && libraryEntries.Any(e => e.Id == id);
+        public bool InLibrary(string id) => id != null && libraryIds.Contains(id);
 
         private long lastKeyMs;
         private long poppedAtMs;
@@ -551,6 +577,10 @@ namespace Ru7100.Core.Ui
                 {
                     activeEntries = (result.Entries ?? Array.Empty<LibraryEntry>()).Where(InContinueScope).ToList();
                     libraryEntries = activeEntries.Where(e => !e.Removed && !e.Temp).ToList();
+                    libraryIds.Clear();
+                    for (var i = 0; i < libraryEntries.Count; i++)
+                        if (libraryEntries[i].Id != null)
+                            libraryIds.Add(libraryEntries[i].Id);
                     if (freshShows.Count == 0 && result.CachedFresh != null && result.CachedFresh.Count > 0)
                     {
                         var hydrated = FilterCachedFreshShows(result.CachedFresh, activeEntries);
@@ -929,17 +959,22 @@ namespace Ru7100.Core.Ui
             var extras = Services.Extras;
             Load(async token =>
             {
-                var found = await Task.WhenAll(candidates.Select(async c =>
+                using (var gate = new SemaphoreSlim(3))
                 {
-                    try { return (c, await extras.GetAsync(MediaType.Series, c.Item1, token).ConfigureAwait(false)); }
-                    catch (Exception) when (!token.IsCancellationRequested) { return (c, (MetaExtras)null); }
-                })).ConfigureAwait(false);
-                return found.Where(f => UiFormat.RuntimeMinutes(f.Item2?.Runtime) is int m && m > 0 && m < ShortRuntimeMinutes)
-                    .Select(f => new Tile
+                    var found = await Task.WhenAll(candidates.Select(async c =>
                     {
-                        Id = f.c.Item1, Type = MediaType.Series, Title = f.c.Item2, Poster = f.c.Item3,
-                        Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = Tr.F("home.short.runtime", "{0} episodes", UiFormat.RuntimeText(f.Item2.Runtime))
-                    }).ToList();
+                        await gate.WaitAsync(token).ConfigureAwait(false);
+                        try { return (c, await extras.GetAsync(MediaType.Series, c.Item1, token).ConfigureAwait(false)); }
+                        catch (Exception) when (!token.IsCancellationRequested) { return (c, (MetaExtras)null); }
+                        finally { gate.Release(); }
+                    })).ConfigureAwait(false);
+                    return found.Where(f => UiFormat.RuntimeMinutes(f.Item2?.Runtime) is int m && m > 0 && m < ShortRuntimeMinutes)
+                        .Select(f => new Tile
+                        {
+                            Id = f.c.Item1, Type = MediaType.Series, Title = f.c.Item2, Poster = f.c.Item3,
+                            Image = UiFormat.CardArtFor(f.c.Item1), Logo = UiFormat.LogoFor(f.c.Item1), Subtitle = Tr.F("home.short.runtime", "{0} episodes", UiFormat.RuntimeText(f.Item2.Runtime))
+                        }).ToList();
+                }
             }, tiles =>
             {
                 if (batch != shortEpisodesBatch) return;
@@ -1436,10 +1471,15 @@ namespace Ru7100.Core.Ui
 
         private void NoteFocus(long nowMs)
         {
-            var focusKey = FocusedRow?.Key + "/" + FocusedTile?.Id;
-            if (focusKey == lastFocusKey)
+            var row = FocusedRow;
+            var tile = row == null || row.Items.Count == 0 ? null : row.Items[FocusedColumn(row)];
+            var rowKey = row?.Key;
+            var tileId = tile?.Id;
+            if (lastFocusKey != null && rowKey == lastFocusedRowKey && tileId == lastFocusedTileId)
                 return;
-            lastFocusKey = focusKey;
+            lastFocusKey = "";
+            lastFocusedRowKey = rowKey;
+            lastFocusedTileId = tileId;
             focusChangedMs = nowMs;
             HeroButton = 0;
             TrailerId = null;

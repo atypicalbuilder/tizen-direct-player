@@ -19,7 +19,9 @@ namespace Ru7100.TvUi
     {
         private const int IntroTickEveryMs = 33;
         private const int ShellTickEveryMs = 100;
-        private const int RestBeforeBigFetchMs = 220;
+        private const int RestBeforeBigFetchMs = 350;
+        private const int RapidNavDeferMs = 180;
+        private const int RapidKeyGapMs = 250;
 
         private readonly Window window;
         private readonly NuiDispatcher dispatcher;
@@ -36,7 +38,10 @@ namespace Ru7100.TvUi
         private int builtVersion = -1;
         private UiFrame target;
         private bool forcePaint;
+        private bool paintPending;
+        private double lastPaintMs = -1;
         private long lastKeyAt;
+        private long prevKeyAt = long.MinValue / 2;
         private bool restedFetchDone;
         private int lastPaintedNodes;
         private int introFramesPainted;
@@ -45,7 +50,10 @@ namespace Ru7100.TvUi
         private int keyEventsReceived;
         private string lastKeyName;
 
-        public NuiUiHost(Window window, NuiDispatcher dispatcher, UiServices services, string posterCacheDirectory, Action exitApp, ITrailerPlayer trailers = null, Ru7100Probe.TizenPlayerBackend mainPlayer = null)
+        private bool IsRapidNav => lastKeyAt > 0 && clock.ElapsedMilliseconds - lastKeyAt < RapidNavDeferMs
+            && (Shell.RepeatCount > 0 || lastKeyAt - prevKeyAt <= RapidKeyGapMs);
+
+        public NuiUiHost(Window window, NuiDispatcher dispatcher, UiServices services, string posterCacheDirectory, Action exitApp, ITrailerPlayer trailers = null, Ru7100Probe.TizenPlayerBackend mainPlayer = null, System.Net.Http.HttpMessageHandler httpHandler = null)
         {
             this.window = window ?? throw new ArgumentNullException(nameof(window));
             this.dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
@@ -58,18 +66,27 @@ namespace Ru7100.TvUi
             services.TrailerPlayback = TrailersSupported;
             Trailers = trailers;
 
-            posters = new PosterCache(posterCacheDirectory, webp: false, migrateInBackground: true) { OnError = TvUiDiagnostics.DownloadFailed };
+            posters = new PosterCache(posterCacheDirectory, handler: httpHandler, webp: false, migrateInBackground: true) { OnError = TvUiDiagnostics.DownloadFailed };
             AssetDirectory = Path.Combine(dataDir, "ui-assets-v" + UiAssets.Version);
             assets = new UiAssets(AssetDirectory);
-            SeedShippedAssets(AssetDirectory);
             var warm = assets;
-            Task.Run(() => { try { warm.Prewarm(); } catch (Exception) { } });
+            var assetDir = AssetDirectory;
+            Task.Run(() =>
+            {
+                SeedShippedAssets(assetDir);
+                try { warm.Prewarm(); } catch (Exception) { }
+            });
 
-            painter = new NuiFramePainter(window, posters, assets, dispatcher.Post, trailers, mainPlayer);
+            painter = new NuiFramePainter(window, posters, assets, dispatcher.Post, trailers, mainPlayer)
+            {
+                IsRapidNavigating = () => IsRapidNav,
+            };
 
             if (trailers is Ru7100Probe.Trailer.TizenTrailerPlayer video)
             {
-                video.VideoChanged += () => dispatcher.Post(() =>
+                // Always queue via PostDeferred (never synchronously inline) so trailers.Hide()/Show() inside Paint()
+                // never re-enters NuiFramePainter.Paint() mid-frame.
+                video.VideoChanged += () => dispatcher.PostDeferred(() =>
                 {
                     forcePaint = true;
                     Repaint();
@@ -130,9 +147,15 @@ namespace Ru7100.TvUi
                 restedFetchDone = true;
                 Prefetch();
             }
-            LaunchProfile.Timed("tick " + Shell.Current?.Kind, Shell.Tick);
+            if (LaunchProfile.Recording)
+                LaunchProfile.Timed("tick " + Shell.Current?.Kind, Shell.Tick);
+            else
+                Shell.Tick();
             NuiDispatcher.DrainHeld();
+            painter.MaintenanceTick();
             Repaint();
+            if (!painter.IsAnimating && Shell.Version == builtVersion)
+                lastPaintMs = -1;
             var wantInterval = (uint)(Shell.Current is HomeViewModel h && h.Intro != null ? IntroTickEveryMs : ShellTickEveryMs);
             if (wantInterval != shellTimerInterval && shellTimer != null)
             {
@@ -148,38 +171,59 @@ namespace Ru7100.TvUi
                 return;
             keyEventsReceived++;
             lastKeyName = e.Key.KeyPressedName;
-            OnKey(e.Key.KeyPressedName);
+            OnKey(e.Key.KeyPressedName, coalesce: true);
         }
 
-        public void OnKey(string tizenKeyName)
+        public void OnKey(string tizenKeyName) => OnKey(tizenKeyName, coalesce: false);
+
+        private void OnKey(string tizenKeyName, bool coalesce)
         {
             var key = RemoteKeys.FromTizen(tizenKeyName);
             if (key == RemoteKey.None)
                 return;
+            prevKeyAt = lastKeyAt;
             lastKeyAt = clock.ElapsedMilliseconds;
+            restedFetchDone = false;
             var handled = Shell.HandleKey(key);
             if (!handled && key == RemoteKey.Back)
                 exitApp?.Invoke();
+            if (coalesce)
+            {
+                if (!paintPending)
+                {
+                    paintPending = true;
+                    dispatcher.PostDeferred(FlushRepaint);
+                }
+            }
+            else
+            {
+                Repaint();
+            }
+        }
+
+        private void FlushRepaint()
+        {
+            paintPending = false;
             Repaint();
         }
 
         public void Repaint()
         {
+            paintPending = false;
             var changed = Shell.Version != builtVersion;
             var forced = forcePaint && target != null;
             forcePaint = false;
             if (!changed && !forced)
                 return;
 
-            // While the intro cover hides Home, row/data arrivals only need to kick off poster prefetch — never
-            // rebuild or interrupt the GPU intro animation unless the intro's own visual keyframe advanced.
+            // While the intro cover hides Home, row/data arrivals never rebuild or interrupt the GPU intro animation
+            // unless the intro's own visual keyframe advanced (and skip Prefetch until ShowHome).
             if (changed && !forced && Shell.Current is HomeViewModel introHome && introHome.Intro != null && !introHome.Intro.ShowHome(introHome.LayoutNowMs))
             {
                 var phase = introHome.Intro.VisualPhase(introHome.LayoutNowMs);
                 if (phase == lastPaintedIntroPhase)
                 {
                     builtVersion = Shell.Version;
-                    Prefetch();
                     return;
                 }
                 lastPaintedIntroPhase = phase;
@@ -193,6 +237,9 @@ namespace Ru7100.TvUi
             {
                 var sample = new UiFrameSample { AtMs = clock.ElapsedMilliseconds };
                 var started = stageClock.Elapsed.TotalMilliseconds;
+                if (lastPaintMs >= 0 && started - lastPaintMs <= 500)
+                    sample.IntervalMs = started - lastPaintMs;
+                lastPaintMs = started;
                 if (changed)
                 {
                     builtVersion = Shell.Version;
@@ -202,8 +249,6 @@ namespace Ru7100.TvUi
                 }
                 var t0 = stageClock.Elapsed.TotalMilliseconds;
                 painter.Paint(target);
-                if (changed)
-                    Prefetch();
                 var t1 = stageClock.Elapsed.TotalMilliseconds;
                 sample.PaintMs = t1 - t0;
                 var c = painter.TakeCounters();
@@ -217,6 +262,8 @@ namespace Ru7100.TvUi
                 lastPaintedNodes = sample.Nodes;
                 if (introFramesPainted == 0 && Shell.Current != null)
                     introFramesPainted = 1;
+                if (changed)
+                    Prefetch();
             }
             catch (Exception error)
             {
@@ -228,6 +275,10 @@ namespace Ru7100.TvUi
         private void Prefetch()
         {
             if (!(Shell.Current is HomeViewModel home))
+                return;
+            if (home.Intro != null && !home.Intro.ShowHome(home.LayoutNowMs))
+                return;
+            if (IsRapidNav)
                 return;
             var rested = clock.ElapsedMilliseconds - lastKeyAt >= RestBeforeBigFetchMs;
             restedFetchDone = rested;
@@ -273,7 +324,17 @@ namespace Ru7100.TvUi
                 foreach (var file in Directory.GetFiles(shipped, "*.png"))
                 {
                     var dest = Path.Combine(assetDirectory, Path.GetFileName(file));
-                    if (!File.Exists(dest)) File.Copy(file, dest);
+                    if (File.Exists(dest)) continue;
+                    var tmp = dest + "." + Guid.NewGuid().ToString("N") + ".seed.tmp";
+                    try
+                    {
+                        File.Copy(file, tmp, overwrite: true);
+                        if (File.Exists(dest)) File.Delete(tmp); else File.Move(tmp, dest);
+                    }
+                    catch (IOException)
+                    {
+                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch (IOException) { }
+                    }
                 }
             }
             catch (Exception error) { Ru7100Probe.Program.Trace("nui: seeding shipped assets failed: " + error.Message); }
@@ -336,7 +397,9 @@ namespace Ru7100.TvUi
                     await Task.Delay(gapMs, token).ConfigureAwait(false);
                 await OnMainLoop(() =>
                 {
+                    prevKeyAt = lastKeyAt;
                     lastKeyAt = clock.ElapsedMilliseconds;
+                    restedFetchDone = false;
                     Shell.HandleKey(key);
                     Repaint();
                     return true;

@@ -12,10 +12,24 @@ namespace Ru7100.Core.Ui
         private const int CW = UiScale.ContentW;
         private const int RightEdge = UiScale.Right;
 
+        private static int InitialCapacity(Screen screen)
+        {
+            if (screen == null) return 16;
+            switch (screen.Kind)
+            {
+                case ScreenKind.Home: return 192;
+                case ScreenKind.Browse:
+                case ScreenKind.Search: return 160;
+                case ScreenKind.Details:
+                case ScreenKind.SourcePicker: return 96;
+                default: return 48;
+            }
+        }
+
         public static UiFrame Build(TvShell shell)
         {
-            var frame = new UiFrame();
-            frame.ScreenKey = shell.Current == null ? "" : shell.Current.Kind + "#" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(shell.Current);
+            var frame = new UiFrame(InitialCapacity(shell.Current));
+            frame.ScreenKey = shell.Current == null ? "" : shell.Current.ScreenKey;
             switch (shell.Current)
             {
                 case HomeViewModel home:

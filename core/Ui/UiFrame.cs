@@ -163,6 +163,11 @@ namespace Ru7100.Core.Ui
         public const int Width = 1920;
         public const int Height = 1080;
 
+        public UiFrame(int initialCapacity = 96)
+        {
+            Nodes = new List<UiNode>(initialCapacity);
+        }
+
         /// Null means transparent, so the hardware video plane shows through (player screen).
         public string Background { get; set; } = UiTheme.Background;
         /// The frame was laid out for a right-to-left UI language (screen slides come from the left).
@@ -172,7 +177,35 @@ namespace Ru7100.Core.Ui
         public int LanguageVersion { get; set; }
         /// Changes when the visible screen changes; the animator plays a screen transition.
         public string ScreenKey { get; set; }
-        public List<UiNode> Nodes { get; } = new List<UiNode>();
+        public List<UiNode> Nodes { get; }
+
+        internal static readonly string[] Hex2 = BuildHex2();
+        private static readonly string[] InkAlpha = BuildAlphaTable(UiTheme.BackgroundRgb);
+        private static readonly string[] BlackAlpha = BuildAlphaTable("#000000");
+
+        private static string[] BuildHex2()
+        {
+            var table = new string[256];
+            for (var i = 0; i < 256; i++)
+                table[i] = i.ToString("X2");
+            return table;
+        }
+
+        private static string[] BuildAlphaTable(string rgb)
+        {
+            var table = new string[256];
+            for (var i = 0; i < 256; i++)
+                table[i] = rgb + Hex2[i];
+            return table;
+        }
+
+        internal static string Rgba(string rgb, int alpha)
+        {
+            var a = alpha < 0 ? 0 : alpha > 255 ? 255 : alpha;
+            if (rgb == UiTheme.BackgroundRgb) return InkAlpha[a];
+            if (rgb == "#000000") return BlackAlpha[a];
+            return rgb + Hex2[a];
+        }
 
         /// Declared extents of rigid mirror groups (UiDirection): a group whose members come and go (a seek bubble, a
         /// partial fill) still moves as the whole block. A field, not a property, so frame serializers skip it.
@@ -242,7 +275,7 @@ namespace Ru7100.Core.Ui
             var node = new UiNode
             {
                 Key = key, Kind = UiNodeKind.Gradient, X = x, Y = y, W = w, H = h, Vertical = vertical,
-                Fill = rgb + Math.Max(0, Math.Min(255, fromAlpha)).ToString("X2"), Color = rgb + Math.Max(0, Math.Min(255, toAlpha)).ToString("X2"),
+                Fill = Rgba(rgb, fromAlpha), Color = Rgba(rgb, toAlpha),
                 Enter = UiEnter.None
             };
             Nodes.Add(node);

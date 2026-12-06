@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace Ru7100.Core.Account
@@ -36,6 +39,7 @@ namespace Ru7100.Core.Account
         Dictionary<string, JObject> cache = new Dictionary<string, JObject>(StringComparer.Ordinal);
         List<string> cacheOrder = new List<string>();
         bool loaded;
+        string lastPersistedJson;
 
         public StremioLibrary(StremioApiClient api, IStremioAuthKeyProvider auth, IKeyValueStore store, ICatalog catalog, Func<DateTimeOffset> now = null)
         {
@@ -77,6 +81,7 @@ namespace Ru7100.Core.Account
                 cache = new Dictionary<string, JObject>(StringComparer.Ordinal);
                 cacheOrder = new List<string>();
                 loaded = true;
+                lastPersistedJson = null;
             }
             outbox.ClearInMemory();
         }
@@ -600,9 +605,29 @@ namespace Ru7100.Core.Account
             await cacheWriteGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                JArray copy;
-                lock (cacheSync) copy = new JArray(cacheOrder.Select(id => cache[id].DeepClone()));
-                await StoreJson.WriteAsync(store, AccountKeys.StremioLibraryCache, copy, CancellationToken.None).ConfigureAwait(false);
+                // Cached JObjects are never mutated in-place, so snapshotting references avoids DeepClone() over the
+                // entire library and skips the flash fsync write completely when the serialized JSON is unchanged.
+                List<JObject> snapshot;
+                lock (cacheSync)
+                {
+                    snapshot = new List<JObject>(cacheOrder.Count);
+                    for (var i = 0; i < cacheOrder.Count; i++)
+                        snapshot.Add(cache[cacheOrder[i]]);
+                }
+                string json;
+                using (var sw = new StringWriter(CultureInfo.InvariantCulture))
+                using (var jw = new JsonTextWriter(sw) { Formatting = Formatting.None })
+                {
+                    jw.WriteStartArray();
+                    for (var i = 0; i < snapshot.Count; i++)
+                        snapshot[i].WriteTo(jw);
+                    jw.WriteEndArray();
+                    json = sw.ToString();
+                }
+                if (string.Equals(json, lastPersistedJson, StringComparison.Ordinal))
+                    return;
+                await store.WriteAsync(AccountKeys.StremioLibraryCache, json, CancellationToken.None).ConfigureAwait(false);
+                lastPersistedJson = json;
             }
             finally
             {
@@ -615,18 +640,61 @@ namespace Ru7100.Core.Account
         /// an earlier run's); replaying it onto the copy that already holds it would count a watched mark twice.
         List<JObject> Overlay(string onlyId)
         {
+            // Fast path when no outbox writes are pending: cached JObjects are read-only, so skip DeepClone().
+            if (outbox.Count == 0)
+            {
+                lock (cacheSync)
+                {
+                    if (onlyId != null)
+                        return cache.TryGetValue(onlyId, out var one) ? new List<JObject>(1) { one } : new List<JObject>(0);
+                    var direct = new List<JObject>(cacheOrder.Count);
+                    for (var i = 0; i < cacheOrder.Count; i++)
+                        direct.Add(cache[cacheOrder[i]]);
+                    return direct;
+                }
+            }
+            var pending = outbox.Snapshot();
+            if (pending.Count == 0)
+            {
+                lock (cacheSync)
+                {
+                    if (onlyId != null)
+                        return cache.TryGetValue(onlyId, out var one) ? new List<JObject>(1) { one } : new List<JObject>(0);
+                    var direct = new List<JObject>(cacheOrder.Count);
+                    for (var i = 0; i < cacheOrder.Count; i++)
+                        direct.Add(cache[cacheOrder[i]]);
+                    return direct;
+                }
+            }
             var items = new Dictionary<string, JObject>(StringComparer.Ordinal);
             var order = new List<string>();
             lock (cacheSync)
             {
-                foreach (var id in cacheOrder)
+                if (onlyId != null)
                 {
-                    if (onlyId != null && id != onlyId) continue;
-                    items[id] = (JObject)cache[id].DeepClone();
-                    order.Add(id);
+                    if (cache.TryGetValue(onlyId, out var one))
+                    {
+                        items[onlyId] = (JObject)one.DeepClone();
+                        order.Add(onlyId);
+                    }
+                }
+                else
+                {
+                    var touchedIds = new HashSet<string>(StringComparer.Ordinal);
+                    for (var i = 0; i < pending.Count; i++)
+                    {
+                        var pid = LibraryOps.MetaId(pending[i]);
+                        if (pid != null) touchedIds.Add(pid);
+                    }
+                    for (var i = 0; i < cacheOrder.Count; i++)
+                    {
+                        var id = cacheOrder[i];
+                        var entry = cache[id];
+                        items[id] = touchedIds.Contains(id) ? (JObject)entry.DeepClone() : entry;
+                        order.Add(id);
+                    }
                 }
             }
-            var pending = outbox.Snapshot();
             var at = now();
             foreach (var op in pending)
             {
@@ -642,7 +710,10 @@ namespace Ru7100.Core.Account
                 if (existing == null) order.Add(id);
                 items[id] = updated;
             }
-            return order.Select(id => items[id]).ToList();
+            var result = new List<JObject>(order.Count);
+            for (var i = 0; i < order.Count; i++)
+                result.Add(items[order[i]]);
+            return result;
         }
 
         static void RequireMeta(MetaDetail meta)

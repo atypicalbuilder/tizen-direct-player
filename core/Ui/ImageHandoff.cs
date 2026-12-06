@@ -18,6 +18,8 @@ namespace Ru7100.Core.Ui
 
         private readonly object gate = new object();
         private List<T> items = new List<T>();
+        private List<T> spareItems = new List<T>();
+        private List<T> leftoverBuffer = new List<T>();
         private bool armed;
 
         /// Queues a finished picture. True when the caller must arrange a pump (the queue was idle); false while
@@ -51,9 +53,11 @@ namespace Ru7100.Core.Ui
             lock (gate)
             {
                 batch = items;
-                items = new List<T>();
+                items = spareItems;
+                items.Clear();
             }
-            var leftover = new List<T>();
+            var leftover = leftoverBuffer;
+            leftover.Clear();
             long spent = 0;
             var handed = 0;
             bool more;
@@ -92,13 +96,22 @@ namespace Ru7100.Core.Ui
             {
                 // A callback that throws loses only its own picture: whatever this pump did not reach stays queued,
                 // and the queue goes idle so the next Add arms a new pump.
-                foreach (var item in batch)
+                for (var i = 0; i < batch.Count; i++)
+                {
+                    var item = batch[i];
                     if (item != null)
                         leftover.Add(item);
+                }
+                batch.Clear();
                 lock (gate)
                 {
-                    leftover.AddRange(items);   // arrived during the pump: after what was already waiting
+                    if (items.Count > 0)
+                        leftover.AddRange(items);   // arrived during the pump: after what was already waiting
+                    items.Clear();
+                    var oldItems = items;
                     items = leftover;
+                    leftoverBuffer = oldItems;
+                    spareItems = batch;
                     more = items.Count > 0;
                     if (!more || !completed)
                         armed = false;

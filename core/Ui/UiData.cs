@@ -122,7 +122,7 @@ namespace Ru7100.Core.Ui
     {
         private readonly HttpClient http;
         private readonly string baseUrl;
-        private readonly Dictionary<string, Task<MetaExtras>> cache = new Dictionary<string, Task<MetaExtras>>();
+        private readonly Dictionary<string, Lazy<Task<MetaExtras>>> cache = new Dictionary<string, Lazy<Task<MetaExtras>>>(StringComparer.Ordinal);
         private readonly LinkedList<string> recent = new LinkedList<string>();
         private const int Limit = 64;
 
@@ -145,22 +145,33 @@ namespace Ru7100.Core.Ui
         public Task<MetaExtras> GetAsync(MediaType type, string id, CancellationToken token)
         {
             var key = AddonTypes.ToStremio(type) + ":" + id;
+            Lazy<Task<MetaExtras>> lazy;
             lock (cache)
             {
-                if (cache.TryGetValue(key, out var hit) && !hit.IsFaulted && !hit.IsCanceled)
-                    return token.CanBeCanceled && !hit.IsCompleted ? TaskUtil.WithCancellation(hit, token) : hit;
-                var task = LoadAsync(type, id);
-                cache[key] = task;
-                recent.AddFirst(key);
-                while (recent.Count > Limit)
+                if (cache.TryGetValue(key, out var hit) && (!hit.IsValueCreated || (!hit.Value.IsFaulted && !hit.Value.IsCanceled)))
                 {
-                    cache.Remove(recent.Last.Value);
-                    recent.RemoveLast();
+                    lazy = hit;
                 }
-                // The cached request is shared by every screen asking for this title: a caller's cancel (a superseded
-                // search, a closed page) only stops its own wait, never the request the others wait on.
-                return token.CanBeCanceled && !task.IsCompleted ? TaskUtil.WithCancellation(task, token) : task;
+                else
+                {
+                    var existed = cache.ContainsKey(key);
+                    lazy = new Lazy<Task<MetaExtras>>(() => LoadAsync(type, id), LazyThreadSafetyMode.ExecutionAndPublication);
+                    cache[key] = lazy;
+                    if (!existed)
+                    {
+                        recent.AddFirst(key);
+                        while (recent.Count > Limit)
+                        {
+                            cache.Remove(recent.Last.Value);
+                            recent.RemoveLast();
+                        }
+                    }
+                }
             }
+            var task = lazy.Value;
+            // The cached request is shared by every screen asking for this title: a caller's cancel (a superseded
+            // search, a closed page) only stops its own wait, never the request the others wait on.
+            return token.CanBeCanceled && !task.IsCompleted ? TaskUtil.WithCancellation(task, token) : task;
         }
 
         private async Task<MetaExtras> LoadAsync(MediaType type, string id)
@@ -324,14 +335,30 @@ namespace Ru7100.Core.Ui
                 {
                     if (token.IsCancellationRequested)
                         return;
-                    List<SearchItem> found;
+                    List<SearchItem> found = null;
                     lock (requests)
-                        found = requests.Where(r => r.Status == TaskStatus.RanToCompletion).SelectMany(r => r.Result)
-                            // Copies: Merge marks the items it is given, and the final merge owns the originals.
-                            .Select(i => new SearchItem { Meta = i.Meta, AddonName = i.AddonName }).ToList();
-                    if (found.Count <= reportedItems)
-                        return;
-                    reportedItems = found.Count;
+                    {
+                        var total = 0;
+                        for (var i = 0; i < requests.Count; i++)
+                            if (requests[i].Status == TaskStatus.RanToCompletion)
+                                total += requests[i].Result.Count;
+                        if (total <= reportedItems)
+                            return;
+                        found = new List<SearchItem>(total);
+                        for (var i = 0; i < requests.Count; i++)
+                        {
+                            if (requests[i].Status != TaskStatus.RanToCompletion)
+                                continue;
+                            var batch = requests[i].Result;
+                            for (var j = 0; j < batch.Count; j++)
+                            {
+                                var item = batch[j];
+                                // Copies: Merge marks the items it is given, and the final merge owns the originals.
+                                found.Add(new SearchItem { Meta = item.Meta, AddonName = item.AddonName });
+                            }
+                        }
+                        reportedItems = total;
+                    }
                     var entries = libraryTask.Status == TaskStatus.RanToCompletion ? libraryTask.Result : null;
                     try { partial(SearchMerge.Merge(query, found, entries)); }
                     catch (Exception) { /* a partial is only a preview of the final result */ }
@@ -400,6 +427,15 @@ namespace Ru7100.Core.Ui
         public IReadOnlyList<string> Reasons { get; set; } = Array.Empty<string>();
         public SourceFacts Facts { get; set; }
         public bool Playable => RejectReason == null;
+        internal SourceFacts CachedBadgeFacts;
+        internal string CachedBadgeLang;
+        internal int CachedBadgeVersion = -1;
+        internal string CachedBadgeLine;
+        internal StreamCandidate CachedWhyBestCandidate;
+        internal bool CachedWhyBestAnime;
+        internal string CachedWhyBestLang;
+        internal int CachedWhyBestVersion = -1;
+        internal string CachedWhyBest;
     }
 
     public interface ISourceCatalog
@@ -427,15 +463,35 @@ namespace Ru7100.Core.Ui
             var anime = options.IsAnime || AnimeDetection.PrefersJapaneseAudio(meta, streams);
             var rank = new RankOptions { Episodic = video != null, Anime = anime, EnglishOriginal = options.EnglishOriginal || SourceOptions.IsEnglishOriginal(meta), Quality = options.Quality, MaxSizeGb = options.MaxSizeGb, Device = device };
             var ranked = StreamRanking.RankAnalyses(streams, rank);
-            var list = ranked.Select(a => Entry(StreamRanking.ToCandidate(a, anime), a.Reasons, null, a.Stream.AddonName, anime)).ToList();
-            var rankedIds = new HashSet<string>(ranked.Select(a => a.Stream.Identity));
-            foreach (var stream in StreamRanking.Deduplicate(streams))
+            var deduped = StreamRanking.Deduplicate(streams);
+            var list = new List<SourceEntry>(deduped.Count);
+            var rankedIds = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < ranked.Count; i++)
             {
-                if (rankedIds.Contains(stream.Identity)) continue;
-                var analysis = StreamRanking.Analyze(stream, video != null, anime, device);
-                var reason = analysis.RejectReason ?? (analysis.SizeBytes > StreamRanking.EffectiveMaxSizeGb(options.MaxSizeGb) * 1e9
-                    ? "over the " + StreamRanking.EffectiveMaxSizeGb(options.MaxSizeGb).ToString("0.#", CultureInfo.InvariantCulture) + " GB cap" : "filtered");
-                list.Add(Entry(StreamRanking.ToCandidate(analysis, anime), analysis.Reasons, reason, stream.AddonName, anime));
+                var a = ranked[i];
+                rankedIds.Add(a.Stream.Identity);
+                list.Add(Entry(StreamRanking.ToCandidate(a, anime), a.Reasons, null, a.Stream.AddonName, anime));
+            }
+            if (rankedIds.Count < deduped.Count)
+            {
+                var maxGb = StreamRanking.EffectiveMaxSizeGb(options.MaxSizeGb);
+                var maxBytes = maxGb * 1e9;
+                string overCapReason = null;
+                for (var i = 0; i < deduped.Count; i++)
+                {
+                    var stream = deduped[i];
+                    if (rankedIds.Contains(stream.Identity)) continue;
+                    var analysis = StreamRanking.Analyze(stream, video != null, anime, device);
+                    string reason = analysis.RejectReason;
+                    if (reason == null)
+                    {
+                        if (analysis.SizeBytes > maxBytes)
+                            reason = overCapReason ?? (overCapReason = "over the " + maxGb.ToString("0.#", CultureInfo.InvariantCulture) + " GB cap");
+                        else
+                            reason = "filtered";
+                    }
+                    list.Add(Entry(StreamRanking.ToCandidate(analysis, anime), analysis.Reasons, reason, stream.AddonName, anime));
+                }
             }
             return list;
         }
@@ -474,6 +530,23 @@ namespace Ru7100.Core.Ui
 
         private static readonly Regex Channel = new Regex(@"(?<![0-9.])([257])[ .]([01])(?![0-9])(?!\s*[GM]B)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
         private static readonly Regex Flag = new Regex("\uD83C([\uDDE6-\uDDFF])\uD83C([\uDDE6-\uDDFF])", RegexOptions.CultureInvariant);
+        private static readonly Regex Rx4k = new Regex(@"2160p|\b4k\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxDv = new Regex(@"\b(dolby[ ._-]?vision|dovi|dv)\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxHdr10Plus = new Regex(@"hdr10\+|hdr10plus", RegexOptions.CultureInvariant);
+        private static readonly Regex RxHdr10 = new Regex(@"\bhdr10\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxHdr = new Regex(@"\bhdr\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxH264 = new Regex(@"\bh[ .]?264|x264|\bavc\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxHevc = new Regex(@"\bh[ .]?265|x265|\bhevc\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxEac3 = new Regex(@"\be-?ac-?3|\bddp|\bdd\+", RegexOptions.CultureInvariant);
+        private static readonly Regex RxAac = new Regex(@"\baac", RegexOptions.CultureInvariant);
+        private static readonly Regex RxWebDl = new Regex(@"web[- .]?dl", RegexOptions.CultureInvariant);
+        private static readonly Regex RxBluRay = new Regex(@"blu[- .]?ray|bdrip|bdremux", RegexOptions.CultureInvariant);
+        private static readonly Regex RxWebRip = new Regex(@"web[- .]?rip", RegexOptions.CultureInvariant);
+        private static readonly Regex RxHdtv = new Regex(@"\bhdtv\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxMultiAudio = new Regex(@"\b(dual|multi)[ ._-]*(audio|dub)\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxJapanese = new Regex(@"\b(jpn|japanese)\b", RegexOptions.CultureInvariant);
+        private static readonly Regex RxEngSubs = new Regex(@"\besubs?\b|eng[ ._-]?subs?|english[ ._-]?sub", RegexOptions.CultureInvariant);
+        private static readonly Regex RxMultiSubs = new Regex(@"multi[ ._-]*subs?", RegexOptions.CultureInvariant);
 
         public static string FirstLine(string text) => (text ?? "").Replace("\r", "").Split('\n')[0].Trim();
 
@@ -483,22 +556,22 @@ namespace Ru7100.Core.Ui
             var lower = text.ToLowerInvariant();
             var f = new SourceFacts();
             f.Quality = c.Quality == "4k" ? "4K" : c.Quality == "1080p" ? "1080p" : c.Quality == "720p" ? "720p"
-                : Regex.IsMatch(lower, @"2160p|\b4k\b") ? "4K" : lower.Contains("1080p") ? "1080p" : lower.Contains("720p") ? "720p" : "SD";
-            if (Regex.IsMatch(lower, @"\b(dolby[ ._-]?vision|dovi|dv)\b")) f.Hdr = "DV";
-            else if (Regex.IsMatch(lower, @"hdr10\+|hdr10plus")) f.Hdr = "HDR10+";
-            else if (Regex.IsMatch(lower, @"\bhdr10\b")) f.Hdr = "HDR10";
-            else if (Regex.IsMatch(lower, @"\bhdr\b")) f.Hdr = "HDR";
+                : Rx4k.IsMatch(lower) ? "4K" : lower.Contains("1080p") ? "1080p" : lower.Contains("720p") ? "720p" : "SD";
+            if (RxDv.IsMatch(lower)) f.Hdr = "DV";
+            else if (RxHdr10Plus.IsMatch(lower)) f.Hdr = "HDR10+";
+            else if (RxHdr10.IsMatch(lower)) f.Hdr = "HDR10";
+            else if (RxHdr.IsMatch(lower)) f.Hdr = "HDR";
             var vc = (c.VideoCodec ?? "").ToLowerInvariant();
-            f.VideoCodec = vc == "h264" || Regex.IsMatch(lower, @"\bh[ .]?264|x264|\bavc\b") ? "H.264"
-                : vc == "hevc" || Regex.IsMatch(lower, @"\bh[ .]?265|x265|\bhevc\b") ? "HEVC" : vc == "av1" ? "AV1" : null;
+            f.VideoCodec = vc == "h264" || RxH264.IsMatch(lower) ? "H.264"
+                : vc == "hevc" || RxHevc.IsMatch(lower) ? "HEVC" : vc == "av1" ? "AV1" : null;
             var ac = (c.AudioCodec ?? "").ToLowerInvariant();
             f.AudioCodec = ac == "aac" ? "AAC" : ac == "eac3" ? "DD+" : ac == "ac3" ? "DD" : ac == "dts" ? "DTS" : ac == "flac" ? "FLAC"
                 : ac == "opus" ? "Opus" : ac == "truehd" ? "TrueHD"
-                : Regex.IsMatch(lower, @"\be-?ac-?3|\bddp|\bdd\+") ? "DD+" : Regex.IsMatch(lower, @"\baac") ? "AAC" : null;
+                : RxEac3.IsMatch(lower) ? "DD+" : RxAac.IsMatch(lower) ? "AAC" : null;
             var ch = Channel.Match(text);
             if (ch.Success) f.Channels = ch.Groups[1].Value + "." + ch.Groups[2].Value;
-            f.ReleaseType = Regex.IsMatch(lower, @"web[- .]?dl") ? "WEB-DL" : Regex.IsMatch(lower, @"blu[- .]?ray|bdrip|bdremux") ? "BluRay"
-                : Regex.IsMatch(lower, @"web[- .]?rip") ? "WEBRip" : Regex.IsMatch(lower, @"\bhdtv\b") ? "HDTV" : null;
+            f.ReleaseType = RxWebDl.IsMatch(lower) ? "WEB-DL" : RxBluRay.IsMatch(lower) ? "BluRay"
+                : RxWebRip.IsMatch(lower) ? "WEBRip" : RxHdtv.IsMatch(lower) ? "HDTV" : null;
 
             var audio = new List<string>();
             foreach (Match m in Flag.Matches(text))
@@ -506,39 +579,55 @@ namespace Ru7100.Core.Ui
                 var code = FlagLanguage((char)('A' + (m.Groups[1].Value[0] - '\uDDE6')), (char)('A' + (m.Groups[2].Value[0] - '\uDDE6')));
                 if (code != null && !audio.Contains(code)) audio.Add(code);
             }
-            if (Regex.IsMatch(lower, @"\b(dual|multi)[ ._-]*(audio|dub)\b") && !audio.Contains("MULTI")) audio.Add("MULTI");
-            if (Regex.IsMatch(lower, @"\b(jpn|japanese)\b") && !audio.Contains("JA")) audio.Add("JA");
+            if (RxMultiAudio.IsMatch(lower) && !audio.Contains("MULTI")) audio.Add("MULTI");
+            if (RxJapanese.IsMatch(lower) && !audio.Contains("JA")) audio.Add("JA");
             if (audio.Count == 0 && (anime ? false : c.LanguageTier >= 4)) audio.Add("EN");
 
             var subs = new List<string>();
-            if (Languages.HasPreferredSubtitles && (Languages.SubtitlePattern(Languages.Subtitles).IsMatch(text) || !anime && (c.LanguageTier == 7 || c.LanguageTier == 3))) subs.Add(Languages.Short(Languages.Subtitles));
-            if (Regex.IsMatch(lower, @"\besubs?\b|eng[ ._-]?subs?|english[ ._-]?sub") || !anime && (c.LanguageTier == 6 || c.LanguageTier == 2) || anime && c.LanguageTier >= 4) subs.Add("EN");
-            if (Regex.IsMatch(lower, @"multi[ ._-]*subs?") || !anime && c.LanguageTier == 5) subs.Add("MULTI");
+            if (Languages.HasPreferredSubtitles && (Languages.SubtitlePattern(Languages.Subtitles).IsMatch(text) || !anime && (c.LanguageTier == 7 || c.LanguageTier == 3)))
+            {
+                var prefShort = Languages.Short(Languages.Subtitles);
+                if (!subs.Contains(prefShort)) subs.Add(prefShort);
+            }
+            if (RxEngSubs.IsMatch(lower) || !anime && (c.LanguageTier == 6 || c.LanguageTier == 2) || anime && c.LanguageTier >= 4)
+            {
+                if (!subs.Contains("EN")) subs.Add("EN");
+            }
+            if (RxMultiSubs.IsMatch(lower) || !anime && c.LanguageTier == 5)
+            {
+                if (!subs.Contains("MULTI")) subs.Add("MULTI");
+            }
             f.AudioLanguages = audio;
-            f.SubtitleLanguages = subs.Distinct().ToList();
+            f.SubtitleLanguages = subs;
             return f;
         }
 
         private static string FlagLanguage(char a, char b)
         {
-            switch ("" + a + b)
+            switch ((a << 8) | b)
             {
-                case "GB": case "US": case "AU": case "CA": return "EN";
-                case "JP": return "JA";
-                case "IT": return "IT";
-                case "ES": case "MX": return "ES";
-                case "FR": return "FR";
-                case "DE": return "DE";
-                case "RU": return "RU";
-                case "UA": return "UK";
-                case "KR": return "KO";
-                case "CN": case "TW": return "ZH";
-                case "IN": return "HI";
-                case "PT": case "BR": return "PT";
-                case "PL": return "PL";
-                case "TR": return "TR";
-                case "NL": return "NL";
-                default: return "" + a + b;
+                case ('G' << 8) | 'B':
+                case ('U' << 8) | 'S':
+                case ('A' << 8) | 'U':
+                case ('C' << 8) | 'A': return "EN";
+                case ('J' << 8) | 'P': return "JA";
+                case ('I' << 8) | 'T': return "IT";
+                case ('E' << 8) | 'S':
+                case ('M' << 8) | 'X': return "ES";
+                case ('F' << 8) | 'R': return "FR";
+                case ('D' << 8) | 'E': return "DE";
+                case ('R' << 8) | 'U': return "RU";
+                case ('U' << 8) | 'A': return "UK";
+                case ('K' << 8) | 'R': return "KO";
+                case ('C' << 8) | 'N':
+                case ('T' << 8) | 'W': return "ZH";
+                case ('I' << 8) | 'N': return "HI";
+                case ('P' << 8) | 'T':
+                case ('B' << 8) | 'R': return "PT";
+                case ('P' << 8) | 'L': return "PL";
+                case ('T' << 8) | 'R': return "TR";
+                case ('N' << 8) | 'L': return "NL";
+                default: return new string(new[] { a, b });
             }
         }
     }

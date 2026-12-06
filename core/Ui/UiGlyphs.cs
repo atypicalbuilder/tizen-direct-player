@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
@@ -122,6 +123,46 @@ namespace Ru7100.Core.Ui
             [Binge] = new[] { Poly(3, 5.6, 11, 12, 3, 18.4), Poly(11, 5.6, 19, 12, 11, 18.4), Rect(19.4, 5.6, 2.2, 12.8, 1.1) }
         };
 
+        private static readonly Dictionary<string, string> NameToUrl = BuildNameToUrl();
+        private static readonly Dictionary<string, string> UrlToName = BuildUrlToName();
+        private static readonly ConcurrentDictionary<long, string> ShadowUrls = new ConcurrentDictionary<long, string>();
+        internal static readonly string[] LogoNames = BuildLogoNames();
+        internal static readonly string[] NonLogoNames = BuildNonLogoNames();
+
+        private static Dictionary<string, string> BuildNameToUrl()
+        {
+            var map = new Dictionary<string, string>(Shapes.Count, StringComparer.Ordinal);
+            foreach (var name in Shapes.Keys)
+                map[name] = GlyphScheme + name;
+            return map;
+        }
+
+        private static Dictionary<string, string> BuildUrlToName()
+        {
+            var map = new Dictionary<string, string>(Shapes.Count, StringComparer.Ordinal);
+            foreach (var name in Shapes.Keys)
+                map[GlyphScheme + name] = name;
+            return map;
+        }
+
+        private static string[] BuildLogoNames()
+        {
+            var list = new List<string>(8);
+            foreach (var name in Shapes.Keys)
+                if (IsLogo(name))
+                    list.Add(name);
+            return list.ToArray();
+        }
+
+        private static string[] BuildNonLogoNames()
+        {
+            var list = new List<string>(Shapes.Count);
+            foreach (var name in Shapes.Keys)
+                if (!IsLogo(name))
+                    list.Add(name);
+            return list.ToArray();
+        }
+
         public static IEnumerable<string> Names => Shapes.Keys;
 
         /// Raster size for the TV's glyph PNG: icons at 96 px; the logo parts at 192 px, because the launch intro shows
@@ -132,7 +173,7 @@ namespace Ru7100.Core.Ui
         /// Logo parts first, so the launch intro has them before anything else is generated (UiAssets.Prewarm).
         public static bool IsLogo(string name) => RasterSize(name) > 96;
 
-        public static string Url(string name) => GlyphScheme + name;
+        public static string Url(string name) => name != null && NameToUrl.TryGetValue(name, out var cached) ? cached : GlyphScheme + name;
 
         /// The glyph a mirrored (right-to-left) layout draws instead: the left and right chevrons swap. Media glyphs
         /// (play, rewind, next...) keep tape direction and the logo keeps its shape. Returns `name` itself otherwise.
@@ -140,20 +181,78 @@ namespace Ru7100.Core.Ui
 
         public static bool IsGlyph(string url, out string name)
         {
-            name = url != null && url.StartsWith(GlyphScheme, StringComparison.Ordinal) ? url.Substring(GlyphScheme.Length) : null;
-            return name != null && Shapes.ContainsKey(name);
+            if (url != null && url.Length > GlyphScheme.Length && url[0] == 'g' && UrlToName.TryGetValue(url, out name))
+                return true;
+            name = null;
+            return false;
         }
 
-        public static string ShadowUrl(int radius, int spread) => ShadowScheme + radius.ToString(CultureInfo.InvariantCulture) + ":" + spread.ToString(CultureInfo.InvariantCulture);
+        private const string ShadowCardUrl = "shadow:14:48";
+        private const string ShadowPanelUrl = "shadow:16:48";
+        private const string ShadowToastUrl = "shadow:44:32";
+        private const string ShadowIntroUrl = "shadow:0:440";
+
+        public static string ShadowUrl(int radius, int spread)
+        {
+            if (spread == UiTheme.ShadowSpread)
+            {
+                if (radius == UiTheme.RadiusCard) return ShadowCardUrl;
+                if (radius == UiTheme.RadiusPanel) return ShadowPanelUrl;
+            }
+            else if (radius == 44 && spread == 32) return ShadowToastUrl;
+            else if (radius == 0 && spread == 440) return ShadowIntroUrl;
+            var key = ((long)radius << 32) | (uint)spread;
+            if (ShadowUrls.TryGetValue(key, out var cached))
+                return cached;
+            var built = ShadowScheme + radius.ToString(CultureInfo.InvariantCulture) + ":" + spread.ToString(CultureInfo.InvariantCulture);
+            if (ShadowUrls.Count < 128)
+                ShadowUrls[key] = built;
+            return built;
+        }
 
         public static bool IsShadow(string url, out int radius, out int spread)
         {
             radius = spread = 0;
-            if (url == null || !url.StartsWith(ShadowScheme, StringComparison.Ordinal))
+            if (url == null || url.Length < ShadowScheme.Length + 3 || url[0] != 's' || !url.StartsWith(ShadowScheme, StringComparison.Ordinal))
                 return false;
-            var parts = url.Substring(ShadowScheme.Length).Split(':');
-            return parts.Length == 2 && int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out radius)
-                && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out spread);
+            var colon = url.IndexOf(':', ShadowScheme.Length);
+            if (colon < 0 || url.IndexOf(':', colon + 1) >= 0)
+                return false;
+            return TryParseIntSlice(url, ShadowScheme.Length, colon, out radius)
+                && TryParseIntSlice(url, colon + 1, url.Length, out spread);
+        }
+
+        private static bool TryParseIntSlice(string s, int start, int end, out int value)
+        {
+            value = 0;
+            while (start < end && char.IsWhiteSpace(s[start])) start++;
+            while (end > start && char.IsWhiteSpace(s[end - 1])) end--;
+            if (start >= end)
+                return false;
+            var neg = false;
+            if (s[start] == '-') { neg = true; start++; }
+            else if (s[start] == '+') { start++; }
+            if (start >= end)
+                return false;
+            long acc = 0;
+            for (var i = start; i < end; i++)
+            {
+                var d = (uint)(s[i] - '0');
+                if (d > 9u)
+                    return false;
+                acc = acc * 10 + d;
+                if (acc > 2147483648L)
+                    return false;
+            }
+            if (neg)
+            {
+                value = (int)(-acc);
+                return true;
+            }
+            if (acc > int.MaxValue)
+                return false;
+            value = (int)acc;
+            return true;
         }
 
         /// A glyph in a size x size box, tinted `color`. Colour changes (focus) re-tint the same image.

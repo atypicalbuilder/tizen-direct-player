@@ -200,9 +200,37 @@ namespace Ru7100.Core.Ui
                 var target = track.Target;
                 double tx = target.X, ty = target.Y, tw = target.W, th = target.H, to = track.Exiting ? 0 : target.Opacity;
                 var t = track.DurationMs <= 0 ? 1 : Math.Min(1, (now - track.StartMs) / (double)track.DurationMs);
-                if (t >= 1 && !track.Exiting && track.EmittedFor == target)
+                if (t >= 1)
                 {
-                    frame.Nodes.Add(track.Emitted);   // at rest since the last frame
+                    if (track.Exiting)
+                    {
+                        gone.Add(key);
+                        continue;
+                    }
+                    if (track.EmittedFor == target)
+                    {
+                        frame.Nodes.Add(track.Emitted);   // at rest since the last frame
+                        continue;
+                    }
+                    track.X = tx;
+                    track.Y = ty;
+                    track.W = tw;
+                    track.H = th;
+                    track.Opacity = to;
+                    if (target.W >= 0 && target.H >= 0 && to >= 0 && to <= 1 && Math.Round(to, 3) == to)
+                    {
+                        track.Emitted = target;
+                        track.EmittedFor = target;
+                        frame.Nodes.Add(target);
+                        continue;
+                    }
+                    var settled = target.Clone();
+                    settled.W = Math.Max(0, target.W);
+                    settled.H = Math.Max(0, target.H);
+                    settled.Opacity = Math.Round(Math.Max(0, Math.Min(1, to)), 3);
+                    track.Emitted = settled;
+                    track.EmittedFor = target;
+                    frame.Nodes.Add(settled);
                     continue;
                 }
                 // Two curves: things that travel or scale use the move curve; fades ease out when appearing and
@@ -214,16 +242,10 @@ namespace Ru7100.Core.Ui
                 track.W = track.FromW + (tw - track.FromW) * e;
                 track.H = track.FromH + (th - track.FromH) * e;
                 track.Opacity = track.FromOpacity + (to - track.FromOpacity) * fade;
-                if (t < 1)
-                    animating = true;
-                else if (track.Exiting)
-                {
-                    gone.Add(key);
-                    continue;
-                }
+                animating = true;
                 var node = target.Clone();
                 track.Emitted = node;
-                track.EmittedFor = t >= 1 ? target : null;
+                track.EmittedFor = null;
                 node.X = (int)Math.Round(track.X);
                 node.Y = (int)Math.Round(track.Y);
                 node.W = Math.Max(0, (int)Math.Round(track.W));
@@ -233,10 +255,16 @@ namespace Ru7100.Core.Ui
             }
             if (gone.Count > 0)
             {
-                var done = new HashSet<string>(gone);
-                foreach (var key in gone)
-                    tracks.Remove(key);
-                order.RemoveAll(done.Contains);   // one pass, not one search per finished node
+                for (var i = 0; i < gone.Count; i++)
+                    tracks.Remove(gone[i]);
+                var write = 0;
+                for (var i = 0; i < order.Count; i++)
+                {
+                    var k = order[i];
+                    if (tracks.ContainsKey(k))
+                        order[write++] = k;
+                }
+                order.RemoveRange(write, order.Count - write);
             }
             IsAnimating = animating;
             return frame;

@@ -1,8 +1,10 @@
 using System;
 using Ru7100.Core.Playback;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 
 namespace Ru7100.Core.Ui
 {
@@ -46,11 +48,19 @@ namespace Ru7100.Core.Ui
         {
             if (meta == null)
                 return false;
-            var genres = meta.Genres ?? Array.Empty<string>();
-            if (genres.Any(g => string.Equals(g, "Anime", StringComparison.OrdinalIgnoreCase)))
-                return true;
-            return genres.Any(g => string.Equals(g, "Animation", StringComparison.OrdinalIgnoreCase))
-                && (meta.Country ?? "").IndexOf("Japan", StringComparison.OrdinalIgnoreCase) >= 0;
+            var genres = meta.Genres;
+            if (genres == null || genres.Count == 0)
+                return false;
+            var animation = false;
+            for (var i = 0; i < genres.Count; i++)
+            {
+                var g = genres[i];
+                if (string.Equals(g, "Anime", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (!animation && string.Equals(g, "Animation", StringComparison.OrdinalIgnoreCase))
+                    animation = true;
+            }
+            return animation && (meta.Country ?? "").IndexOf("Japan", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         public static string LanguageTier(int tier, bool anime)
@@ -149,15 +159,31 @@ namespace Ru7100.Core.Ui
         /// True for the card-sized art of CardArtFor (not an episode still or an add-on's own image).
         public static bool IsCardArt(string url) => url != null && url.StartsWith("https://images.metahub.space/background/small/", StringComparison.Ordinal);
 
+        private static readonly ConcurrentDictionary<string, string> CardPosterCache = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        private static readonly ConcurrentDictionary<(string Url, int Wanted), string> ArtWidthCache = new ConcurrentDictionary<(string, int), string>();
+
         /// A poster URL at card size: metahub's 300x450 "small" for cards drawn at 288x432 (its "medium" is 500x750,
         /// nearly three times the pixels to decode). Other hosts are returned unchanged.
         public static string CardPoster(string url)
         {
             if (url == null)
                 return null;
-            if (url.IndexOf("metahub.space/poster/", StringComparison.Ordinal) < 0)
+            var idx = url.IndexOf("metahub.space/poster/", StringComparison.Ordinal);
+            if (idx < 0)
                 return ArtAtWidth(url, PosterCardW);   // TMDB posters: w342 (a focused card is ~305 px wide)
-            return url.Replace("/poster/medium/", "/poster/small/").Replace("/poster/large/", "/poster/small/");
+            if (url.IndexOf("/poster/small/", idx, StringComparison.Ordinal) >= 0)
+                return url;
+            if (CardPosterCache.TryGetValue(url, out var cached))
+                return cached;
+            var result = url.IndexOf("/poster/medium/", idx, StringComparison.Ordinal) >= 0
+                ? url.Replace("/poster/medium/", "/poster/small/")
+                : url.IndexOf("/poster/large/", idx, StringComparison.Ordinal) >= 0
+                    ? url.Replace("/poster/large/", "/poster/small/")
+                    : url;
+            if (CardPosterCache.Count >= 512)
+                CardPosterCache.Clear();
+            CardPosterCache[url] = result;
+            return result;
         }
 
         /// Widest a poster card is drawn (focused, grown).
@@ -193,16 +219,23 @@ namespace Ru7100.Core.Ui
             }
             else
                 return url;
-            if (end - at < 2 || url[at] != 'w' || !int.TryParse(url.Substring(at + 1, end - at - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var current))
-                return url;
             var wanted = ServedWidths[ServedWidths.Length - 1];
-            foreach (var width in ServedWidths)
-                if (width >= slotW)
+            for (var i = 0; i < ServedWidths.Length; i++)
+                if (ServedWidths[i] >= slotW)
                 {
-                    wanted = width;
+                    wanted = ServedWidths[i];
                     break;
                 }
-            return wanted >= current ? url : url.Substring(0, at) + "w" + wanted.ToString(CultureInfo.InvariantCulture) + url.Substring(end);
+            var cacheKey = (url, wanted);
+            if (ArtWidthCache.TryGetValue(cacheKey, out var cached))
+                return cached;
+            if (end - at < 2 || url[at] != 'w' || !int.TryParse(url.Substring(at + 1, end - at - 1), NumberStyles.None, CultureInfo.InvariantCulture, out var current))
+                return url;
+            var result = wanted >= current ? url : url.Substring(0, at) + "w" + wanted.ToString(CultureInfo.InvariantCulture) + url.Substring(end);
+            if (ArtWidthCache.Count >= 512)
+                ArtWidthCache.Clear();
+            ArtWidthCache[cacheKey] = result;
+            return result;
         }
 
         public static string LogoFor(string id) =>
@@ -291,8 +324,150 @@ namespace Ru7100.Core.Ui
         }
 
         /// Parts joined by a dot. In a right-to-left UI each part is bidi-wrapped, so "2008–2013" or "1h 5m" keep their order.
-        public static string Facts(params string[] parts) =>
-            string.Join("  ·  ", parts.Where(p => !string.IsNullOrEmpty(p)).Select(p => Tr.Rtl ? UiBidi.Wrap(p, true) : p));
+        public static string Facts(string a, string b) => FactsJoin("  ·  ", a, b);
+        public static string Facts(string a, string b, string c) => FactsJoin("  ·  ", a, b, c);
+        public static string Facts(string a, string b, string c, string d) => FactsJoin("  ·  ", a, b, c, d);
+        public static string Facts(string a, string b, string c, string d, string e) => FactsJoin("  ·  ", a, b, c, d, e);
+        public static string Facts(string a, string b, string c, string d, string e, string f) => FactsJoin("  ·  ", a, b, c, d, e, f);
+        public static string Facts(params string[] parts) => FactsJoinArray("  ·  ", parts);
+
+        private static string WrapFact(string part) => Tr.Rtl ? UiBidi.Wrap(part, true) : part;
+
+        public static string FactsJoin(string sep, string a, string b)
+        {
+            var hasA = !string.IsNullOrEmpty(a);
+            var hasB = !string.IsNullOrEmpty(b);
+            if (hasA && hasB) return WrapFact(a) + sep + WrapFact(b);
+            return hasA ? WrapFact(a) : hasB ? WrapFact(b) : "";
+        }
+
+        public static string FactsJoin(string sep, string a, string b, string c)
+        {
+            var hasA = !string.IsNullOrEmpty(a);
+            var hasB = !string.IsNullOrEmpty(b);
+            var hasC = !string.IsNullOrEmpty(c);
+            if (hasA && hasB && hasC) return WrapFact(a) + sep + WrapFact(b) + sep + WrapFact(c);
+            if (hasA && hasB) return WrapFact(a) + sep + WrapFact(b);
+            if (hasA && hasC) return WrapFact(a) + sep + WrapFact(c);
+            if (hasB && hasC) return WrapFact(b) + sep + WrapFact(c);
+            return hasA ? WrapFact(a) : hasB ? WrapFact(b) : hasC ? WrapFact(c) : "";
+        }
+
+        public static string FactsJoin(string sep, string a, string b, string c, string d)
+        {
+            var sb = new StringBuilder(64);
+            AppendPart(sb, sep, a);
+            AppendPart(sb, sep, b);
+            AppendPart(sb, sep, c);
+            AppendPart(sb, sep, d);
+            return sb.ToString();
+        }
+
+        public static string FactsJoin(string sep, string a, string b, string c, string d, string e)
+        {
+            var sb = new StringBuilder(80);
+            AppendPart(sb, sep, a);
+            AppendPart(sb, sep, b);
+            AppendPart(sb, sep, c);
+            AppendPart(sb, sep, d);
+            AppendPart(sb, sep, e);
+            return sb.ToString();
+        }
+
+        public static string FactsJoin(string sep, string a, string b, string c, string d, string e, string f)
+        {
+            var sb = new StringBuilder(96);
+            AppendPart(sb, sep, a);
+            AppendPart(sb, sep, b);
+            AppendPart(sb, sep, c);
+            AppendPart(sb, sep, d);
+            AppendPart(sb, sep, e);
+            AppendPart(sb, sep, f);
+            return sb.ToString();
+        }
+
+        private static string FactsJoinArray(string sep, string[] parts)
+        {
+            if (parts == null || parts.Length == 0)
+                return "";
+            string first = null;
+            StringBuilder sb = null;
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var p = parts[i];
+                if (string.IsNullOrEmpty(p))
+                    continue;
+                p = WrapFact(p);
+                if (first == null)
+                    first = p;
+                else
+                {
+                    if (sb == null)
+                    {
+                        sb = new StringBuilder(64);
+                        sb.Append(first);
+                    }
+                    sb.Append(sep).Append(p);
+                }
+            }
+            return sb != null ? sb.ToString() : first ?? "";
+        }
+
+        private static void AppendPart(StringBuilder sb, string sep, string part)
+        {
+            if (string.IsNullOrEmpty(part))
+                return;
+            if (sb.Length > 0)
+                sb.Append(sep);
+            sb.Append(WrapFact(part));
+        }
+
+        /// Joins up to `max` items from `items` with `sep` (zero LINQ).
+        public static string JoinTake(string sep, IReadOnlyList<string> items, int max)
+        {
+            if (items == null || items.Count == 0 || max <= 0)
+                return "";
+            var count = Math.Min(items.Count, max);
+            if (count == 1) return items[0] ?? "";
+            if (count == 2) return (items[0] ?? "") + sep + (items[1] ?? "");
+            if (count == 3) return (items[0] ?? "") + sep + (items[1] ?? "") + sep + (items[2] ?? "");
+            var sb = new StringBuilder(64);
+            for (var i = 0; i < count; i++)
+            {
+                if (i > 0) sb.Append(sep);
+                sb.Append(items[i]);
+            }
+            return sb.ToString();
+        }
+
+        /// Joins non-empty entries among the first `max` items of `items` with `sep` (zero LINQ, RTL bidi-safe).
+        public static string JoinNonEmpty(string sep, IReadOnlyList<string> items, int max)
+        {
+            if (items == null || items.Count == 0 || max <= 0)
+                return "";
+            var count = Math.Min(items.Count, max);
+            string first = null;
+            StringBuilder sb = null;
+            for (var i = 0; i < count; i++)
+            {
+                var p = items[i];
+                if (string.IsNullOrEmpty(p))
+                    continue;
+                p = WrapFact(p);
+                if (first == null)
+                    first = p;
+                else
+                {
+                    if (sb == null)
+                    {
+                        sb = new StringBuilder(64);
+                        sb.Append(first);
+                    }
+                    sb.Append(sep).Append(p);
+                }
+            }
+            return sb != null ? sb.ToString() : first ?? "";
+        }
 
         public static IEnumerable<string> Lines(string text) =>
             (text ?? "").Split(LineBreaks, StringSplitOptions.None).Where(l => l.Length > 0);

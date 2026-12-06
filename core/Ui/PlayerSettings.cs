@@ -40,7 +40,16 @@ namespace Ru7100.Core.Ui
         public bool RaiseWithOverlay { get; set; } = true;
         public bool Bold { get; set; }
 
-        public string ColorName => Colors.FirstOrDefault(c => string.Equals(c.Value, TextColor, StringComparison.OrdinalIgnoreCase)).Key ?? TextColor;
+        public string ColorName
+        {
+            get
+            {
+                for (var i = 0; i < Colors.Count; i++)
+                    if (string.Equals(Colors[i].Value, TextColor, StringComparison.OrdinalIgnoreCase))
+                        return Colors[i].Key;
+                return TextColor;
+            }
+        }
 
         public SubtitleStyle Clone() => (SubtitleStyle)MemberwiseClone();
 
@@ -96,18 +105,19 @@ namespace Ru7100.Core.Ui
 
         private readonly IKeyValueStore store;
         private readonly object gate = new object();
-        private SubtitleStyle style = new SubtitleStyle();
+        private volatile SubtitleStyle style = new SubtitleStyle();
         private Dictionary<string, TrackPreference> perShow = new Dictionary<string, TrackPreference>();
+        private volatile int tracksVersion;
         private Task lastWrite = Task.CompletedTask;
 
         public PlayerSettings(IKeyValueStore store = null) => this.store = store;
 
         public event EventHandler Changed;
 
-        public SubtitleStyle SubtitleStyle
-        {
-            get { lock (gate) return style.Clone(); }
-        }
+        /// Immutable snapshot reference swapped atomically on writes (lock-free, zero-clone read).
+        public SubtitleStyle SubtitleStyle => style;
+
+        internal int TracksVersion => tracksVersion;
 
         /// Reduced motion: no animated focus, scrolling or transitions (UiAnimator jumps).
         public bool ReducedMotion { get; private set; }
@@ -244,6 +254,7 @@ namespace Ru7100.Core.Ui
                 {
                     perShow = new Dictionary<string, TrackPreference>();
                 }
+                tracksVersion++;
             }
             Changed?.Invoke(this, EventArgs.Empty);
         }
@@ -253,8 +264,9 @@ namespace Ru7100.Core.Ui
             string json;
             lock (gate)
             {
-                style = (value ?? new SubtitleStyle()).Normalized();
-                json = JsonConvert.SerializeObject(style);
+                var next = (value ?? new SubtitleStyle()).Normalized();
+                style = next;
+                json = JsonConvert.SerializeObject(next);
             }
             Persist(StyleKey, json);
             Changed?.Invoke(this, EventArgs.Empty);
@@ -262,7 +274,7 @@ namespace Ru7100.Core.Ui
 
         public void UpdateSubtitleStyle(Action<SubtitleStyle> change)
         {
-            var copy = SubtitleStyle;
+            var copy = style.Clone();
             change(copy);
             SetSubtitleStyle(copy);
         }
@@ -305,6 +317,7 @@ namespace Ru7100.Core.Ui
                     pref.AudioLanguage = audioLanguage;
                 if (subtitleLanguage != null)
                     pref.SubtitleLanguage = subtitleLanguage;
+                tracksVersion++;
                 json = JsonConvert.SerializeObject(perShow);
             }
             Persist(TracksKey, json);

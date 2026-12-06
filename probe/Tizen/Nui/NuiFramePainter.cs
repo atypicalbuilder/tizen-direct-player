@@ -23,6 +23,49 @@ namespace Ru7100.TvUi
     {
         private enum ViewRole { Box, RoundedBox, Gradient, Image, Text, Hole }
 
+        private struct CachedColor
+        {
+            public float R, G, B, A;
+            public Color Native;
+        }
+
+        private readonly struct VisualKey : IEquatable<VisualKey>
+        {
+            public readonly byte Kind; // 1=RoundedBox, 2=CornerOverlay, 3=Shadow, 4=Glyph, 5=Gradient
+            public readonly int A;
+            public readonly int B;
+            public readonly string Path;
+            public readonly string ColorHex;
+
+            public VisualKey(byte kind, int a, int b, string path, string colorHex)
+            {
+                Kind = kind;
+                A = a;
+                B = b;
+                Path = path;
+                ColorHex = colorHex;
+            }
+
+            public bool Equals(VisualKey other) =>
+                Kind == other.Kind && A == other.A && B == other.B
+                && string.Equals(Path, other.Path, StringComparison.Ordinal)
+                && string.Equals(ColorHex, other.ColorHex, StringComparison.Ordinal);
+
+            public override bool Equals(object obj) => obj is VisualKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    var h = (Kind * 397) ^ A;
+                    h = (h * 397) ^ B;
+                    h = (h * 397) ^ (Path != null ? StringComparer.Ordinal.GetHashCode(Path) : 0);
+                    h = (h * 397) ^ (ColorHex != null ? StringComparer.Ordinal.GetHashCode(ColorHex) : 0);
+                    return h;
+                }
+            }
+        }
+
         private sealed class Entry
         {
             public string Key;
@@ -31,30 +74,38 @@ namespace Ru7100.TvUi
             public UiNode Applied;
             public UiNode Node;
             public bool Fresh = true;
+            public bool OverlayFresh;
             public bool Parked;
             public bool Exiting;
             public bool Visible;
             public bool Occluded;
             public bool ResourcePending;
             public bool CountedPending;
+            public long ResourceDeadlineMs;
             public int LoadGeneration;
             public string ImageUrl;
             public string LocalPath;
             public bool? Loaded;
             public int ImageW, ImageH;
             public PixelRect? Opaque;
+            public bool HasPixelArea;
+            public float AreaX, AreaY, AreaW, AreaH;
             /// Target geometry/opacity currently animated toward (or settled at).
             public float TargetX, TargetY, TargetW, TargetH, TargetAlpha = 1f;
             /// Which properties are currently mid-flight in batchAnim (so an interruption resumes them cleanly).
             public bool AnimPos, AnimSize, AnimAlpha;
             /// Monotonic ms when this entry's current GPU animation completes (<= now means settled).
             public long FinishAtMs;
+            /// Paint serial stamp when this entry was handled in the current Paint() call.
+            public int AnimPaintId;
             /// Optional 1-object hollow 9-patch corner overlay for rounded images.
             public View CornerOverlay;
+            public bool CornerOverlayVisible;
             public int CornerRadius;
             public string CornerColor;
-            public int SiblingOrder = -1;
-            public int OverlaySiblingOrder = -1;
+            /// Stored delegate so DestroyView can unsubscribe ResourceReady and release native callback handles.
+            public EventHandler<ImageView.ResourceReadyEventArgs> ResourceReadyHandler;
+            public int ZOrder = -1;
             /// True when this TextLabel last rendered rich markup (UiNode.Runs), so reusing it as plain text resets markup/underline/spacing.
             public bool WasRichText;
         }
@@ -64,6 +115,8 @@ namespace Ru7100.TvUi
         private const int ParkedPictureLimit = 36;
         private const int ScreenTransitionMs = UiAnimator.ScreenTransitionMs;
         private const int ScreenSlidePx = UiAnimator.ScreenSlidePx;
+        private const int ResourceTimeoutMs = 1200;
+        private const int DeferredDisposeDelayMs = 150;
 
         private readonly Window window;
         private readonly View stage;
@@ -74,7 +127,10 @@ namespace Ru7100.TvUi
         private readonly Ru7100Probe.TizenPlayerBackend mainPlayer;
         /// Letterbox bars for the player screen (children of the background view, so always under every node).
         private View barA, barB;
+        private int lastVideoW = -1, lastVideoH = -1;
         private string lastLetterbox;
+        private bool letterboxVisible;
+        private bool backgroundVisible;
         private readonly Action<Action> post;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly Stopwatch clock = Stopwatch.StartNew();
@@ -83,13 +139,25 @@ namespace Ru7100.TvUi
         private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, Entry>>> parked = new Dictionary<string, LinkedListNode<KeyValuePair<string, Entry>>>();
         private readonly LinkedList<KeyValuePair<string, Entry>> parkOrder = new LinkedList<KeyValuePair<string, Entry>>();
         private readonly HashSet<string> seenKeys = new HashSet<string>();
+        private readonly HashSet<string> restacked = new HashSet<string>();
+        private readonly List<View> stageOrder = new List<View>(256);
         private readonly List<string> departed = new List<string>();
         private readonly HashSet<string> coveredKeys = new HashSet<string>();
-        private readonly List<Entry> exitingEntries = new List<Entry>();
-        private readonly List<Entry> hideOnBatchEnd = new List<Entry>();
-        private readonly ConcurrentDictionary<string, string> fittedLogos = new ConcurrentDictionary<string, string>();
+        private readonly List<UiNode> deferredNodes = new List<UiNode>(8);
+        private readonly List<Entry> pendingResourceEntries = new List<Entry>(16);
+        private readonly Queue<(View View, long ReadyAtMs)> disposeQueue = new Queue<(View, long)>(32);
+
+        private readonly ConcurrentDictionary<string, Lazy<string>> fittedLogos = new ConcurrentDictionary<string, Lazy<string>>();
         private readonly ConcurrentDictionary<string, (int W, int H)> imageSizes = new ConcurrentDictionary<string, (int W, int H)>();
-        private readonly Dictionary<string, Color> colorCache = new Dictionary<string, Color>(64);
+        private readonly Dictionary<string, CachedColor> colorCache = new Dictionary<string, CachedColor>(64);
+        private readonly Dictionary<VisualKey, PropertyMap> visualMapCache = new Dictionary<VisualKey, PropertyMap>(64);
+        private readonly Dictionary<string, PropertyMap> strokeMapCache = new Dictionary<string, PropertyMap>(8);
+        private readonly Dictionary<int, PropertyMap> subtitleOutlineCache = new Dictionary<int, PropertyMap>(8);
+
+        // Cached Color constants (disposed in Dispose()).
+        private readonly Color colorTransparent;
+        private readonly Color colorWhite;
+        private readonly Color colorBlack;
 
         // Cached TextLabel PropertyMaps so text updates don't allocate native SWIG maps per node.
         private readonly PropertyMap boldStyle;
@@ -108,18 +176,35 @@ namespace Ru7100.TvUi
         private int parkedPictures;
         private int pendingImages;
 
+        /// Deferred hero:bg:* load while rapidly scrolling (fired on MaintenanceTick once focus rests).
+        private Entry deferredHeroEntry;
+        private UiNode deferredHeroNode;
+        private string deferredHeroUrl;
+
         /// Single reusable GPU animation driving all currently-moving views in lockstep (never disposed in Finished).
         private readonly Animation batchAnim;
         private bool batchRunning;
+        private bool batchDirty;
         private long batchFinishAtMs;
         private int batchGeneration;
-        private Entry[] pendingPark;
-        private Entry[] pendingHide;
+        private int batchFinishedGen = -1;
+        private int paintSerial;
+        private bool batchPreparedThisPaint;
+        private bool batchCancelledThisPaint;
+        private bool batchHasNewAnim;
+        private int batchDuration;
+        private List<Entry> activeAnimEntries = new List<Entry>(64);
+        private List<Entry> prevAnimEntries = new List<Entry>(64);
+        private List<Entry> exitingEntries = new List<Entry>(16);
+        private List<Entry> pendingParkList = new List<Entry>(16);
+        private List<Entry> hideOnBatchEnd = new List<Entry>(16);
+        private List<Entry> pendingHideList = new List<Entry>(16);
 
         /// Dedicated reusable GPU animation for smooth hero:bg crossfades (keeps outgoing backdrop solid underneath
         /// until the incoming 1080p backdrop finishes decoding, then dissolves cleanly on top with zero blank flash).
         private readonly Animation heroFadeAnim;
         private bool heroFadeRunning;
+        private Entry heroFadeTarget;
         private Entry heldHeroBg;
         private string activeHeroBgKey;
 
@@ -143,41 +228,143 @@ namespace Ru7100.TvUi
             this.trailers = trailers ?? new StillImageTrailerPlayer();
             this.mainPlayer = mainPlayer;
 
+            colorTransparent = new Color(0f, 0f, 0f, 0f);
+            colorWhite = new Color(1f, 1f, 1f, 1f);
+            colorBlack = new Color(0f, 0f, 0f, 1f);
+
             boldStyle = new PropertyMap();
-            boldStyle.Add("weight", new PropertyValue("bold"));
-            boldStyle.Add("slant", new PropertyValue("normal"));
+            using (var v = new PropertyValue("bold")) boldStyle.Add("weight", v);
+            using (var v = new PropertyValue("normal")) boldStyle.Add("slant", v);
             regularStyle = new PropertyMap();
-            regularStyle.Add("weight", new PropertyValue("regular"));
-            regularStyle.Add("slant", new PropertyValue("normal"));
+            using (var v = new PropertyValue("regular")) regularStyle.Add("weight", v);
+            using (var v = new PropertyValue("normal")) regularStyle.Add("slant", v);
             italicStyle = new PropertyMap();
-            italicStyle.Add("weight", new PropertyValue("regular"));
-            italicStyle.Add("slant", new PropertyValue("italic"));
+            using (var v = new PropertyValue("regular")) italicStyle.Add("weight", v);
+            using (var v = new PropertyValue("italic")) italicStyle.Add("slant", v);
             boldItalicStyle = new PropertyMap();
-            boldItalicStyle.Add("weight", new PropertyValue("bold"));
-            boldItalicStyle.Add("slant", new PropertyValue("italic"));
+            using (var v = new PropertyValue("bold")) boldItalicStyle.Add("weight", v);
+            using (var v = new PropertyValue("italic")) boldItalicStyle.Add("slant", v);
             subtitleOutline = new PropertyMap();
-            subtitleOutline.Add("color", new PropertyValue(new Color(0f, 0f, 0f, 1f)));
-            subtitleOutline.Add("width", new PropertyValue(2.5f));
+            using (var vc = new PropertyValue(colorBlack)) subtitleOutline.Add("color", vc);
+            using (var vw = new PropertyValue(2.5f)) subtitleOutline.Add("width", vw);
             subtitleShadow = new PropertyMap();
-            subtitleShadow.Add("color", new PropertyValue(new Color(0f, 0f, 0f, 0.85f)));
-            subtitleShadow.Add("offset", new PropertyValue(new Vector2(0f, 3f)));
-            subtitleShadow.Add("blurRadius", new PropertyValue(6f));
+            using (var sc = new Color(0f, 0f, 0f, 0.85f))
+            using (var vc = new PropertyValue(sc))
+                subtitleShadow.Add("color", vc);
+            using (var so = new Vector2(0f, 3f))
+            using (var vo = new PropertyValue(so))
+                subtitleShadow.Add("offset", vo);
+            using (var sb = new PropertyValue(6f))
+                subtitleShadow.Add("blurRadius", sb);
             emptyMap = new PropertyMap();
 
             stage = MakeBaseView(0, 0, UiFrame.Width, UiFrame.Height);
             stage.Name = "stage";
             window.Add(stage);
 
+            // Background sits permanently at stage index 0 (never moved). Hidden during normal browsing because
+            // window.BackgroundColor already clears the 1080p framebuffer for free on tile-based Mali GPUs; shown
+            // only for video-hole / card-hole / letterbox bars.
             background = MakeBaseView(0, 0, UiFrame.Width, UiFrame.Height);
             background.Name = "background";
-            background.BackgroundColor = ParseColor(UiTheme.Background);
-            AddToStage(background);
+            background.Hide();
+            backgroundVisible = false;
+            StageAdd(background);
 
             batchAnim = new Animation(1);
             batchAnim.Finished += OnBatchFinished;
 
             heroFadeAnim = new Animation(1);
             heroFadeAnim.Finished += OnHeroFadeFinished;
+        }
+
+        /// True while the user is rapidly navigating (key repeat / fast flicks): defers 1080p hero:bg:* loads
+        /// until focus rests so GPU texture uploads don't stall 60Hz card scrolling.
+        public Func<bool> IsRapidNavigating { get; set; }
+
+        public bool ReducedMotion { get; set; }
+        public int ObjectCount => entries.Count;
+        public int PendingImages => Volatile.Read(ref pendingImages);
+        public bool IsAnimating => batchRunning && clock.ElapsedMilliseconds < batchFinishAtMs;
+
+        /// Called periodically on the NUI main loop (~100 ms from NuiUiHost.OnShellTick):
+        /// 1) Sweeps pending ResourceReady deadlines (replaces per-image Task.Delay timers).
+        /// 2) Drains deferred native View disposes safely >= 150 ms after stage.Remove.
+        /// 3) Starts any hero:bg:* load deferred during rapid scrolling once focus rests.
+        public void MaintenanceTick()
+        {
+            var now = clock.ElapsedMilliseconds;
+
+            if (pendingResourceEntries.Count > 0)
+            {
+                for (var i = pendingResourceEntries.Count - 1; i >= 0; i--)
+                {
+                    var e = pendingResourceEntries[i];
+                    if (!e.ResourcePending)
+                    {
+                        RemoveAtSwap(pendingResourceEntries, i);
+                        continue;
+                    }
+                    if (now >= e.ResourceDeadlineMs)
+                    {
+                        RemoveAtSwap(pendingResourceEntries, i);
+                        FinishResourcePending(e);
+                        if (!e.Parked && !e.Exiting && e.View is ImageView iv && iv.LoadingStatus == ImageView.LoadingStatusType.Ready)
+                            RevealReadyImage(e, iv);
+                        else
+                            SetVisible(e, false);
+                    }
+                }
+            }
+
+            if (disposeQueue.Count > 0)
+            {
+                while (disposeQueue.Count > 0 && disposeQueue.Peek().ReadyAtMs <= now)
+                {
+                    var dead = disposeQueue.Dequeue().View;
+                    try { dead.Dispose(); } catch (Exception) { }
+                }
+            }
+
+            FlushDeferredHeroLoad();
+        }
+
+        private void FlushDeferredHeroLoad()
+        {
+            if (deferredHeroEntry == null)
+                return;
+            if (IsRapidNavigating != null && IsRapidNavigating())
+                return;
+            var entry = deferredHeroEntry;
+            var node = deferredHeroNode;
+            var url = deferredHeroUrl;
+            deferredHeroEntry = null;
+            deferredHeroNode = null;
+            deferredHeroUrl = null;
+            if (entry.Key == activeHeroBgKey && !entry.Parked && !entry.Exiting && entry.ImageUrl == url
+                && entry.Loaded == null && entry.View is ImageView heroImg)
+            {
+                LoadRemoteImage(entry, heroImg, entry.Node ?? node, url);
+            }
+        }
+
+        private static void RemoveAtSwap<T>(List<T> list, int index)
+        {
+            var last = list.Count - 1;
+            if (index < last)
+                list[index] = list[last];
+            list.RemoveAt(last);
+        }
+
+        private void SetBackgroundVisible(bool visible)
+        {
+            if (backgroundVisible == visible)
+                return;
+            backgroundVisible = visible;
+            if (visible)
+                background.Show();
+            else
+                background.Hide();
         }
 
         /// Places the two letterbox bars for the playing video and returns a key for the layout, or null when the
@@ -187,6 +374,18 @@ namespace Ru7100.TvUi
             int w, h;
             if (mainPlayer == null || !mainPlayer.TryGetPictureSize(out w, out h))
                 return null;
+            if (w == lastVideoW && h == lastVideoH && lastLetterbox != null)
+            {
+                if (lastLetterbox != "@full" && !letterboxVisible && barA != null)
+                {
+                    barA.Show();
+                    barB.Show();
+                    letterboxVisible = true;
+                }
+                return lastLetterbox;
+            }
+            lastVideoW = w;
+            lastVideoH = h;
             const int W = UiFrame.Width, H = UiFrame.Height;
             var scale = Math.Min((double)W / w, (double)H / h);
             var pw = (int)Math.Round(w * scale);
@@ -208,36 +407,45 @@ namespace Ru7100.TvUi
             else
             {
                 HideLetterbox();
+                lastLetterbox = "@full";
                 return "@full";
             }
             if (barA == null)
             {
                 barA = MakeBaseView(0, 0, 1, 1);
                 barA.Name = "letterbox-a";
-                barA.BackgroundColor = new Color(0f, 0f, 0f, 1f);
+                barA.BackgroundColor = colorBlack;
                 background.Add(barA);
                 barB = MakeBaseView(0, 0, 1, 1);
                 barB.Name = "letterbox-b";
-                barB.BackgroundColor = new Color(0f, 0f, 0f, 1f);
+                barB.BackgroundColor = colorBlack;
                 background.Add(barB);
+                letterboxVisible = true;
             }
             var key = "@bars:" + aw + "x" + ah + "," + bw + "x" + bh + "@" + bx + "," + by;
             if (key != lastLetterbox)
             {
                 lastLetterbox = key;
-                barA.Position = new Position(ax, ay, 0);
-                barA.Size = new Size(aw, ah, 0);
-                barB.Position = new Position(bx, by, 0);
-                barB.Size = new Size(bw, bh, 0);
+                SetPos(barA, ax, ay);
+                SetSize(barA, aw, ah);
+                SetPos(barB, bx, by);
+                SetSize(barB, bw, bh);
                 Ru7100Probe.Program.Trace("nui: letterbox " + w + "x" + h + " -> " + key);
             }
-            barA.Show();
-            barB.Show();
+            if (!letterboxVisible)
+            {
+                barA.Show();
+                barB.Show();
+                letterboxVisible = true;
+            }
             return key;
         }
 
         private void HideLetterbox()
         {
+            if (!letterboxVisible)
+                return;
+            letterboxVisible = false;
             barA?.Hide();
             barB?.Hide();
         }
@@ -247,7 +455,22 @@ namespace Ru7100.TvUi
             if (!heroFadeRunning)
                 return;
             heroFadeRunning = false;
+            heroFadeTarget = null;
             RetireHeldHeroBg();
+        }
+
+        private void StopHeroCrossfade()
+        {
+            heroFadeTarget = null;
+            if (!heroFadeRunning)
+                return;
+            heroFadeRunning = false;
+            try
+            {
+                heroFadeAnim.Stop(Animation.EndActions.Cancel);
+                heroFadeAnim.Clear();
+            }
+            catch (Exception) { }
         }
 
         private void RetireHeldHeroBg()
@@ -267,16 +490,8 @@ namespace Ru7100.TvUi
 
         private void StartHeroCrossfade(Entry incoming, ImageView img)
         {
-            try
-            {
-                if (heroFadeRunning)
-                {
-                    heroFadeRunning = false;
-                    heroFadeAnim.Stop(Animation.EndActions.Cancel);
-                }
-                heroFadeAnim.Clear();
-            }
-            catch (Exception) { }
+            StopHeroCrossfade();
+            try { heroFadeAnim.Clear(); } catch (Exception) { }
 
             var ms = !ReducedMotion && incoming.Node != null ? Math.Min(280, Math.Max(160, incoming.Node.EnterMs)) : 0;
             if (ms <= 0 || heldHeroBg == null)
@@ -290,49 +505,47 @@ namespace Ru7100.TvUi
             SetVisible(incoming, true);
             heroFadeAnim.Duration = ms;
             heroFadeAnim.AnimateTo(img, "Opacity", incoming.TargetAlpha, 0, ms, FadeInCurve);
+            heroFadeTarget = incoming;
             heroFadeRunning = true;
             heroFadeAnim.Play();
         }
 
-        public bool ReducedMotion { get; set; }
-        public int ObjectCount => entries.Count;
-        public int PendingImages => Volatile.Read(ref pendingImages);
-        public bool IsAnimating => batchRunning && clock.ElapsedMilliseconds < batchFinishAtMs;
-
         private void OnBatchFinished(object sender, EventArgs e)
         {
-            if (!batchRunning)
+            if (!batchRunning || batchFinishedGen == batchGeneration)
                 return;
+            batchFinishedGen = batchGeneration;
             batchRunning = false;
             batchFinishAtMs = 0;
-            foreach (var entry in entries.Values)
+
+            for (var i = 0; i < activeAnimEntries.Count; i++)
             {
+                var entry = activeAnimEntries[i];
                 entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                 entry.FinishAtMs = 0;
             }
-            var toHide = pendingHide;
-            var toPark = pendingPark;
-            pendingHide = null;
-            pendingPark = null;
-            if (toHide != null)
+            activeAnimEntries.Clear();
+
+            for (var i = 0; i < pendingHideList.Count; i++)
             {
-                foreach (var entry in toHide)
-                    if (entry.TargetAlpha <= 0.001f && !entry.Parked)
-                        SetVisible(entry, false);
+                var entry = pendingHideList[i];
+                if (entry.TargetAlpha <= 0.001f && !entry.Parked && entry.View != null)
+                    SetVisible(entry, false);
             }
-            if (toPark != null)
+            pendingHideList.Clear();
+
+            for (var i = 0; i < pendingParkList.Count; i++)
             {
-                foreach (var entry in toPark)
+                var entry = pendingParkList[i];
+                if (entry.Exiting && entries.TryGetValue(entry.Key, out var current) && current == entry)
                 {
-                    if (entry.Exiting && entries.TryGetValue(entry.Key, out var current) && current == entry)
-                    {
-                        entry.Exiting = false;
-                        entries.Remove(entry.Key);
-                        Park(entry.Key, entry);
-                        counters.Removed++;
-                    }
+                    entry.Exiting = false;
+                    entries.Remove(entry.Key);
+                    Park(entry.Key, entry);
+                    counters.Removed++;
                 }
             }
+            pendingParkList.Clear();
         }
 
         public Counters TakeCounters()
@@ -340,6 +553,58 @@ namespace Ru7100.TvUi
             var taken = counters;
             counters = default(Counters);
             return taken;
+        }
+
+        private void CancelRunningBatchForPaint()
+        {
+            if (batchPreparedThisPaint)
+                return;
+            batchPreparedThisPaint = true;
+            if (batchRunning)
+            {
+                batchRunning = false;
+                batchFinishAtMs = 0;
+                batchGeneration++;
+                try { batchAnim.Stop(Animation.EndActions.Cancel); } catch (Exception) { }
+                try { batchAnim.Clear(); } catch (Exception) { }
+                batchDirty = false;
+                batchCancelledThisPaint = true;
+
+                // Snapshot animating entries so unrelated still-moving views resume seamlessly before Play().
+                var tmp = prevAnimEntries;
+                prevAnimEntries = activeAnimEntries;
+                activeAnimEntries = tmp;
+                activeAnimEntries.Clear();
+
+                // Pending hides whose alpha reached 0 are already in prevAnimEntries (AnimAlpha=true) or finished;
+                // flush any that already finished their fade, and clear pending lists (rebuilt for the new batch).
+                pendingHideList.Clear();
+                pendingParkList.Clear();
+            }
+            else if (batchDirty)
+            {
+                try { batchAnim.Clear(); } catch (Exception) { }
+                batchDirty = false;
+            }
+        }
+
+        private Animation EnsureBatch(int neededMs)
+        {
+            CancelRunningBatchForPaint();
+            batchHasNewAnim = true;
+            batchDirty = true;
+            if (neededMs > batchDuration)
+                batchDuration = neededMs;
+            return batchAnim;
+        }
+
+        private void RecordAnimated(Entry entry)
+        {
+            if (entry.AnimPaintId != paintSerial)
+            {
+                entry.AnimPaintId = paintSerial;
+                activeAnimEntries.Add(entry);
+            }
         }
 
         public void Paint(UiFrame frame)
@@ -351,13 +616,35 @@ namespace Ru7100.TvUi
             var screenChanged = lastScreenKey != null && frame.ScreenKey != lastScreenKey;
             lastScreenKey = frame.ScreenKey;
 
-            // Cancel any in-flight batch (at live GPU values while still running, or final targets if elapsed),
-            // so retargeted views continue seamlessly and expired batches never freeze mid-fade.
-            var interrupted = CancelActiveBatch(now);
+            paintSerial++;
+            batchPreparedThisPaint = false;
+            batchCancelledThisPaint = false;
+            batchHasNewAnim = false;
+            batchDuration = 0;
+            exitingEntries.Clear();
+            hideOnBatchEnd.Clear();
 
-            var trailerAt = frame.Nodes.FindIndex(n => n.Kind == UiNodeKind.Trailer);
-            if (trailerAt >= 0 && TvUiDevFlags.NoCardHole && !FullScreen(frame.Nodes[trailerAt]))
-                trailerAt = -1;
+            // Screen transitions always cancel any in-flight animations cleanly.
+            if (screenChanged && batchRunning)
+                CancelRunningBatchForPaint();
+
+            // Single scan for both Trailer index and active hero:bg:* key (zero delegates, single pass).
+            var nodes = frame.Nodes;
+            var nodeCount = nodes.Count;
+            var trailerAt = -1;
+            string nextHeroBgKey = null;
+            for (var at = 0; at < nodeCount; at++)
+            {
+                var n = nodes[at];
+                if (trailerAt < 0 && n.Kind == UiNodeKind.Trailer)
+                {
+                    if (!TvUiDevFlags.NoCardHole || FullScreen(n))
+                        trailerAt = at;
+                }
+                if (nextHeroBgKey == null && n.Key != null && n.Key.StartsWith("hero:bg:", StringComparison.Ordinal))
+                    nextHeroBgKey = n.Key;
+            }
+
             var video = trailers as Ru7100Probe.Trailer.IVideoHoleSource;
             var holeOpen = video != null && video.ShowingVideo;
             var cover = holeOpen ? Clamp01(video.CoverOpacity) : 1.0;
@@ -368,13 +655,17 @@ namespace Ru7100.TvUi
             else if (trailerAt >= 0)
             {
                 coveredKeys.Clear();
+                var hx = video.HoleX;
+                var hy = video.HoleY;
+                var hr = hx + video.HoleW;
+                var hb = hy + video.HoleH;
                 for (var at = 0; at < trailerAt; at++)
                 {
-                    var n = frame.Nodes[at];
+                    var n = nodes[at];
                     if (n.Key == null)
                         continue;
-                    var touches = n.X < video.HoleX + video.HoleW && video.HoleX < n.X + n.W && n.Y < video.HoleY + video.HoleH && video.HoleY < n.Y + n.H;
-                    var inside = n.X >= video.HoleX - 2 && n.Y >= video.HoleY - 2 && n.X + n.W <= video.HoleX + video.HoleW + 2 && n.Y + n.H <= video.HoleY + video.HoleH + 2;
+                    var touches = n.X < hr && hx < n.X + n.W && n.Y < hb && hy < n.Y + n.H;
+                    var inside = n.X >= hx - 2 && n.Y >= hy - 2 && n.X + n.W <= hr + 2 && n.Y + n.H <= hb + 2;
                     if (cardHole ? inside : touches)
                         coveredKeys.Add(n.Key);
                 }
@@ -385,89 +676,97 @@ namespace Ru7100.TvUi
             // letterbox bars see-through too, and under our alpha window that shows the TV's launcher. Paint the bars
             // black ourselves, under every node, around the picture as LetterBox mode places it.
             var letterbox = frame.Background == null && !holeOpen ? Letterbox() : null;
-            var bgState = !holeOpen ? (frame.Background ?? "") + (letterbox ?? "") : cardHole ? (frame.Background ?? "") + (trailerAt >= 0 ? "@card" : "@card-closing") : (frame.Background ?? "") + "@" + Math.Round(cover, 2);
+            string bgState;
+            if (!holeOpen)
+                bgState = letterbox != null ? letterbox : (frame.Background ?? "");
+            else if (cardHole)
+                bgState = (frame.Background ?? "") + (trailerAt >= 0 ? "@card" : "@card-closing");
+            else
+                bgState = (frame.Background ?? "") + "@" + Math.Round(cover, 2);
+
             if (bgState != lastBackground)
             {
                 lastBackground = bgState;
                 if (letterbox != null)
                 {
-                    background.BackgroundColor = new Color(0f, 0f, 0f, 0f);
-                    background.Show();
-                    window.BackgroundColor = new Color(0f, 0f, 0f, 0f);
+                    // Remove ColorVisual from background so it draws 0 pixels while still parenting barA/barB.
+                    background.Background = emptyMap;
+                    SetBackgroundVisible(true);
+                    window.BackgroundColor = colorTransparent;
                 }
                 else if (frame.Background == null || holeOpen && !cardHole && cover <= 0.005)
                 {
                     HideLetterbox();
-                    background.Hide();
-                    window.BackgroundColor = new Color(0f, 0f, 0f, 0f);
+                    SetBackgroundVisible(false);
+                    window.BackgroundColor = colorTransparent;
+                }
+                else if (!needTransparentWindow)
+                {
+                    // Normal UI browsing: window.BackgroundColor already clears the 1080p framebuffer to opaque ink
+                    // via free Mali tile glClear — hide the redundant full-screen background quad (saves 2.07M writes/frame).
+                    HideLetterbox();
+                    SetBackgroundVisible(false);
+                    var c = ParseCachedColor(frame.Background);
+                    if (c.A >= 0.999f)
+                        window.BackgroundColor = c.Native;
+                    else
+                        using (var opaque = new Color(c.R, c.G, c.B, 1f))
+                            window.BackgroundColor = opaque;
                 }
                 else
                 {
+                    // Transparent window (cardHole or fading full-screen trailer): background must draw opaque/fading ink
+                    // so PlaceHole (BlendMode=0) can punch cleanly through it.
                     HideLetterbox();
-                    var c = ParseColor(frame.Background);
+                    var c = ParseCachedColor(frame.Background);
                     var a = cardHole ? 1f : (float)cover;
-                    background.BackgroundColor = new Color(c.R, c.G, c.B, c.A * a);
-                    background.Show();
-                    window.BackgroundColor = needTransparentWindow ? new Color(0f, 0f, 0f, 0f) : new Color(c.R, c.G, c.B, 1f);
+                    if (a >= 0.999f && c.A >= 0.999f)
+                        background.BackgroundColor = c.Native;
+                    else
+                        using (var bgc = new Color(c.R, c.G, c.B, c.A * a))
+                            background.BackgroundColor = bgc;
+                    SetBackgroundVisible(true);
+                    window.BackgroundColor = colorTransparent;
                 }
             }
 
             if (frame.Background == null && parkedPictures > 0)
                 ReleaseParkedPictures();
 
-            counters.Nodes = frame.Nodes.Count;
+            counters.Nodes = nodeCount;
             var seen = seenKeys;
             seen.Clear();
             var order = spareOrder;
             order.Clear();
-            exitingEntries.Clear();
-            hideOnBatchEnd.Clear();
 
-            // Reuse the single DALi Animation instance — zero native Animation alloc/dispose per frame.
-            var hasAnimation = false;
-            var batchDuration = 0;
-            Animation EnsureBatch(int neededMs)
-            {
-                hasAnimation = true;
-                if (neededMs > batchDuration)
-                    batchDuration = neededMs;
-                return batchAnim;
-            }
-
-            // Track the active hero:bg:* key so an outgoing hero backdrop can stay solid underneath while the
-            // incoming one downloads/decodes, then crossfade cleanly (zero disappearing/blank-ink flash).
-            string nextHeroBgKey = null;
-            for (var at = 0; at < frame.Nodes.Count; at++)
-            {
-                var k = frame.Nodes[at].Key;
-                if (k != null && k.StartsWith("hero:bg:", StringComparison.Ordinal))
-                {
-                    nextHeroBgKey = k;
-                    break;
-                }
-            }
             var heroBgSwitched = nextHeroBgKey != activeHeroBgKey;
             activeHeroBgKey = nextHeroBgKey;
             if (screenChanged || nextHeroBgKey == null)
+            {
+                StopHeroCrossfade();
                 RetireHeldHeroBg();
+            }
 
             UiNode trailer = null;
-            var deferred = cardHole && trailerAt >= 0 ? new List<UiNode>() : null;
+            var useDeferred = cardHole && trailerAt >= 0;
+            if (useDeferred)
+                deferredNodes.Clear();
 
-            for (var at = 0; at < frame.Nodes.Count; at++)
+            for (var at = 0; at < nodeCount; at++)
             {
-                var node = frame.Nodes[at];
+                var node = nodes[at];
                 if (node.Kind == UiNodeKind.Trailer)
                 {
                     if (at != trailerAt)
                         continue;
                     trailer = node;
-                    if (deferred != null)
+                    if (useDeferred)
                     {
                         PlaceHole(node, seen, order);
-                        foreach (var under in deferred)
-                            Place(under, seen, order, screenChanged, interrupted, now, EnsureBatch);
-                        deferred = null;
+                        for (var d = 0; d < deferredNodes.Count; d++)
+                            Place(deferredNodes[d], seen, order, screenChanged, now);
+                        deferredNodes.Clear();
+                        useDeferred = false;
                     }
                     continue;
                 }
@@ -477,13 +776,15 @@ namespace Ru7100.TvUi
                         continue;
                     node = node.Clone();
                     node.Opacity *= cover;
-                    if (deferred != null)
+                    // Cover opacity is stepped at 30fps by TizenTrailerPlayer: apply directly without restarting 170-320ms GPU animations.
+                    node.MoveMs = 0;
+                    if (useDeferred)
                     {
-                        deferred.Add(node);
+                        deferredNodes.Add(node);
                         continue;
                     }
                 }
-                Place(node, seen, order, screenChanged, interrupted, now, EnsureBatch);
+                Place(node, seen, order, screenChanged, now);
             }
 
             if (entries.Count > seen.Count)
@@ -492,8 +793,9 @@ namespace Ru7100.TvUi
                 foreach (var kv in entries)
                     if (!seen.Contains(kv.Key))
                         departed.Add(kv.Key);
-                foreach (var stale in departed)
+                for (var di = 0; di < departed.Count; di++)
                 {
+                    var stale = departed[di];
                     if (!entries.TryGetValue(stale, out var entry))
                         continue;   // an earlier RetireHeldHeroBg() in this loop may already have removed it
                     // Keep the previous loaded hero:bg:* solid underneath until the incoming hero:bg:* is Ready & crossfaded.
@@ -503,6 +805,8 @@ namespace Ru7100.TvUi
                             continue;   // still held underneath until incoming crossfade completes
                         if (entry.Visible && entry.Loaded == true && !entry.ResourcePending)
                         {
+                            if (entry == heroFadeTarget)
+                                StopHeroCrossfade();
                             RetireHeldHeroBg();
                             heldHeroBg = entry;
                             entry.Exiting = true;
@@ -511,6 +815,8 @@ namespace Ru7100.TvUi
                             continue;
                         }
                         // Unready departing hero:bg:* (swiped past before it loaded): park immediately, keep existing heldHeroBg.
+                        if ((entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && batchRunning && !batchCancelledThisPaint)
+                            CancelRunningBatchForPaint();
                         entries.Remove(stale);
                         Park(stale, entry);
                         counters.Removed++;
@@ -521,16 +827,21 @@ namespace Ru7100.TvUi
                         var remaining = (int)(entry.FinishAtMs - now);
                         if (screenChanged || ReducedMotion || remaining <= 16)
                         {
+                            if ((entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && batchRunning && !batchCancelledThisPaint)
+                                CancelRunningBatchForPaint();
                             entries.Remove(stale);
                             Park(stale, entry);
                             counters.Removed++;
                         }
-                        else
+                        else if (batchCancelledThisPaint)
                         {
+                            // Batch was cancelled this paint: re-queue this exiting fade so it finishes cleanly.
                             var b = EnsureBatch(remaining);
                             b.AnimateTo(entry.View, "Opacity", 0f, 0, remaining, FadeOutCurve);
                             if (entry.CornerOverlay != null)
                                 b.AnimateTo(entry.CornerOverlay, "Opacity", 0f, 0, remaining, FadeOutCurve);
+                            entry.AnimAlpha = true;
+                            RecordAnimated(entry);
                             exitingEntries.Add(entry);
                         }
                         continue;
@@ -541,14 +852,20 @@ namespace Ru7100.TvUi
                         entry.Exiting = true;
                         entry.TargetAlpha = 0f;
                         entry.FinishAtMs = now + exitMs;
+                        entry.AnimPos = false;
+                        entry.AnimSize = false;
+                        entry.AnimAlpha = true;
                         var b = EnsureBatch(exitMs);
                         b.AnimateTo(entry.View, "Opacity", 0f, 0, exitMs, FadeOutCurve);
                         if (entry.CornerOverlay != null)
                             b.AnimateTo(entry.CornerOverlay, "Opacity", 0f, 0, exitMs, FadeOutCurve);
+                        RecordAnimated(entry);
                         exitingEntries.Add(entry);
                     }
                     else
                     {
+                        if ((entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && batchRunning && !batchCancelledThisPaint)
+                            CancelRunningBatchForPaint();
                         entries.Remove(stale);
                         Park(stale, entry);
                         counters.Removed++;
@@ -583,13 +900,16 @@ namespace Ru7100.TvUi
                 {
                     var idx = order.IndexOf(nextHeroBgKey);
                     if (idx >= 0)
+                    {
                         order.Insert(idx, heldHeroBg.Key);
+                        seen.Add(heldHeroBg.Key);
+                    }
                     else
                         RetireHeldHeroBg();
                 }
             }
 
-            RestackDense(order);
+            Restack(order);
 
             // If we switched to an already-cached hero:bg:* (e.g. unparked synchronously), crossfade it over heldHeroBg now.
             if (heroBgSwitched && heldHeroBg != null && nextHeroBgKey != null && entries.TryGetValue(nextHeroBgKey, out var newHero)
@@ -598,37 +918,131 @@ namespace Ru7100.TvUi
                 StartHeroCrossfade(newHero, newHeroImg);
             }
 
-            if (hasAnimation)
+            // If we had to cancel a running batch during this paint, resume any unrelated still-moving entries.
+            if (batchCancelledThisPaint && prevAnimEntries.Count > 0)
+            {
+                for (var i = 0; i < prevAnimEntries.Count; i++)
+                {
+                    var entry = prevAnimEntries[i];
+                    if (entry.Parked || entry.View == null || entry.AnimPaintId == paintSerial)
+                        continue;
+                    if (entry.Exiting)
+                    {
+                        if (entry == heldHeroBg)
+                            continue;
+                        var remExit = (int)(entry.FinishAtMs - now);
+                        if (screenChanged || ReducedMotion || remExit <= 16)
+                        {
+                            if (entries.TryGetValue(entry.Key, out var cur) && cur == entry)
+                            {
+                                entry.Exiting = false;
+                                entries.Remove(entry.Key);
+                                Park(entry.Key, entry);
+                                counters.Removed++;
+                            }
+                        }
+                        else
+                        {
+                            var b = EnsureBatch(remExit);
+                            b.AnimateTo(entry.View, "Opacity", 0f, 0, remExit, FadeOutCurve);
+                            if (entry.CornerOverlay != null)
+                                b.AnimateTo(entry.CornerOverlay, "Opacity", 0f, 0, remExit, FadeOutCurve);
+                            entry.AnimAlpha = true;
+                            RecordAnimated(entry);
+                            exitingEntries.Add(entry);
+                        }
+                        continue;
+                    }
+                    if (!entry.AnimPos && !entry.AnimSize && !entry.AnimAlpha)
+                        continue;
+                    var remaining = (int)(entry.FinishAtMs - now);
+                    if (ReducedMotion || remaining <= 16)
+                    {
+                        if (entry.AnimPos) SetPos(entry.View, entry.TargetX, entry.TargetY);
+                        if (entry.AnimSize) SetSize(entry.View, entry.TargetW, entry.TargetH);
+                        if (entry.AnimAlpha) entry.View.Opacity = entry.TargetAlpha;
+                        if (entry.CornerOverlay != null)
+                        {
+                            if (entry.AnimPos) SetPos(entry.CornerOverlay, entry.TargetX, entry.TargetY);
+                            if (entry.AnimSize) SetSize(entry.CornerOverlay, entry.TargetW, entry.TargetH);
+                            if (entry.AnimAlpha) entry.CornerOverlay.Opacity = entry.TargetAlpha;
+                        }
+                        entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
+                        entry.FinishAtMs = 0;
+                        if (entry.TargetAlpha <= 0.001f)
+                            SetVisible(entry, false);
+                    }
+                    else
+                    {
+                        var b = EnsureBatch(remaining);
+                        if (entry.AnimPos) AnimPos(b, entry.View, entry.TargetX, entry.TargetY, remaining);
+                        if (entry.AnimSize) AnimSize(b, entry.View, entry.TargetW, entry.TargetH, remaining);
+                        if (entry.AnimAlpha)
+                        {
+                            var fadeCurve = entry.TargetAlpha <= 0.001f ? FadeOutCurve : FadeInCurve;
+                            b.AnimateTo(entry.View, "Opacity", entry.TargetAlpha, 0, remaining, fadeCurve);
+                            if (entry.TargetAlpha <= 0.001f)
+                                hideOnBatchEnd.Add(entry);
+                        }
+                        if (entry.CornerOverlay != null && entry.Loaded == true && !entry.ResourcePending
+                            && entry.Node?.CornerMask != null && entry.Node.EffectiveRadius > 0)
+                        {
+                            if (entry.AnimPos) AnimPos(b, entry.CornerOverlay, entry.TargetX, entry.TargetY, remaining);
+                            if (entry.AnimSize) AnimSize(b, entry.CornerOverlay, entry.TargetW, entry.TargetH, remaining);
+                            if (entry.AnimAlpha)
+                            {
+                                var fadeCurve = entry.TargetAlpha <= 0.001f ? FadeOutCurve : FadeInCurve;
+                                b.AnimateTo(entry.CornerOverlay, "Opacity", entry.TargetAlpha, 0, remaining, fadeCurve);
+                            }
+                        }
+                        RecordAnimated(entry);
+                    }
+                }
+                prevAnimEntries.Clear();
+            }
+
+            if (batchHasNewAnim)
             {
                 batchGeneration++;
                 batchAnim.Duration = Math.Max(1, batchDuration);
-                pendingPark = exitingEntries.Count > 0 ? exitingEntries.ToArray() : null;
-                pendingHide = hideOnBatchEnd.Count > 0 ? hideOnBatchEnd.ToArray() : null;
+                // Double-buffer pendingPark/pendingHide lists (zero .ToArray() allocations).
+                var tmpPark = pendingParkList;
+                pendingParkList = exitingEntries;
+                exitingEntries = tmpPark;
+                exitingEntries.Clear();
+
+                var tmpHide = pendingHideList;
+                pendingHideList = hideOnBatchEnd;
+                hideOnBatchEnd = tmpHide;
+                hideOnBatchEnd.Clear();
+
                 batchRunning = true;
                 batchFinishAtMs = now + batchDuration;
                 batchAnim.Play();
             }
+
+            FlushDeferredHeroLoad();
         }
 
-        private bool CancelActiveBatch(long now)
+        private void CancelAllBatchForDispose()
         {
-            var wasRunning = batchRunning;
-            var expired = wasRunning && now >= batchFinishAtMs;
             batchRunning = false;
             batchFinishAtMs = 0;
-            pendingPark = null;
-            pendingHide = null;
-            if (wasRunning)
-            {
-                try { batchAnim.Stop(expired ? Animation.EndActions.StopFinal : Animation.EndActions.Cancel); } catch (Exception) { }
-            }
+            batchGeneration++;
+            activeAnimEntries.Clear();
+            prevAnimEntries.Clear();
+            exitingEntries.Clear();
+            pendingParkList.Clear();
+            hideOnBatchEnd.Clear();
+            pendingHideList.Clear();
+            try { batchAnim.Stop(Animation.EndActions.Cancel); } catch (Exception) { }
             try { batchAnim.Clear(); } catch (Exception) { }
-            return wasRunning;
+            batchDirty = false;
         }
 
         private static bool FullScreen(UiNode n) => n.X <= 0 && n.Y <= 0 && n.W >= UiFrame.Width && n.H >= UiFrame.Height;
 
-        private ViewRole RoleFor(UiNode node)
+        private static ViewRole RoleFor(UiNode node)
         {
             switch (node.Kind)
             {
@@ -643,7 +1057,7 @@ namespace Ru7100.TvUi
             }
         }
 
-        private void Place(UiNode node, HashSet<string> seen, List<string> order, bool screenChanged, bool interrupted, long now, Func<int, Animation> ensureBatch)
+        private void Place(UiNode node, HashSet<string> seen, List<string> order, bool screenChanged, long now)
         {
             if (node.Key == null || !seen.Add(node.Key))
                 return;
@@ -658,6 +1072,8 @@ namespace Ru7100.TvUi
             {
                 if (entry != null)
                 {
+                    if ((entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && batchRunning && !batchCancelledThisPaint)
+                        CancelRunningBatchForPaint();
                     DestroyView(entry);
                     entries.Remove(node.Key);
                 }
@@ -666,7 +1082,7 @@ namespace Ru7100.TvUi
                 {
                     entry = new Entry { Key = node.Key, Role = role, View = CreateView(role) };
                     HookResourceReady(entry);
-                    AddToStage(entry.View);
+                    StageAdd(entry.View);
                     counters.Created++;
                 }
                 entries[node.Key] = entry;
@@ -675,9 +1091,10 @@ namespace Ru7100.TvUi
             else if (entry.Exiting)
             {
                 entry.Exiting = false;
+                entry.Fresh = true;   // exiting entries left lastOrder; ensure Restack places it cleanly
             }
 
-            Update(entry, node, isNew, screenChanged, interrupted, now, ensureBatch);
+            Update(entry, node, isNew, screenChanged, now);
         }
 
         private void PlaceHole(UiNode trailer, HashSet<string> seen, List<string> order)
@@ -689,7 +1106,7 @@ namespace Ru7100.TvUi
             {
                 var hole = MakeBaseView(trailer.X, trailer.Y, trailer.W, trailer.H);
                 AttachTransparentHoleRenderer(hole);
-                AddToStage(hole);
+                StageAdd(hole);
                 entry = new Entry
                 {
                     Key = HoleKey, Role = ViewRole.Hole, View = hole, Visible = true,
@@ -702,12 +1119,12 @@ namespace Ru7100.TvUi
             {
                 if (Math.Abs(entry.TargetX - trailer.X) > 0.5f || Math.Abs(entry.TargetY - trailer.Y) > 0.5f)
                 {
-                    entry.View.Position = new Position(trailer.X, trailer.Y, 0);
+                    SetPos(entry.View, trailer.X, trailer.Y);
                     entry.TargetX = trailer.X; entry.TargetY = trailer.Y;
                 }
                 if (Math.Abs(entry.TargetW - trailer.W) > 0.5f || Math.Abs(entry.TargetH - trailer.H) > 0.5f)
                 {
-                    entry.View.Size = new Size(trailer.W, trailer.H, 0);
+                    SetSize(entry.View, trailer.W, trailer.H);
                     entry.TargetW = trailer.W; entry.TargetH = trailer.H;
                 }
                 SetVisible(entry, true);
@@ -719,22 +1136,25 @@ namespace Ru7100.TvUi
 
         /// Attaches a BlendMode=OFF OpenGL ES quad shader writing vec4(0,0,0,0), which replaces the framebuffer
         /// pixels (COPY op) so the hardware video plane underneath shows through at the card trailer rect.
-        private static void AttachTransparentHoleRenderer(View view)
+        private void AttachTransparentHoleRenderer(View view)
         {
             try
             {
                 if (holeGeometry == null)
                 {
-                    var format = new PropertyMap();
-                    format.Add("aPosition", new PropertyValue((int)PropertyType.Vector2));
-                    var buffer = new PropertyBuffer(format);
-                    var verts = new float[] { -0.5f, -0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f };
-                    var handle = GCHandle.Alloc(verts, GCHandleType.Pinned);
-                    try { buffer.SetData(handle.AddrOfPinnedObject(), 4); }
-                    finally { handle.Free(); }
-                    holeGeometry = new Geometry();
-                    holeGeometry.AddVertexBuffer(buffer);
-                    holeGeometry.SetType(Geometry.Type.TRIANGLE_STRIP);
+                    using (var format = new PropertyMap())
+                    using (var typeVal = new PropertyValue((int)PropertyType.Vector2))
+                    {
+                        format.Add("aPosition", typeVal);
+                        var buffer = new PropertyBuffer(format);
+                        var verts = new float[] { -0.5f, -0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f };
+                        var handle = GCHandle.Alloc(verts, GCHandleType.Pinned);
+                        try { buffer.SetData(handle.AddrOfPinnedObject(), 4); }
+                        finally { handle.Free(); }
+                        holeGeometry = new Geometry();
+                        holeGeometry.AddVertexBuffer(buffer);
+                        holeGeometry.SetType(Geometry.Type.TRIANGLE_STRIP);
+                    }
                 }
                 if (holeShader == null)
                 {
@@ -751,17 +1171,17 @@ namespace Ru7100.TvUi
                         "}\n";
                     holeShader = new Shader(vert, frag, Shader.Hint.Value.OUTPUT_IS_TRANSPARENT);
                 }
-                var renderer = new Renderer(holeGeometry, holeShader) { BlendMode = 0 };   // BlendMode.Off = COPY
-                view.AddRenderer(renderer);
+                using (var renderer = new Renderer(holeGeometry, holeShader) { BlendMode = 0 })   // BlendMode.Off = COPY
+                    view.AddRenderer(renderer);
             }
             catch (Exception error)
             {
                 Ru7100Probe.Program.Trace("nui: hole renderer fallback: " + error.Message);
-                view.BackgroundColor = new Color(0f, 0f, 0f, 0f);
+                view.BackgroundColor = colorTransparent;
             }
         }
 
-        private View CreateView(ViewRole role)
+        private static View CreateView(ViewRole role)
         {
             View v;
             switch (role)
@@ -786,34 +1206,73 @@ namespace Ru7100.TvUi
             return v;
         }
 
-        private static View MakeBaseView(int x, int y, int w, int h) => new View
+        private static View MakeBaseView(int x, int y, int w, int h)
         {
-            ParentOrigin = ParentOrigin.TopLeft,
-            PivotPoint = PivotPoint.TopLeft,
-            PositionUsesPivotPoint = true,
-            Position = new Position(x, y, 0),
-            Size = new Size(w, h, 0),
-        };
+            var v = new View
+            {
+                ParentOrigin = ParentOrigin.TopLeft,
+                PivotPoint = PivotPoint.TopLeft,
+                PositionUsesPivotPoint = true,
+            };
+            SetPos(v, x, y);
+            SetSize(v, w, h);
+            return v;
+        }
+
+        private static void SetPos(View v, float x, float y)
+        {
+            using (var p = new Position(x, y, 0))
+                v.Position = p;
+        }
+
+        private static void SetSize(View v, float w, float h)
+        {
+            using (var s = new Size(w, h, 0))
+                v.Size = s;
+        }
+
+        private static void AnimPos(Animation a, View v, float x, float y, int ms)
+        {
+            using (var p = new Position(x, y, 0))
+                a.AnimateTo(v, "Position", p, 0, ms, MoveCurve);
+        }
+
+        private static void AnimSize(Animation a, View v, float w, float h, int ms)
+        {
+            using (var s = new Size(w, h, 0))
+                a.AnimateTo(v, "Size", s, 0, ms, MoveCurve);
+        }
+
+        private void SetCornerOverlayVisible(Entry entry, bool visible)
+        {
+            if (entry.CornerOverlay == null || entry.CornerOverlayVisible == visible)
+                return;
+            entry.CornerOverlayVisible = visible;
+            if (visible)
+                entry.CornerOverlay.Show();
+            else
+                entry.CornerOverlay.Hide();
+        }
 
         private void SetVisible(Entry entry, bool visible)
         {
-            if (entry.Visible == visible)
-                return;
-            entry.Visible = visible;
-            if (visible)
-                entry.View.Show();
-            else
-                entry.View.Hide();
+            if (entry.Visible != visible)
+            {
+                entry.Visible = visible;
+                if (visible)
+                    entry.View.Show();
+                else
+                    entry.View.Hide();
+            }
             if (entry.CornerOverlay != null)
             {
-                if (visible && entry.Loaded == true && entry.Node?.CornerMask != null && entry.Node.EffectiveRadius > 0)
-                    entry.CornerOverlay.Show();
-                else
-                    entry.CornerOverlay.Hide();
+                var showOverlay = visible && entry.Loaded == true && !entry.ResourcePending
+                    && entry.Node?.CornerMask != null && entry.Node.EffectiveRadius > 0;
+                SetCornerOverlayVisible(entry, showOverlay);
             }
         }
 
-        private void Update(Entry entry, UiNode node, bool isNew, bool screenChanged, bool interrupted, long now, Func<int, Animation> ensureBatch)
+        private void Update(Entry entry, UiNode node, bool isNew, bool screenChanged, long now)
         {
             var last = entry.Applied;
             var first = last == null;
@@ -824,6 +1283,7 @@ namespace Ru7100.TvUi
 
             // 1. Update visual content (instant, never animated).
             var contentChanged = false;
+            var revealReady = false;
             switch (entry.Role)
             {
                 case ViewRole.Box:
@@ -837,26 +1297,20 @@ namespace Ru7100.TvUi
                 case ViewRole.RoundedBox:
                     {
                         var r = node.EffectiveRadius;
-                        var path = assets.RoundedRect(r);
-                        if (first || last.Fill != node.Fill || last.EffectiveRadius != r || entry.LocalPath != path)
+                        if (first || last.Fill != node.Fill || last.EffectiveRadius != r)
                         {
-                            var c = ParseColor(node.Fill);
+                            var c = ParseCachedColor(node.Fill);
                             if (c.A <= 0.001f)
                             {
-                                entry.View.BackgroundColor = new Color(0f, 0f, 0f, 0f);
+                                entry.View.BackgroundColor = colorTransparent;
+                                entry.LocalPath = null;
                             }
                             else
                             {
-                                var nv = new NPatchVisual
-                                {
-                                    URL = path,
-                                    Border = new Rectangle(r, r, r, r),
-                                    MixColor = c,
-                                    Opacity = c.A,
-                                };
-                                entry.View.Background = nv.OutputVisualMap;
+                                var path = assets.RoundedRect(r);
+                                entry.View.Background = GetRoundedBoxMap(path, r, node.Fill, c);
+                                entry.LocalPath = path;
                             }
-                            entry.LocalPath = path;
                             contentChanged = true;
                         }
                     }
@@ -871,7 +1325,7 @@ namespace Ru7100.TvUi
                     break;
 
                 case ViewRole.Image:
-                    contentChanged = UpdateImage(entry, node, first, last);
+                    contentChanged = UpdateImage(entry, node, first, last, out revealReady);
                     break;
 
                 case ViewRole.Text:
@@ -888,7 +1342,7 @@ namespace Ru7100.TvUi
 
             if (entry.Role == ViewRole.Image && node.Contain && entry.ImageW > 0 && entry.ImageH > 0)
             {
-                var fit = ImageTrim.Fit(node.X, node.Y, node.W, node.H, entry.ImageW, entry.ImageH, entry.Opaque, node.AnchorBottom);
+                var fit = ImageTrim.Fit(node.X, node.Y, node.W, node.H, entry.ImageW, entry.ImageH, entry.Opaque, node.AnchorBottom, node.AnchorRight);
                 tx = fit.X; ty = fit.Y; tw = Math.Max(0, fit.W); th = Math.Max(0, fit.H);
             }
             else if (entry.Role == ViewRole.Text && !UiRichText.Has(node) && node.Fill != null && entry.ImageW > 0 && entry.ImageH > 0)
@@ -931,8 +1385,8 @@ namespace Ru7100.TvUi
                 var visible = !entry.Occluded && ShouldBeVisible(entry, node, targetAlpha);
                 if (!visible)
                 {
-                    entry.View.Position = new Position(tx, ty, 0);
-                    entry.View.Size = new Size(tw, th, 0);
+                    SetPos(entry.View, tx, ty);
+                    SetSize(entry.View, tw, th);
                     entry.View.Opacity = entry.ResourcePending ? 0f : targetAlpha;
                     if (!entry.ResourcePending)
                         SetVisible(entry, false);
@@ -941,56 +1395,61 @@ namespace Ru7100.TvUi
                     entry.FinishAtMs = 0;
                     if (entry.CornerOverlay != null)
                     {
-                        entry.CornerOverlay.Position = new Position(tx, ty, 0);
-                        entry.CornerOverlay.Size = new Size(tw, th, 0);
+                        SetPos(entry.CornerOverlay, tx, ty);
+                        SetSize(entry.CornerOverlay, tw, th);
                         entry.CornerOverlay.Opacity = targetAlpha;
                     }
                 }
                 else
                 {
-                    entry.View.Position = new Position(sx, sy, 0);
-                    entry.View.Size = new Size(sw, sh, 0);
-                    entry.View.Opacity = sa;
-                    SetVisible(entry, true);
-                    entry.TargetX = tx; entry.TargetY = ty; entry.TargetW = tw; entry.TargetH = th; entry.TargetAlpha = targetAlpha;
-
                     var posDiff = sx != tx || sy != ty;
                     var sizeDiff = entry.Role != ViewRole.Text && (sw != tw || sh != th);
                     var alphaDiff = Math.Abs(sa - targetAlpha) > 0.001f && !(entry.Key == activeHeroBgKey && !screenChanged);
-                    if (entry.Role == ViewRole.Text && (sw != tw || sh != th))
-                        entry.View.Size = new Size(tw, th, 0);
+
+                    entry.TargetX = tx; entry.TargetY = ty; entry.TargetW = tw; entry.TargetH = th; entry.TargetAlpha = targetAlpha;
                     if (duration > 0 && (posDiff || sizeDiff || alphaDiff))
                     {
-                        var b = ensureBatch(duration);
-                        if (posDiff) b.AnimateTo(entry.View, "Position", new Position(tx, ty, 0), 0, duration, MoveCurve);
-                        if (sizeDiff) b.AnimateTo(entry.View, "Size", new Size(tw, th, 0), 0, duration, MoveCurve);
+                        // TextLabel size is never animated (avoids 60Hz HarfBuzz re-layout): set final size once.
+                        var initW = entry.Role == ViewRole.Text ? tw : sw;
+                        var initH = entry.Role == ViewRole.Text ? th : sh;
+                        SetPos(entry.View, sx, sy);
+                        SetSize(entry.View, initW, initH);
+                        entry.View.Opacity = sa;
+                        SetVisible(entry, true);
+
+                        var b = EnsureBatch(duration);
+                        if (posDiff) AnimPos(b, entry.View, tx, ty, duration);
+                        if (sizeDiff) AnimSize(b, entry.View, tw, th, duration);
                         if (alphaDiff) b.AnimateTo(entry.View, "Opacity", targetAlpha, 0, duration, sa < targetAlpha ? FadeInCurve : FadeOutCurve);
                         entry.AnimPos = posDiff;
                         entry.AnimSize = sizeDiff;
                         entry.AnimAlpha = alphaDiff;
                         entry.FinishAtMs = now + duration;
+                        RecordAnimated(entry);
                         counters.Animated++;
                         if (entry.CornerOverlay != null)
                         {
-                            entry.CornerOverlay.Position = new Position(sx, sy, 0);
-                            entry.CornerOverlay.Size = new Size(sw, sh, 0);
+                            SetPos(entry.CornerOverlay, sx, sy);
+                            SetSize(entry.CornerOverlay, sw, sh);
                             entry.CornerOverlay.Opacity = sa;
-                            if (posDiff) b.AnimateTo(entry.CornerOverlay, "Position", new Position(tx, ty, 0), 0, duration, MoveCurve);
-                            if (sizeDiff) b.AnimateTo(entry.CornerOverlay, "Size", new Size(tw, th, 0), 0, duration, MoveCurve);
+                            if (posDiff) AnimPos(b, entry.CornerOverlay, tx, ty, duration);
+                            if (sizeDiff) AnimSize(b, entry.CornerOverlay, tw, th, duration);
                             if (alphaDiff) b.AnimateTo(entry.CornerOverlay, "Opacity", targetAlpha, 0, duration, sa < targetAlpha ? FadeInCurve : FadeOutCurve);
                         }
                     }
                     else
                     {
-                        entry.View.Position = new Position(tx, ty, 0);
-                        entry.View.Size = new Size(tw, th, 0);
+                        // Single native write when duration == 0 / UiEnter.None (no redundant set).
+                        SetPos(entry.View, tx, ty);
+                        SetSize(entry.View, tw, th);
                         entry.View.Opacity = targetAlpha;
+                        SetVisible(entry, true);
                         entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                         entry.FinishAtMs = 0;
                         if (entry.CornerOverlay != null)
                         {
-                            entry.CornerOverlay.Position = new Position(tx, ty, 0);
-                            entry.CornerOverlay.Size = new Size(tw, th, 0);
+                            SetPos(entry.CornerOverlay, tx, ty);
+                            SetSize(entry.CornerOverlay, tw, th);
                             entry.CornerOverlay.Opacity = targetAlpha;
                         }
                     }
@@ -1001,119 +1460,128 @@ namespace Ru7100.TvUi
                 var posChanged = Math.Abs(entry.TargetX - tx) > 0.5f || Math.Abs(entry.TargetY - ty) > 0.5f;
                 var sizeChanged = Math.Abs(entry.TargetW - tw) > 0.5f || Math.Abs(entry.TargetH - th) > 0.5f;
                 var alphaChanged = Math.Abs(entry.TargetAlpha - targetAlpha) > 0.002f;
-                // Resume any property that was still mid-flight when CancelActiveBatch() ran — and if its deadline
-                // already passed before OnBatchFinished fired (e.g. render thread stalled during AVPlay teardown),
-                // snap it to its target so EndActions.Cancel never leaves bands, scrims or card panels frozen mid-fade.
-                var resumePos = interrupted && entry.AnimPos && entry.FinishAtMs > now;
-                var resumeSize = interrupted && entry.AnimSize && entry.FinishAtMs > now;
-                var resumeAlpha = interrupted && entry.AnimAlpha && entry.FinishAtMs > now;
-                var expiredPos = interrupted && entry.AnimPos && entry.FinishAtMs <= now;
-                var expiredSize = interrupted && entry.AnimSize && entry.FinishAtMs <= now;
-                var expiredAlpha = interrupted && entry.AnimAlpha && entry.FinishAtMs <= now;
                 var anyChange = posChanged || sizeChanged || alphaChanged;
-                var anyResume = resumePos || resumeSize || resumeAlpha;
-                var anyExpired = expiredPos || expiredSize || expiredAlpha;
 
-                var wantsVisibleNow = !entry.Occluded && ShouldBeVisible(entry, node, targetAlpha);
-                var visibilityChanged = !entry.ResourcePending && wantsVisibleNow != entry.Visible;
-                if (anyChange || anyResume || anyExpired || visibilityChanged)
+                var wantsVisible = !entry.Occluded && ShouldBeVisible(entry, node, targetAlpha);
+                var visibilityChanged = !entry.ResourcePending && wantsVisible != entry.Visible;
+                if (anyChange || visibilityChanged)
                 {
-                    var wantsVisible = wantsVisibleNow;
-                    var duration = ReducedMotion || (!anyChange && !anyResume) ? 0 : anyChange ? node.MoveMs : (int)Math.Max(16, entry.FinishAtMs - now);
+                    var duration = ReducedMotion ? 0 : node.MoveMs;
 
                     if (entry.ResourcePending)
                     {
                         // Decoding in progress: keep shown at Opacity=0 so DALi completes upload, update geometry only.
-                        if (posChanged || resumePos || expiredPos) entry.View.Position = new Position(tx, ty, 0);
-                        if (sizeChanged || resumeSize || expiredSize) entry.View.Size = new Size(tw, th, 0);
+                        if ((entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && batchRunning && !batchCancelledThisPaint)
+                            CancelRunningBatchForPaint();
+                        if (posChanged) SetPos(entry.View, tx, ty);
+                        if (sizeChanged) SetSize(entry.View, tw, th);
                         entry.View.Opacity = 0f;
                         entry.TargetX = tx; entry.TargetY = ty; entry.TargetW = tw; entry.TargetH = th; entry.TargetAlpha = targetAlpha;
                         entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                         entry.FinishAtMs = 0;
+                        entry.AnimPaintId = paintSerial;
                     }
                     else if (!wantsVisible && !entry.Visible)
                     {
                         // Already hidden and stays hidden (e.g. occluded :ph/:alt or Opacity=0 caption): jump cleanly with zero GPU animation.
-                        if (posChanged || resumePos || expiredPos) entry.View.Position = new Position(tx, ty, 0);
-                        if (sizeChanged || resumeSize || expiredSize) entry.View.Size = new Size(tw, th, 0);
-                        if (alphaChanged || resumeAlpha || expiredAlpha) entry.View.Opacity = targetAlpha;
+                        if ((entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && batchRunning && !batchCancelledThisPaint)
+                            CancelRunningBatchForPaint();
+                        if (posChanged) SetPos(entry.View, tx, ty);
+                        if (sizeChanged) SetSize(entry.View, tw, th);
+                        if (alphaChanged) entry.View.Opacity = targetAlpha;
                         // The corner overlay jumps with its image: otherwise it is shown later at the stale place (a reveal
                         // without a move does not touch its geometry) or glides from there while the image glides from here.
                         if (entry.CornerOverlay != null)
                         {
-                            if (posChanged || resumePos || expiredPos) entry.CornerOverlay.Position = new Position(tx, ty, 0);
-                            if (sizeChanged || resumeSize || expiredSize) entry.CornerOverlay.Size = new Size(tw, th, 0);
-                            if (alphaChanged || resumeAlpha || expiredAlpha) entry.CornerOverlay.Opacity = targetAlpha;
+                            if (posChanged) SetPos(entry.CornerOverlay, tx, ty);
+                            if (sizeChanged) SetSize(entry.CornerOverlay, tw, th);
+                            if (alphaChanged) entry.CornerOverlay.Opacity = targetAlpha;
                         }
                         entry.TargetX = tx; entry.TargetY = ty; entry.TargetW = tw; entry.TargetH = th; entry.TargetAlpha = targetAlpha;
                         entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                         entry.FinishAtMs = 0;
+                        entry.AnimPaintId = paintSerial;
                     }
                     else if (duration > 0)
                     {
-                        var animPos = posChanged || resumePos;
-                        var animSize = entry.Role != ViewRole.Text && (sizeChanged || resumeSize);
-                        var animAlpha = (alphaChanged || resumeAlpha) && !(entry.Key == activeHeroBgKey && heroFadeRunning);
-                        if (entry.Role == ViewRole.Text && (sizeChanged || resumeSize || expiredSize))
-                            entry.View.Size = new Size(tw, th, 0);
-                        if (expiredPos && !animPos) entry.View.Position = new Position(tx, ty, 0);
-                        if (expiredSize && !animSize && entry.Role != ViewRole.Text) entry.View.Size = new Size(tw, th, 0);
-                        if (expiredAlpha && !animAlpha && !(entry.Key == activeHeroBgKey && heroFadeRunning)) entry.View.Opacity = targetAlpha;
-                        if (entry.CornerOverlay != null)
-                        {
-                            if (expiredPos && !animPos) entry.CornerOverlay.Position = new Position(tx, ty, 0);
-                            if (expiredSize && !animSize) entry.CornerOverlay.Size = new Size(tw, th, 0);
-                            if (expiredAlpha && !animAlpha) entry.CornerOverlay.Opacity = targetAlpha;
-                        }
+                        var inBatch = batchRunning || batchCancelledThisPaint;
+                        var wasAnimating = entry.FinishAtMs > now && inBatch;
+                        var expiredAnim = entry.FinishAtMs <= now && inBatch && (entry.AnimPos || entry.AnimSize || entry.AnimAlpha);
+                        var animPos = posChanged || (wasAnimating && entry.AnimPos);
+                        var animSize = entry.Role != ViewRole.Text && (sizeChanged || (wasAnimating && entry.AnimSize));
+                        var animAlpha = (alphaChanged || (wasAnimating && entry.AnimAlpha)) && !(entry.Key == activeHeroBgKey && heroFadeRunning);
+
+                        if (wantsVisible)
+                            SetVisible(entry, true);
+                        else if (targetAlpha <= 0.001f && animAlpha)
+                            hideOnBatchEnd.Add(entry);
+                        else
+                            SetVisible(entry, false);
+
+                        if (entry.Role == ViewRole.Text && sizeChanged)
+                            SetSize(entry.View, tw, th);
 
                         if (animPos || animSize || animAlpha)
                         {
-                            if (wantsVisible)
-                                SetVisible(entry, true);
-                            else if (targetAlpha <= 0.001f)
-                                hideOnBatchEnd.Add(entry);
-
-                            var b = ensureBatch(duration);
+                            var b = EnsureBatch(duration);
+                            if (expiredAnim)
+                            {
+                                if (entry.AnimPos && !animPos) { SetPos(entry.View, tx, ty); if (entry.CornerOverlay != null) SetPos(entry.CornerOverlay, tx, ty); }
+                                if (entry.AnimSize && !animSize) { SetSize(entry.View, tw, th); if (entry.CornerOverlay != null) SetSize(entry.CornerOverlay, tw, th); }
+                                if (entry.AnimAlpha && !animAlpha && !(entry.Key == activeHeroBgKey && heroFadeRunning)) { entry.View.Opacity = targetAlpha; if (entry.CornerOverlay != null) entry.CornerOverlay.Opacity = targetAlpha; }
+                            }
                             var fadeCurve = targetAlpha >= entry.TargetAlpha ? FadeInCurve : FadeOutCurve;
-                            if (animPos) b.AnimateTo(entry.View, "Position", new Position(tx, ty, 0), 0, duration, MoveCurve);
-                            if (animSize) b.AnimateTo(entry.View, "Size", new Size(tw, th, 0), 0, duration, MoveCurve);
+                            if (animPos) AnimPos(b, entry.View, tx, ty, duration);
+                            if (animSize) AnimSize(b, entry.View, tw, th, duration);
                             if (animAlpha) b.AnimateTo(entry.View, "Opacity", targetAlpha, 0, duration, fadeCurve);
                             if (entry.CornerOverlay != null && entry.Loaded == true && !entry.ResourcePending && node.CornerMask != null && node.EffectiveRadius > 0)
                             {
-                                if (animPos) b.AnimateTo(entry.CornerOverlay, "Position", new Position(tx, ty, 0), 0, duration, MoveCurve);
-                                if (animSize) b.AnimateTo(entry.CornerOverlay, "Size", new Size(tw, th, 0), 0, duration, MoveCurve);
+                                if (animPos) AnimPos(b, entry.CornerOverlay, tx, ty, duration);
+                                if (animSize) AnimSize(b, entry.CornerOverlay, tw, th, duration);
                                 if (animAlpha) b.AnimateTo(entry.CornerOverlay, "Opacity", targetAlpha, 0, duration, fadeCurve);
                             }
                             entry.AnimPos = animPos;
                             entry.AnimSize = animSize;
                             entry.AnimAlpha = animAlpha;
                             entry.FinishAtMs = now + duration;
+                            RecordAnimated(entry);
                             counters.Animated++;
                         }
                         else
                         {
-                            SetVisible(entry, wantsVisible);
+                            if (expiredAnim)
+                            {
+                                if (batchRunning && !batchCancelledThisPaint)
+                                    CancelRunningBatchForPaint();
+                                if (entry.AnimPos) { SetPos(entry.View, tx, ty); if (entry.CornerOverlay != null) SetPos(entry.CornerOverlay, tx, ty); }
+                                if (entry.AnimSize) { SetSize(entry.View, tw, th); if (entry.CornerOverlay != null) SetSize(entry.CornerOverlay, tw, th); }
+                                if (entry.AnimAlpha && !(entry.Key == activeHeroBgKey && heroFadeRunning)) { entry.View.Opacity = targetAlpha; if (entry.CornerOverlay != null) entry.CornerOverlay.Opacity = targetAlpha; }
+                            }
                             entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                             entry.FinishAtMs = 0;
+                            entry.AnimPaintId = paintSerial;
                         }
                         entry.TargetX = tx; entry.TargetY = ty; entry.TargetW = tw; entry.TargetH = th; entry.TargetAlpha = targetAlpha;
                         counters.Updated++;
                     }
                     else
                     {
-                        if (posChanged || resumePos || expiredPos) entry.View.Position = new Position(tx, ty, 0);
-                        if (sizeChanged || resumeSize || expiredSize) entry.View.Size = new Size(tw, th, 0);
-                        if ((alphaChanged || resumeAlpha || expiredAlpha) && !(entry.Key == activeHeroBgKey && heroFadeRunning))
-                            entry.View.Opacity = targetAlpha;
+                        var wasAnimating = (entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && (batchRunning || batchCancelledThisPaint);
+                        if (wasAnimating && batchRunning && !batchCancelledThisPaint)
+                            CancelRunningBatchForPaint();
+                        if (posChanged || (wasAnimating && entry.AnimPos)) SetPos(entry.View, tx, ty);
+                        if (sizeChanged || (wasAnimating && entry.AnimSize)) SetSize(entry.View, tw, th);
+                        if (alphaChanged || (wasAnimating && entry.AnimAlpha)) entry.View.Opacity = targetAlpha;
                         if (entry.CornerOverlay != null)
                         {
-                            if (posChanged || resumePos || expiredPos) entry.CornerOverlay.Position = new Position(tx, ty, 0);
-                            if (sizeChanged || resumeSize || expiredSize) entry.CornerOverlay.Size = new Size(tw, th, 0);
-                            if (alphaChanged || resumeAlpha || expiredAlpha) entry.CornerOverlay.Opacity = targetAlpha;
+                            if (posChanged || (wasAnimating && entry.AnimPos)) SetPos(entry.CornerOverlay, tx, ty);
+                            if (sizeChanged || (wasAnimating && entry.AnimSize)) SetSize(entry.CornerOverlay, tw, th);
+                            if (alphaChanged || (wasAnimating && entry.AnimAlpha)) entry.CornerOverlay.Opacity = targetAlpha;
                         }
                         entry.TargetX = tx; entry.TargetY = ty; entry.TargetW = tw; entry.TargetH = th; entry.TargetAlpha = targetAlpha;
                         entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                         entry.FinishAtMs = 0;
+                        entry.AnimPaintId = paintSerial;
                         SetVisible(entry, wantsVisible);
                         counters.Updated++;
                     }
@@ -1124,10 +1592,34 @@ namespace Ru7100.TvUi
                 }
             }
 
+            if (revealReady)
+            {
+                FinishResourcePending(entry);
+                if (!entry.Parked && !entry.Exiting && entry.View is ImageView readyImg)
+                    RevealReadyImage(entry, readyImg);
+            }
+            // Occlude :ph and :alt under already-loaded :art/:poster entries (e.g. right after Unpark or pop-card shrink).
+            else if (entry.Role == ViewRole.Image && entry.Loaded == true && !entry.ResourcePending && entry.Visible
+                && (isNew || first || (last != null && (last.W != node.W || last.H != node.H))))
+            {
+                HideOccludedFallbacks(entry.Key);
+            }
+
             if (entry.Role == ViewRole.Image && !node.Contain && !node.Stretch && entry.Loaded == true && entry.ImageW > 0 && entry.ImageH > 0)
             {
                 if (first || last.W != node.W || last.H != node.H || last.CropX != node.CropX || last.CropY != node.CropY)
-                    ((ImageView)entry.View).PixelArea = CoverPixelArea(entry.ImageW, entry.ImageH, node.W, node.H, node.CropX, node.CropY);
+                {
+                    ComputeCoverArea(entry.ImageW, entry.ImageH, node.W, node.H, node.CropX, node.CropY, out var px, out var py, out var vw, out var vh);
+                    if (!entry.HasPixelArea
+                        || Math.Abs(entry.AreaX - px) > 0.001f || Math.Abs(entry.AreaY - py) > 0.001f
+                        || Math.Abs(entry.AreaW - vw) > 0.001f || Math.Abs(entry.AreaH - vh) > 0.001f)
+                    {
+                        using (var area = new Vector4(px, py, vw, vh))
+                            ((ImageView)entry.View).PixelArea = area;
+                        entry.HasPixelArea = true;
+                        entry.AreaX = px; entry.AreaY = py; entry.AreaW = vw; entry.AreaH = vh;
+                    }
+                }
             }
 
             entry.Applied = node;
@@ -1137,9 +1629,9 @@ namespace Ru7100.TvUi
         {
             if (targetAlpha <= 0.001f)
                 return false;
-            if (entry.Role == ViewRole.RoundedBox && ParseColor(node.Fill).A <= 0.001f)
+            if (entry.Role == ViewRole.RoundedBox && ParseCachedColor(node.Fill).A <= 0.001f)
                 return false;
-            if (entry.Role == ViewRole.Image && IsRemoteImage(node.ImageUrl) && (entry.Loaded != true || entry.ResourcePending))
+            if (entry.Role == ViewRole.Image && (entry.Loaded != true || entry.ResourcePending) && IsRemoteImage(node.ImageUrl))
                 return false;
             return true;
         }
@@ -1148,29 +1640,155 @@ namespace Ru7100.TvUi
             !string.IsNullOrEmpty(url) && !url.StartsWith("file://", StringComparison.Ordinal)
             && !UiGlyphs.IsGlyph(url, out _) && !UiGlyphs.IsShadow(url, out _, out _);
 
+        private PropertyMap GetOrCacheVisualMap(VisualKey key, Func<PropertyMap> build)
+        {
+            if (visualMapCache.TryGetValue(key, out var cached))
+                return cached;
+            if (visualMapCache.Count >= 256)
+            {
+                foreach (var old in visualMapCache.Values)
+                    try { old.Dispose(); } catch (Exception) { }
+                visualMapCache.Clear();
+            }
+            var map = build();
+            visualMapCache[key] = map;
+            return map;
+        }
+
+        private PropertyMap GetRoundedBoxMap(string path, int r, string fillHex, CachedColor c)
+        {
+            var key = new VisualKey(1, r, 0, path, fillHex);
+            return GetOrCacheVisualMap(key, () =>
+            {
+                using (var border = new Rectangle(r, r, r, r))
+                {
+                    var nv = new NPatchVisual
+                    {
+                        URL = path,
+                        Border = border,
+                        MixColor = c.Native,
+                        Opacity = c.A,
+                    };
+                    return nv.OutputVisualMap;
+                }
+            });
+        }
+
+        private PropertyMap GetCornerOverlayMap(int r, string cornerMask)
+        {
+            var key = new VisualKey(2, r, 0, null, cornerMask);
+            return GetOrCacheVisualMap(key, () =>
+            {
+                var mc = ParseCachedColor(cornerMask);
+                using (var border = new Rectangle(r, r, r, r))
+                {
+                    var nv = new NPatchVisual
+                    {
+                        URL = assets.CornerFrame(r),
+                        Border = border,
+                        BorderOnly = true,
+                        MixColor = mc.Native,
+                        Opacity = mc.A,
+                    };
+                    return nv.OutputVisualMap;
+                }
+            });
+        }
+
+        private PropertyMap GetShadowMap(int sr, int ss, string fillHex)
+        {
+            var key = new VisualKey(3, sr, ss, null, fillHex);
+            return GetOrCacheVisualMap(key, () =>
+            {
+                var path = assets.Shadow(sr, ss);
+                var b = sr + ss;
+                var hasFill = fillHex != null;
+                var c = hasFill ? ParseCachedColor(fillHex) : new CachedColor { R = 1f, G = 1f, B = 1f, A = 1f, Native = colorWhite };
+                using (var border = new Rectangle(b, b, b, b))
+                {
+                    var nv = new NPatchVisual
+                    {
+                        URL = path,
+                        Border = border,
+                        MixColor = c.Native,
+                        Opacity = c.A,
+                    };
+                    return nv.OutputVisualMap;
+                }
+            });
+        }
+
+        private PropertyMap GetGlyphMap(string glyph, string fillHex)
+        {
+            var key = new VisualKey(4, 0, 0, glyph, fillHex);
+            return GetOrCacheVisualMap(key, () =>
+            {
+                var path = assets.Glyph(glyph);
+                var hasFill = fillHex != null;
+                var c = hasFill ? ParseCachedColor(fillHex) : new CachedColor { R = 1f, G = 1f, B = 1f, A = 1f, Native = colorWhite };
+                var vis = new ImageVisual
+                {
+                    URL = path,
+                    Atlasing = false,
+                    SynchronousLoading = true,
+                    LoadPolicy = LoadPolicyType.Immediate,
+                    MixColor = c.Native,
+                    Opacity = c.A,
+                };
+                return vis.OutputVisualMap;
+            });
+        }
+
         /// Stretched 1x256 / 256x1 alpha ramp PNG (Atlasing=false, SynchronousLoading=true): seamless fade to 0 alpha
         /// at box edges (avoids the faint edge seam DALi's GradientVisual produces on Tizen 5.0 TVs).
         private void ApplyGradient(View view, UiNode node)
         {
-            var from = ParseColor(node.Fill);
-            var to = ParseColor(node.Color);
-            var descending = from.A > to.A;
-            var rgb = from.A >= to.A ? from : to;
-            var maxAlpha = Math.Max(from.A, to.A);
-            var vis = new ImageVisual
+            var key = new VisualKey(5, node.Vertical ? 1 : 0, 0, node.Fill, node.Color);
+            view.Background = GetOrCacheVisualMap(key, () =>
             {
-                URL = assets.Ramp(node.Vertical, descending),
-                Atlasing = false,
-                SynchronousLoading = true,
-                LoadPolicy = LoadPolicyType.Immediate,
-                MixColor = new Color(rgb.R, rgb.G, rgb.B, maxAlpha),
-                Opacity = maxAlpha,
-            };
-            view.Background = vis.OutputVisualMap;
+                var from = ParseCachedColor(node.Fill);
+                var to = ParseCachedColor(node.Color);
+                var descending = from.A > to.A;
+                var rgb = from.A >= to.A ? from : to;
+                var maxAlpha = Math.Max(from.A, to.A);
+                using (var mix = new Color(rgb.R, rgb.G, rgb.B, maxAlpha))
+                {
+                    var vis = new ImageVisual
+                    {
+                        URL = assets.Ramp(node.Vertical, descending),
+                        Atlasing = false,
+                        SynchronousLoading = true,
+                        LoadPolicy = LoadPolicyType.Immediate,
+                        MixColor = mix,
+                        Opacity = maxAlpha,
+                    };
+                    return vis.OutputVisualMap;
+                }
+            });
         }
 
-        private bool UpdateImage(Entry entry, UiNode node, bool first, UiNode last)
+        private PropertyMap GetStrokeMap(string strokeHex)
         {
+            if (strokeMapCache.TryGetValue(strokeHex, out var cached))
+                return cached;
+            if (strokeMapCache.Count >= 32)
+            {
+                foreach (var old in strokeMapCache.Values)
+                    try { old.Dispose(); } catch (Exception) { }
+                strokeMapCache.Clear();
+            }
+            var outline = new PropertyMap();
+            using (var vc = new PropertyValue(ParseColor(strokeHex)))
+                outline.Add("color", vc);
+            using (var vw = new PropertyValue(4.0f))
+                outline.Add("width", vw);
+            strokeMapCache[strokeHex] = outline;
+            return outline;
+        }
+
+        private bool UpdateImage(Entry entry, UiNode node, bool first, UiNode last, out bool revealReady)
+        {
+            revealReady = false;
             var img = (ImageView)entry.View;
             var sourceChanged = first || entry.ImageUrl != node.ImageUrl;
             var tintChanged = first || last.Fill != node.Fill;
@@ -1181,41 +1799,21 @@ namespace Ru7100.TvUi
 
                 if (UiGlyphs.IsGlyph(node.ImageUrl, out var glyph))
                 {
-                    var path = assets.Glyph(glyph);
-                    entry.LocalPath = path;
-                    var c = node.Fill != null ? ParseColor(node.Fill) : new Color(1f, 1f, 1f, 1f);
-                    var vis = new ImageVisual
-                    {
-                        URL = path,
-                        Atlasing = false,
-                        SynchronousLoading = true,
-                        LoadPolicy = LoadPolicyType.Immediate,
-                        MixColor = c,
-                        Opacity = c.A,
-                    };
-                    img.ImageMap = vis.OutputVisualMap;
+                    entry.LocalPath = assets.Glyph(glyph);
+                    img.ImageMap = GetGlyphMap(glyph, node.Fill);
                     entry.Loaded = true;
                 }
                 else if (UiGlyphs.IsShadow(node.ImageUrl, out var sr, out var ss))
                 {
-                    var path = assets.Shadow(sr, ss);
-                    var b = sr + ss;
-                    entry.LocalPath = path;
-                    var c = node.Fill != null ? ParseColor(node.Fill) : new Color(1f, 1f, 1f, 1f);
-                    var nv = new NPatchVisual
-                    {
-                        URL = path,
-                        Border = new Rectangle(b, b, b, b),
-                        MixColor = c,
-                        Opacity = c.A,
-                    };
-                    img.ImageMap = nv.OutputVisualMap;
+                    entry.LocalPath = assets.Shadow(sr, ss);
+                    img.ImageMap = GetShadowMap(sr, ss, node.Fill);
                     entry.Loaded = true;
                 }
                 else if (node.ImageUrl != null && node.ImageUrl.StartsWith("file://", StringComparison.Ordinal))
                 {
                     entry.ImageW = entry.ImageH = 0;
                     entry.Opaque = null;
+                    entry.HasPixelArea = false;
                     var path = node.ImageUrl.Substring(7);
                     entry.LocalPath = path;
                     ApplyLocalImage(entry, img, path, node, waitResourceReady: false);
@@ -1226,9 +1824,29 @@ namespace Ru7100.TvUi
                     FinishResourcePending(entry);
                     entry.ImageW = entry.ImageH = 0;
                     entry.Opaque = null;
+                    entry.HasPixelArea = false;
                     entry.Loaded = null;
                     SetVisible(entry, false);
-                    LoadRemoteImage(entry, img, node, node.ImageUrl);
+
+                    // During rapid navigation, defer 1080p hero:bg:* downloads/GPU uploads until focus rests
+                    // (heldHeroBg remains displayed underneath with zero blank flash).
+                    if (node.Key != null && node.Key.StartsWith("hero:bg:", StringComparison.Ordinal)
+                        && IsRapidNavigating != null && IsRapidNavigating())
+                    {
+                        deferredHeroEntry = entry;
+                        deferredHeroNode = node;
+                        deferredHeroUrl = node.ImageUrl;
+                    }
+                    else
+                    {
+                        if (deferredHeroEntry == entry)
+                        {
+                            deferredHeroEntry = null;
+                            deferredHeroNode = null;
+                            deferredHeroUrl = null;
+                        }
+                        revealReady = LoadRemoteImage(entry, img, node, node.ImageUrl, deferReveal: true);
+                    }
                 }
             }
 
@@ -1239,32 +1857,22 @@ namespace Ru7100.TvUi
                 if (entry.CornerOverlay == null)
                 {
                     entry.CornerOverlay = MakeBaseView(node.X, node.Y, node.W, node.H);
-                    AddToStage(entry.CornerOverlay);
-                    entry.Fresh = true;
+                    entry.CornerOverlay.Hide();
+                    entry.CornerOverlayVisible = false;
+                    StageAdd(entry.CornerOverlay);
+                    entry.OverlayFresh = true;
                 }
                 if (entry.CornerRadius != r || entry.CornerColor != node.CornerMask)
                 {
                     entry.CornerRadius = r;
                     entry.CornerColor = node.CornerMask;
-                    var mc = ParseColor(node.CornerMask);
-                    var nv = new NPatchVisual
-                    {
-                        URL = assets.CornerFrame(r),
-                        Border = new Rectangle(r, r, r, r),
-                        BorderOnly = true,
-                        MixColor = mc,
-                        Opacity = mc.A,
-                    };
-                    entry.CornerOverlay.Background = nv.OutputVisualMap;
+                    entry.CornerOverlay.Background = GetCornerOverlayMap(r, node.CornerMask);
                 }
-                if (entry.Loaded == true && !entry.ResourcePending && entry.Visible)
-                    entry.CornerOverlay.Show();
-                else
-                    entry.CornerOverlay.Hide();
+                SetCornerOverlayVisible(entry, entry.Loaded == true && !entry.ResourcePending && entry.Visible);
             }
             else if (entry.CornerOverlay != null)
             {
-                entry.CornerOverlay.Hide();
+                SetCornerOverlayVisible(entry, false);
             }
 
             return sourceChanged || tintChanged;
@@ -1274,7 +1882,7 @@ namespace Ru7100.TvUi
         {
             if (entry.Role != ViewRole.Image || !(entry.View is ImageView img))
                 return;
-            img.ResourceReady += (s, e) =>
+            EventHandler<ImageView.ResourceReadyEventArgs> handler = (s, e) =>
             {
                 if (!entry.ResourcePending)
                     return;
@@ -1290,6 +1898,8 @@ namespace Ru7100.TvUi
                 }
                 RevealReadyImage(entry, img);
             };
+            entry.ResourceReadyHandler = handler;
+            img.ResourceReady += handler;
         }
 
         private void RevealReadyImage(Entry entry, ImageView img)
@@ -1309,10 +1919,10 @@ namespace Ru7100.TvUi
             SetVisible(entry, true);
             if (entry.CornerOverlay != null && current.CornerMask != null && current.EffectiveRadius > 0)
             {
-                entry.CornerOverlay.Position = new Position(entry.TargetX, entry.TargetY, 0);
-                entry.CornerOverlay.Size = new Size(entry.TargetW, entry.TargetH, 0);
+                SetPos(entry.CornerOverlay, entry.TargetX, entry.TargetY);
+                SetSize(entry.CornerOverlay, entry.TargetW, entry.TargetH);
                 entry.CornerOverlay.Opacity = entry.TargetAlpha;
-                entry.CornerOverlay.Show();
+                SetCornerOverlayVisible(entry, true);
             }
             HideOccludedFallbacks(entry.Key);
         }
@@ -1322,6 +1932,7 @@ namespace Ru7100.TvUi
             if (!entry.ResourcePending)
                 return;
             entry.ResourcePending = false;
+            entry.ResourceDeadlineMs = 0;
             if (entry.CountedPending)
             {
                 entry.CountedPending = false;
@@ -1338,12 +1949,14 @@ namespace Ru7100.TvUi
             if (waitResourceReady && !entry.ResourcePending)
             {
                 entry.ResourcePending = true;
+                entry.ResourceDeadlineMs = clock.ElapsedMilliseconds + ResourceTimeoutMs;
+                pendingResourceEntries.Add(entry);
                 if (countPending)
                 {
                     entry.CountedPending = true;
                     Interlocked.Increment(ref pendingImages);
                 }
-                var gen = ++entry.LoadGeneration;
+                entry.LoadGeneration++;
                 // Keep the ImageView attached & shown at Opacity=0 while DALi decodes (hidden ImageViews on
                 // Tizen 5.0 can defer texture upload and never fire ResourceReady).
                 img.Opacity = 0f;
@@ -1352,24 +1965,7 @@ namespace Ru7100.TvUi
                     entry.Visible = true;
                     img.Show();
                 }
-                if (entry.CornerOverlay != null)
-                    entry.CornerOverlay.Hide();
-                // Safety valve: release pendingImages so launch never stalls, but NEVER reveal an unready texture.
-                Task.Delay(1200, lifetime.Token).ContinueWith(t =>
-                {
-                    if (t.IsCanceled) return;
-                    post(() =>
-                    {
-                        if (entry.ResourcePending && entry.LoadGeneration == gen)
-                        {
-                            FinishResourcePending(entry);
-                            if (!entry.Parked && !entry.Exiting && img.LoadingStatus == ImageView.LoadingStatusType.Ready)
-                                RevealReadyImage(entry, img);
-                            else
-                                SetVisible(entry, false);
-                        }
-                    });
-                }, TaskScheduler.Default);
+                SetCornerOverlayVisible(entry, false);
             }
 
             // Compute aspect-preserving decode resolution with ShrinkToFit so DALi never crops Contain logos
@@ -1399,20 +1995,61 @@ namespace Ru7100.TvUi
                 DesiredWidth = decW,
                 DesiredHeight = decH,
             };
-            if (!node.Contain && !node.Stretch && dims.W > 0 && dims.H > 0)
-                visual.PixelArea = CoverPixelArea(dims.W, dims.H, node.W, node.H, node.CropX, node.CropY);
-
-            img.ImageMap = visual.OutputVisualMap;
+            Vector4 area = null;
+            try
+            {
+                if (!node.Contain && !node.Stretch && dims.W > 0 && dims.H > 0)
+                {
+                    ComputeCoverArea(dims.W, dims.H, node.W, node.H, node.CropX, node.CropY, out var px, out var py, out var vw, out var vh);
+                    area = new Vector4(px, py, vw, vh);
+                    visual.PixelArea = area;
+                    entry.HasPixelArea = true;
+                    entry.AreaX = px; entry.AreaY = py; entry.AreaW = vw; entry.AreaH = vh;
+                }
+                else
+                {
+                    entry.HasPixelArea = false;
+                }
+                using (var map = visual.OutputVisualMap)
+                    img.ImageMap = map;
+            }
+            finally
+            {
+                area?.Dispose();
+            }
             counters.ImagesApplied++;
         }
 
         private static bool OnScreen(UiNode n) => n != null && n.Opacity > 0 && n.X < UiFrame.Width && n.X + n.W > 0 && n.Y < UiFrame.Height && n.Y + n.H > 0;
 
-        private void LoadRemoteImage(Entry entry, ImageView img, UiNode node, string url)
+        private bool LoadRemoteImage(Entry entry, ImageView img, UiNode node, string url, bool deferReveal = false)
         {
             if (string.IsNullOrEmpty(url))
-                return;
+                return false;
             var trackPending = OnScreen(node);
+            // Fast path: non-logo image already in PosterCache's in-memory index — apply directly on the main thread
+            // with zero Task allocation, ThreadPool hop, or FileInfo.Length syscall. Logos still run FittedLogo /
+            // OpaqueBounds off the UI thread.
+            if (!node.Contain && posters.TryGetCached(url, out var cachedPath, out var cachedBytes))
+            {
+                if (lifetime.IsCancellationRequested || entry.ImageUrl != url || entry.View == null)
+                    return false;
+                entry.LocalPath = cachedPath;
+                entry.Opaque = null;
+                entry.Loaded = true;
+                var current = entry.Node ?? node;
+                var waitReady = !entry.Parked;
+                ApplyLocalImage(entry, img, cachedPath, current, waitResourceReady: waitReady, countPending: trackPending && waitReady);
+                TvUiDiagnostics.ImageLoaded(entry.Key, cachedPath, entry.ImageW, entry.ImageH, cachedBytes);
+                if (!entry.Parked && img.LoadingStatus == ImageView.LoadingStatusType.Ready)
+                {
+                    if (deferReveal)
+                        return true;
+                    FinishResourcePending(entry);
+                    RevealReadyImage(entry, img);
+                }
+                return false;
+            }
             if (trackPending)
                 Interlocked.Increment(ref pendingImages);
             posters.GetAsync(url, lifetime.Token).ContinueWith(done =>
@@ -1439,7 +2076,7 @@ namespace Ru7100.TvUi
                     posted = true;
                     post(() =>
                     {
-                        if (lifetime.IsCancellationRequested || entry.ImageUrl != url)
+                        if (lifetime.IsCancellationRequested || entry.ImageUrl != url || entry.View == null)
                         {
                             if (trackPending) Interlocked.Decrement(ref pendingImages);
                             return;
@@ -1452,10 +2089,10 @@ namespace Ru7100.TvUi
                         var current = entry.Node ?? node;
                         if (current.Contain && dims.W > 0 && dims.H > 0)
                         {
-                            var fit = ImageTrim.Fit(current.X, current.Y, current.W, current.H, dims.W, dims.H, opaque, current.AnchorBottom);
+                            var fit = ImageTrim.Fit(current.X, current.Y, current.W, current.H, dims.W, dims.H, opaque, current.AnchorBottom, current.AnchorRight);
                             entry.TargetX = fit.X; entry.TargetY = fit.Y; entry.TargetW = Math.Max(0, fit.W); entry.TargetH = Math.Max(0, fit.H);
-                            img.Position = new Position(entry.TargetX, entry.TargetY, 0);
-                            img.Size = new Size(entry.TargetW, entry.TargetH, 0);
+                            SetPos(img, entry.TargetX, entry.TargetY);
+                            SetSize(img, entry.TargetW, entry.TargetH);
                         }
                         // Keep pendingImages non-zero until DALi's async loader finishes decoding (ResourceReady),
                         // so the launch intro waits until visible Home textures are actually ready on the GPU.
@@ -1485,6 +2122,7 @@ namespace Ru7100.TvUi
                     }
                 }
             }, TaskScheduler.Default);
+            return false;
         }
 
         private void HideOccludedFallbacks(string key)
@@ -1512,8 +2150,22 @@ namespace Ru7100.TvUi
 
         private string FittedLogo(string path)
         {
-            if (fittedLogos.TryGetValue(path, out var known) && (known == null || File.Exists(known)))
-                return known;
+            if (fittedLogos.TryGetValue(path, out var existing))
+            {
+                var known = existing.Value;
+                if (known == null || File.Exists(known))
+                    return known;
+                fittedLogos.TryRemove(path, out _);
+            }
+            if (fittedLogos.Count > 2000)
+                fittedLogos.Clear();
+            var created = new Lazy<string>(() => ComputeFittedLogo(path), LazyThreadSafetyMode.ExecutionAndPublication);
+            var winner = fittedLogos.GetOrAdd(path, created);
+            return winner.Value;
+        }
+
+        private string ComputeFittedLogo(string path)
+        {
             var fitted = ImageTrim.FittedCopy(path);
             if (fitted != null)
             {
@@ -1521,26 +2173,41 @@ namespace Ru7100.TvUi
                 try { bytes = new FileInfo(fitted).Length; } catch (Exception) { }
                 posters.AttachDerived(path, fitted, bytes);
             }
-            if (fittedLogos.Count > 2000)
-                fittedLogos.Clear();
-            fittedLogos[path] = fitted;
             return fitted;
+        }
+
+        private PropertyMap GetSubtitleOutlineMap(int fontSize)
+        {
+            if (subtitleOutlineCache.TryGetValue(fontSize, out var cached))
+                return cached;
+            if (subtitleOutlineCache.Count >= 16)
+            {
+                foreach (var old in subtitleOutlineCache.Values)
+                    try { old.Dispose(); } catch (Exception) { }
+                subtitleOutlineCache.Clear();
+            }
+            var outline = new PropertyMap();
+            using (var vc = new PropertyValue(colorBlack))
+                outline.Add("color", vc);
+            using (var vw = new PropertyValue((float)Math.Max(2.0, Math.Min(4.5, fontSize * 0.065))))
+                outline.Add("width", vw);
+            subtitleOutlineCache[fontSize] = outline;
+            return outline;
         }
 
         private bool UpdateText(Entry entry, UiNode node, bool first, UiNode last)
         {
             var isRich = UiRichText.Has(node);
             // Backed plain text (the subtitle cue) also depends on its box: the line clamp below and the backing pill's measured
-            // size (entry.ImageW/ImageH) are computed for node.W x node.H. A cue that stays up while a side sheet opens
-            // keeps its text but narrows from 1280 to ~520 px, so it must be clamped and measured again (it kept the
-            // one-line pill of the wide box while its text re-wrapped onto three lines). Plain wrapped text (a poster's
-            // :alt title growing with focus) is left alone: re-setting it on every focus move costs the held-key path.
+            // size (entry.ImageW/ImageH) are computed for node.W x node.H. Plain wrapped text (a poster's :alt title growing
+            // with focus) is left alone: re-setting it on every focus move costs the held-key path.
             var sameBox = first || isRich || node.Fill == null || (last.W == node.W && last.H == node.H);
-            var same = !first && sameBox && last.Text == node.Text && last.FontSize == node.FontSize && last.Color == node.Color
+            var textChanged = first || last.Text != node.Text || last.Rtl != node.Rtl || last.Wrap != node.Wrap
+                || last.TextDir != node.TextDir || !sameBox || (node.Fill != null && last.FontSize != node.FontSize);
+            var same = !first && !textChanged && last.FontSize == node.FontSize && last.Color == node.Color
                 && last.Bold == node.Bold && last.Align == node.Align && last.Wrap == node.Wrap
-                && last.Outline == node.Outline && last.Stroke == node.Stroke && last.Rtl == node.Rtl
-                && last.TextDir == node.TextDir && last.Fill == node.Fill && last.LineHeight.Equals(node.LineHeight)
-                && UiTextRun.SameRuns(last.Runs, node.Runs);
+                && last.Outline == node.Outline && last.Stroke == node.Stroke && last.Fill == node.Fill
+                && last.LineHeight.Equals(node.LineHeight) && UiTextRun.SameRuns(last.Runs, node.Runs);
             if (same)
                 return false;
 
@@ -1559,6 +2226,7 @@ namespace Ru7100.TvUi
                 label.Underline = emptyMap;
                 label.LineSpacing = 0f;
                 first = true;   // re-apply every plain-text property cleanly on a label reused from a styled subtitle
+                textChanged = true;
             }
 
             if (first || last.FontSize != node.FontSize)
@@ -1568,7 +2236,8 @@ namespace Ru7100.TvUi
             if (first || last.Wrap != node.Wrap || last.Fill != node.Fill)
             {
                 label.MultiLine = node.Wrap;
-                label.LineWrapMode = LineWrapMode.Word;
+                if (node.Wrap)
+                    label.LineWrapMode = LineWrapMode.Word;
                 label.VerticalAlignment = node.Fill != null || !node.Wrap ? VerticalAlignment.Center : VerticalAlignment.Top;
             }
             if (first || last.Wrap != node.Wrap || last.Stroke != node.Stroke)
@@ -1593,25 +2262,26 @@ namespace Ru7100.TvUi
             if (first || last.Bold != node.Bold)
                 label.FontStyle = node.Bold ? boldStyle : regularStyle;
 
-            if (first || last.Fill != node.Fill)
+            if ((first && node.Fill != null) || (!first && last.Fill != node.Fill))
             {
-                var bg = node.Fill != null ? ParseColor(node.Fill) : new Color(0f, 0f, 0f, 0f);
-                if (bg.A <= 0.001f)
+                if (node.Fill == null)
                 {
                     label.Background = emptyMap;
-                    label.BackgroundColor = new Color(0f, 0f, 0f, 0f);
+                    label.BackgroundColor = colorTransparent;
                 }
                 else
                 {
-                    const int r = 10;
-                    var nv = new NPatchVisual
+                    var bg = ParseCachedColor(node.Fill);
+                    if (bg.A <= 0.001f)
                     {
-                        URL = assets.RoundedRect(r),
-                        Border = new Rectangle(r, r, r, r),
-                        MixColor = bg,
-                        Opacity = bg.A,
-                    };
-                    label.Background = nv.OutputVisualMap;
+                        label.Background = emptyMap;
+                        label.BackgroundColor = colorTransparent;
+                    }
+                    else
+                    {
+                        const int r = 10;
+                        label.Background = GetRoundedBoxMap(assets.RoundedRect(r), r, node.Fill, bg);
+                    }
                 }
             }
 
@@ -1619,18 +2289,12 @@ namespace Ru7100.TvUi
             {
                 if (node.Stroke != null)
                 {
-                    var outline = new PropertyMap();
-                    outline.Add("color", new PropertyValue(ParseColor(node.Stroke)));
-                    outline.Add("width", new PropertyValue(4.0f));
-                    label.Outline = outline;
+                    label.Outline = GetStrokeMap(node.Stroke);
                     label.Shadow = emptyMap;
                 }
                 else if (node.Outline)
                 {
-                    var outline = new PropertyMap();
-                    outline.Add("color", new PropertyValue(new Color(0f, 0f, 0f, 1f)));
-                    outline.Add("width", new PropertyValue((float)Math.Max(2.0, Math.Min(4.5, node.FontSize * 0.065))));
-                    label.Outline = outline;
+                    label.Outline = GetSubtitleOutlineMap(node.FontSize);
                     label.Shadow = subtitleShadow;
                 }
                 else if (!first)
@@ -1640,41 +2304,52 @@ namespace Ru7100.TvUi
                 }
             }
 
-            var text = (node.Text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
-            if (node.Wrap && text.IndexOf('\n') < 0)
-                text = UiFormat.ClampLines(text, node.W, node.FontSize, UiFormat.LinesIn(node.H, node.FontSize));
-            if (node.Rtl && text.Length > 0)
-                text = string.Join("\n", text.Split('\n').Select(line => UiFormat.IsRtl(line) ? "\u200F" + line + "\u200F" : line));
-            label.Text = text;
-            // Tightly hug text when a background box is set (subtitles), instead of filling the full 1280px container.
-            if (node.Fill != null && !string.IsNullOrEmpty(text))
+            if (textChanged || (!first && last.Fill != node.Fill))
             {
-                const int padX = 28, padY = 12;
-                int natW = 0, natH = 0;
-                try
+                var text = (node.Text ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+                if (node.Wrap && text.IndexOf('\n') < 0)
+                    text = UiFormat.ClampLines(text, node.W, node.FontSize, UiFormat.LinesIn(node.H, node.FontSize));
+                if (node.Rtl && text.Length > 0)
                 {
-                    var nat = label.NaturalSize2D;
-                    if (nat != null && nat.Width > 0)
-                        natW = nat.Width;
-                    var maxInnerW = Math.Max(1, node.W - padX);
-                    var innerW = natW > 0 ? Math.Min(maxInnerW, natW + 8) : maxInnerW;
-                    var hForW = (int)Math.Ceiling(label.GetHeightForWidth(innerW));
-                    if (hForW > 0)
-                        natH = hForW;
+                    if (text.IndexOf('\n') < 0)
+                        text = "\u200F" + text + "\u200F";
+                    else
+                        text = string.Join("\n", text.Split('\n').Select(line => UiFormat.IsRtl(line) ? "\u200F" + line + "\u200F" : line));
                 }
-                catch (Exception) { }
-                if (natW <= 0)
-                    natW = text.Split('\n').Max(l => UiScale.TextW(l, node.FontSize));
-                if (natH <= 0)
-                    natH = text.Split('\n').Length * UiFormat.LineH(node.FontSize);
-                entry.ImageW = Math.Min(node.W, Math.Max(1, natW + padX));
-                entry.ImageH = Math.Min(node.H, Math.Max(1, natH + padY));
+                if (textChanged)
+                {
+                    label.Text = text;
+                    counters.TextSet++;
+                }
+                // Tightly hug text when a background box is set (subtitles), instead of filling the full 1280px container.
+                if (node.Fill != null && !string.IsNullOrEmpty(text))
+                {
+                    const int padX = 28, padY = 12;
+                    int natW = 0, natH = 0;
+                    try
+                    {
+                        var nat = label.NaturalSize2D;
+                        if (nat != null && nat.Width > 0)
+                            natW = nat.Width;
+                        var maxInnerW = Math.Max(1, node.W - padX);
+                        var innerW = natW > 0 ? Math.Min(maxInnerW, natW + 8) : maxInnerW;
+                        var hForW = (int)Math.Ceiling(label.GetHeightForWidth(innerW));
+                        if (hForW > 0)
+                            natH = hForW;
+                    }
+                    catch (Exception) { }
+                    if (natW <= 0)
+                        natW = text.Split('\n').Max(l => UiScale.TextW(l, node.FontSize));
+                    if (natH <= 0)
+                        natH = text.Split('\n').Length * UiFormat.LineH(node.FontSize);
+                    entry.ImageW = Math.Min(node.W, Math.Max(1, natW + padX));
+                    entry.ImageH = Math.Min(node.H, Math.Max(1, natH + padY));
+                }
+                else
+                {
+                    entry.ImageW = entry.ImageH = 0;
+                }
             }
-            else
-            {
-                entry.ImageW = entry.ImageH = 0;
-            }
-            counters.TextSet++;
             return true;
         }
 
@@ -1711,15 +2386,20 @@ namespace Ru7100.TvUi
                 ? (firstRun.Italic ? boldItalicStyle : boldStyle)
                 : (firstRun.Italic ? italicStyle : regularStyle);
 
-            label.BackgroundColor = node.Fill != null ? ParseColor(node.Fill) : new Color(0f, 0f, 0f, 0f);
+            label.Background = emptyMap;
+            label.BackgroundColor = node.Fill != null ? ParseColor(node.Fill) : colorTransparent;
 
             var outlineRun = NuiRichMarkup.PrimaryOutline(runs);
             if (outlineRun != null)
             {
-                var outline = new PropertyMap();
-                outline.Add("color", new PropertyValue(ParseColor(outlineRun.OutlineColor)));
-                outline.Add("width", new PropertyValue((float)Math.Max(0.5, Math.Min(12.0, outlineRun.OutlineWidth))));
-                label.Outline = outline;
+                using (var outline = new PropertyMap())
+                using (var vc = new PropertyValue(ParseColor(outlineRun.OutlineColor)))
+                using (var vw = new PropertyValue((float)Math.Max(0.5, Math.Min(12.0, outlineRun.OutlineWidth))))
+                {
+                    outline.Add("color", vc);
+                    outline.Add("width", vw);
+                    label.Outline = outline;
+                }
             }
             else
                 label.Outline = emptyMap;
@@ -1728,20 +2408,29 @@ namespace Ru7100.TvUi
             if (shadowRun != null)
             {
                 var d = (float)Math.Max(0.5, Math.Min(24.0, shadowRun.ShadowDepth));
-                var shadow = new PropertyMap();
-                shadow.Add("color", new PropertyValue(ParseColor(shadowRun.ShadowColor)));
-                shadow.Add("offset", new PropertyValue(new Vector2(d, d)));
-                label.Shadow = shadow;
+                using (var shadow = new PropertyMap())
+                using (var vc = new PropertyValue(ParseColor(shadowRun.ShadowColor)))
+                using (var off = new Vector2(d, d))
+                using (var vo = new PropertyValue(off))
+                {
+                    shadow.Add("color", vc);
+                    shadow.Add("offset", vo);
+                    label.Shadow = shadow;
+                }
             }
             else
                 label.Shadow = emptyMap;
 
             if (NuiRichMarkup.AllUnderlined(runs))
             {
-                var ul = new PropertyMap();
-                ul.Add("enable", new PropertyValue("true"));
-                ul.Add("color", new PropertyValue(ParseColor(firstRun.Color ?? "#FFFFFFFF")));
-                label.Underline = ul;
+                using (var ul = new PropertyMap())
+                using (var ve = new PropertyValue("true"))
+                using (var vc = new PropertyValue(ParseColor(firstRun.Color ?? "#FFFFFFFF")))
+                {
+                    ul.Add("enable", ve);
+                    ul.Add("color", vc);
+                    label.Underline = ul;
+                }
             }
             else
                 label.Underline = emptyMap;
@@ -1756,103 +2445,113 @@ namespace Ru7100.TvUi
             entry.WasRichText = true;
         }
 
-        private void AddToStage(View view) => stage.Add(view);
-        private void RemoveFromStage(View view) { try { stage.Remove(view); } catch (Exception) { } }
-
         private static bool IsCardRoundedGradient(Entry e, string prefix) =>
             e != null && e.Role == ViewRole.Gradient && e.Node != null && e.Node.EffectiveRadius > 0
             && e.Key.Length > prefix.Length + 1 && e.Key.StartsWith(prefix, StringComparison.Ordinal) && e.Key[prefix.Length] == ':';
 
-        /// Dense 0-based SiblingOrder assignment matching DALi's child-array index semantics:
-        /// parked views stay hidden on stage at index 0, background sits above them, and active views sit in exact order above that.
-        /// Defers a card :art CornerOverlay past immediately-following rounded gradients (:tint, :ink, :scrim).
-        private int lastBaseOrder = -1;
-
-        private void RestackDense(List<string> order)
+        private void StageAdd(View view)
         {
-            var baseZ = parkOrder.Count;
-            for (var p = parkOrder.First; p != null; p = p.Next)
-                if (p.Value.Value.CornerOverlay != null)
-                    baseZ++;
+            stage.Add(view);
+            stageOrder.Add(view);
+        }
 
-            var same = baseZ == lastBaseOrder && order.Count == lastOrder.Count;
-            var diffAt = 0;
-            if (same)
+        private void StageRemove(View view)
+        {
+            stageOrder.Remove(view);
+            try { stage.Remove(view); } catch (Exception) { }
+        }
+
+        /// Moves `view` immediately above `below` in stage's child list using C# mirror `stageOrder` + SiblingOrder
+        /// (0 P/Invokes when already right above `below`, and only touches the single out-of-order view).
+        private void RaiseViewAbove(View view, View below)
+        {
+            var curIdx = stageOrder.IndexOf(view);
+            var belowIdx = stageOrder.IndexOf(below);
+            if (curIdx < 0 || belowIdx < 0)
+                return;
+            var targetIdx = curIdx < belowIdx ? belowIdx : belowIdx + 1;
+            if (curIdx == targetIdx)
+                return;
+            view.SiblingOrder = targetIdx;
+            stageOrder.RemoveAt(curIdx);
+            stageOrder.Insert(targetIdx, view);
+        }
+
+        /// Relative z-order sync: keeps background permanently at stage index 0, leaves hidden parked views in place
+        /// (never detaching/reattaching ImageViews across parents), and repositions ONLY the handful of views whose
+        /// relative order changed (typically 2–6 SiblingOrder writes per keypress instead of 150–250).
+        /// Defers a card :art CornerOverlay past immediately-following rounded gradients (:tint, :ink, :scrim).
+        private void Restack(List<string> order)
+        {
+            var old = lastOrder;
+            var j = 0;
+            View below = background;
+            restacked.Clear();
+            var seen = seenKeys;
+            Entry deferredCorner = null;
+            string deferredPrefix = null;
+            bool deferredMoved = false;
+            void FlushDeferredCorner()
             {
-                for (var i = 0; i < order.Count; i++)
+                if (deferredCorner == null)
+                    return;
+                if (deferredMoved || deferredCorner.OverlayFresh)
                 {
-                    if (order[i] != lastOrder[i] || (entries.TryGetValue(order[i], out var e) && e.Fresh))
+                    RaiseViewAbove(deferredCorner.CornerOverlay, below);
+                    deferredCorner.OverlayFresh = false;
+                }
+                below = deferredCorner.CornerOverlay;
+                deferredCorner = null;
+                deferredPrefix = null;
+                deferredMoved = false;
+            }
+            for (var i = 0; i < order.Count; i++)
+            {
+                var key = order[i];
+                if (!entries.TryGetValue(key, out var entry))
+                    continue;
+                if (deferredCorner != null && !IsCardRoundedGradient(entry, deferredPrefix))
+                    FlushDeferredCorner();
+                while (j < old.Count && (restacked.Contains(old[j]) || !seen.Contains(old[j]) || !entries.TryGetValue(old[j], out var other) || other.Fresh))
+                    j++;
+                var moved = false;
+                if (!entry.Fresh && j < old.Count && old[j] == key)
+                {
+                    j++;
+                }
+                else
+                {
+                    RaiseViewAbove(entry.View, below);
+                    restacked.Add(key);
+                    counters.Restacked++;
+                    moved = true;
+                }
+                entry.Fresh = false;
+                entry.ZOrder = i;
+                below = entry.View;
+                if (deferredCorner != null && moved)
+                    deferredMoved = true;
+                if (entry.CornerOverlay != null)
+                {
+                    if (entry.Key.EndsWith(":art", StringComparison.Ordinal))
                     {
-                        same = false;
-                        diffAt = i;
-                        break;
+                        deferredCorner = entry;
+                        deferredPrefix = entry.Key.Substring(0, entry.Key.Length - 4);
+                        deferredMoved = moved;
+                    }
+                    else
+                    {
+                        if (moved || entry.OverlayFresh)
+                        {
+                            RaiseViewAbove(entry.CornerOverlay, below);
+                            entry.OverlayFresh = false;
+                        }
+                        below = entry.CornerOverlay;
                     }
                 }
             }
-            else if (baseZ == lastBaseOrder)
-            {
-                var min = Math.Min(order.Count, lastOrder.Count);
-                while (diffAt < min && order[diffAt] == lastOrder[diffAt] && !(entries.TryGetValue(order[diffAt], out var e) && e.Fresh))
-                    diffAt++;
-            }
-
-            if (!same)
-            {
-                if (baseZ != lastBaseOrder)
-                    background.SiblingOrder = baseZ;
-                var z = baseZ + 1;
-                Entry deferredCorner = null;
-                string deferredPrefix = null;
-                for (var i = 0; i < order.Count; i++)
-                {
-                    if (!entries.TryGetValue(order[i], out var entry))
-                        continue;
-                    if (deferredCorner != null && !IsCardRoundedGradient(entry, deferredPrefix))
-                    {
-                        if (deferredCorner.OverlaySiblingOrder != z || deferredCorner.Fresh || i >= diffAt)
-                        {
-                            deferredCorner.CornerOverlay.SiblingOrder = z;
-                            deferredCorner.OverlaySiblingOrder = z;
-                        }
-                        z++;
-                        deferredCorner = null;
-                        deferredPrefix = null;
-                    }
-                    if (i >= diffAt || entry.Fresh || entry.SiblingOrder != z)
-                    {
-                        entry.View.SiblingOrder = z;
-                        entry.SiblingOrder = z;
-                        counters.Restacked++;
-                    }
-                    z++;
-                    if (entry.CornerOverlay != null)
-                    {
-                        if (entry.Key.EndsWith(":art", StringComparison.Ordinal))
-                        {
-                            deferredCorner = entry;
-                            deferredPrefix = entry.Key.Substring(0, entry.Key.Length - 4);
-                        }
-                        else
-                        {
-                            if (i >= diffAt || entry.Fresh || entry.OverlaySiblingOrder != z)
-                            {
-                                entry.CornerOverlay.SiblingOrder = z;
-                                entry.OverlaySiblingOrder = z;
-                            }
-                            z++;
-                        }
-                    }
-                    entry.Fresh = false;
-                }
-                if (deferredCorner != null)
-                {
-                    deferredCorner.CornerOverlay.SiblingOrder = z;
-                    deferredCorner.OverlaySiblingOrder = z;
-                }
-                lastBaseOrder = baseZ;
-            }
-
-            spareOrder = lastOrder;
+            FlushDeferredCorner();
+            spareOrder = old;
             lastOrder = order;
         }
 
@@ -1869,18 +2568,15 @@ namespace Ru7100.TvUi
                 DestroyView(entry);
                 return;
             }
-            // Keep hidden on stage at index 0 (never detach/reattach ImageViews across stage on Tizen 5.0 DALi).
+            // Keep hidden on stage without changing SiblingOrder (DALi skips hidden views and never detaches
+            // ImageViews across parents, avoiding Tizen 5.0 GL texture handle corruption AND baseZ restack storms).
             SetVisible(entry, false);
-            entry.View.SiblingOrder = 0;
-            if (entry.CornerOverlay != null)
-                entry.CornerOverlay.SiblingOrder = 0;
             entry.Parked = true;
             entry.Fresh = true;
             entry.Exiting = false;
             entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
             entry.FinishAtMs = 0;
-            entry.SiblingOrder = 0;
-            entry.OverlaySiblingOrder = 0;
+            entry.ZOrder = -1;
             parked[key] = parkOrder.AddLast(new KeyValuePair<string, Entry>(key, entry));
             if (picture)
                 parkedPictures++;
@@ -1935,39 +2631,68 @@ namespace Ru7100.TvUi
             DestroyView(node.Value.Value);
         }
 
-        private void DestroyView(Entry entry)
+        private void DestroyView(Entry entry, bool immediateDispose = false)
         {
-            // Detach from stage only; let GC collect the managed wrapper after DALi's render thread finishes any in-flight frame.
+            FinishResourcePending(entry);
+            if (entry == heroFadeTarget)
+                StopHeroCrossfade();
+            if (deferredHeroEntry == entry)
+            {
+                deferredHeroEntry = null;
+                deferredHeroNode = null;
+                deferredHeroUrl = null;
+            }
+            var readyAt = clock.ElapsedMilliseconds + DeferredDisposeDelayMs;
             if (entry.CornerOverlay != null)
             {
-                RemoveFromStage(entry.CornerOverlay);
+                var ov = entry.CornerOverlay;
                 entry.CornerOverlay = null;
+                entry.CornerOverlayVisible = false;
+                StageRemove(ov);
+                if (immediateDispose)
+                    try { ov.Dispose(); } catch (Exception) { }
+                else
+                    disposeQueue.Enqueue((ov, readyAt));
             }
             if (entry.View != null)
             {
-                RemoveFromStage(entry.View);
+                var v = entry.View;
+                if (entry.ResourceReadyHandler != null && v is ImageView img)
+                {
+                    try { img.ResourceReady -= entry.ResourceReadyHandler; } catch (Exception) { }
+                    entry.ResourceReadyHandler = null;
+                }
+                entry.View = null;
+                StageRemove(v);
+                if (immediateDispose)
+                    try { v.Dispose(); } catch (Exception) { }
+                else
+                    disposeQueue.Enqueue((v, readyAt));
             }
         }
 
         // ---- helpers ----
 
-        private static Vector4 CoverPixelArea(int iw, int ih, int bw, int bh, double cropX, double cropY)
+        private static void ComputeCoverArea(int iw, int ih, int bw, int bh, double cropX, double cropY, out float px, out float py, out float vw, out float vh)
         {
             if (iw <= 0 || ih <= 0 || bw <= 0 || bh <= 0)
-                return new Vector4(0f, 0f, 1f, 1f);
+            {
+                px = 0f; py = 0f; vw = 1f; vh = 1f;
+                return;
+            }
             double imgAspect = (double)iw / ih, boxAspect = (double)bw / bh;
-            double vw = 1, vh = 1, px = 0, py = 0;
+            double w = 1, h = 1, x = 0, y = 0;
             if (imgAspect > boxAspect)
             {
-                vw = boxAspect / imgAspect;
-                px = (1 - vw) * cropX;
+                w = boxAspect / imgAspect;
+                x = (1 - w) * cropX;
             }
             else if (boxAspect > imgAspect)
             {
-                vh = imgAspect / boxAspect;
-                py = (1 - vh) * cropY;
+                h = imgAspect / boxAspect;
+                y = (1 - h) * cropY;
             }
-            return new Vector4((float)px, (float)py, (float)vw, (float)vh);
+            px = (float)x; py = (float)y; vw = (float)w; vh = (float)h;
         }
 
         private (int W, int H) ReadDimensions(string path)
@@ -2027,22 +2752,31 @@ namespace Ru7100.TvUi
             return (0, 0);
         }
 
-        internal Color ParseColor(string hex)
+        private CachedColor ParseCachedColor(string hex)
         {
             if (string.IsNullOrEmpty(hex))
-                return new Color(0f, 0f, 0f, 0f);
+                return new CachedColor { Native = colorTransparent };
             if (colorCache.TryGetValue(hex, out var cached))
                 return cached;
             if (hex[0] != '#' || hex.Length < 7)
-                return new Color(0f, 0f, 0f, 0f);
+                return new CachedColor { Native = colorTransparent };
             float Part(int at) => (Hex(hex[at]) * 16 + Hex(hex[at + 1])) / 255f;
+            var r = Part(1);
+            var g = Part(3);
+            var b = Part(5);
             var a = hex.Length >= 9 ? Part(7) : 1f;
-            var c = new Color(Part(1), Part(3), Part(5), a);
-            if (colorCache.Count > 512)
+            var c = new CachedColor { R = r, G = g, B = b, A = a, Native = new Color(r, g, b, a) };
+            if (colorCache.Count >= 512)
+            {
+                foreach (var old in colorCache.Values)
+                    try { old.Native.Dispose(); } catch (Exception) { }
                 colorCache.Clear();
+            }
             colorCache[hex] = c;
             return c;
         }
+
+        internal Color ParseColor(string hex) => ParseCachedColor(hex).Native;
 
         private static int Hex(char c) =>
             c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : 0;
@@ -2059,7 +2793,7 @@ namespace Ru7100.TvUi
                     continue;
                 list.Add(new
                 {
-                    z = e.SiblingOrder,
+                    z = e.ZOrder,
                     key,
                     role = e.Role.ToString(),
                     x = (int)Math.Round(e.TargetX),
@@ -2087,7 +2821,7 @@ namespace Ru7100.TvUi
 
         public void Dispose()
         {
-            CancelActiveBatch(clock.ElapsedMilliseconds);
+            CancelAllBatchForDispose();
             try
             {
                 if (heroFadeRunning) heroFadeAnim.Stop(Animation.EndActions.Cancel);
@@ -2095,17 +2829,60 @@ namespace Ru7100.TvUi
             }
             catch (Exception) { }
             heroFadeRunning = false;
+            heroFadeTarget = null;
             heroFadeAnim.Finished -= OnHeroFadeFinished;
             batchAnim.Finished -= OnBatchFinished;
             trailers.Hide();
             lifetime.Cancel();
+
+            pendingResourceEntries.Clear();
             foreach (var entry in entries.Values.ToList())
-                DestroyView(entry);
+                DestroyView(entry, immediateDispose: true);
             entries.Clear();
             while (parkOrder.First != null)
-                DropParked(parkOrder.First);
-            RemoveFromStage(background);
-            window.Remove(stage);
+            {
+                var node = parkOrder.First;
+                parkOrder.Remove(node);
+                parked.Remove(node.Value.Key);
+                DestroyView(node.Value.Value, immediateDispose: true);
+            }
+            parkedPictures = 0;
+            while (disposeQueue.Count > 0)
+            {
+                try { disposeQueue.Dequeue().View.Dispose(); } catch (Exception) { }
+            }
+
+            try { if (barA != null) { background.Remove(barA); barA.Dispose(); barA = null; } } catch (Exception) { }
+            try { if (barB != null) { background.Remove(barB); barB.Dispose(); barB = null; } } catch (Exception) { }
+            try { StageRemove(background); background.Dispose(); } catch (Exception) { }
+            try { window.Remove(stage); stage.Dispose(); } catch (Exception) { }
+            try { batchAnim.Dispose(); } catch (Exception) { }
+            try { heroFadeAnim.Dispose(); } catch (Exception) { }
+
+            foreach (var m in visualMapCache.Values)
+                try { m.Dispose(); } catch (Exception) { }
+            visualMapCache.Clear();
+            foreach (var m in strokeMapCache.Values)
+                try { m.Dispose(); } catch (Exception) { }
+            strokeMapCache.Clear();
+            foreach (var m in subtitleOutlineCache.Values)
+                try { m.Dispose(); } catch (Exception) { }
+            subtitleOutlineCache.Clear();
+            foreach (var c in colorCache.Values)
+                try { c.Native.Dispose(); } catch (Exception) { }
+            colorCache.Clear();
+
+            try { boldStyle.Dispose(); } catch (Exception) { }
+            try { regularStyle.Dispose(); } catch (Exception) { }
+            try { italicStyle.Dispose(); } catch (Exception) { }
+            try { boldItalicStyle.Dispose(); } catch (Exception) { }
+            try { subtitleOutline.Dispose(); } catch (Exception) { }
+            try { subtitleShadow.Dispose(); } catch (Exception) { }
+            try { emptyMap.Dispose(); } catch (Exception) { }
+            try { colorTransparent.Dispose(); } catch (Exception) { }
+            try { colorWhite.Dispose(); } catch (Exception) { }
+            try { colorBlack.Dispose(); } catch (Exception) { }
+            lifetime.Dispose();
         }
     }
 }
