@@ -28,13 +28,26 @@ namespace Ru7100.Core.Ui
             {
                 // Mid-playback (buffering, switching source): a small card over the video, which stays visible.
                 var status = s.Error ?? s.StatusText ?? (s.State == PlayerState.Buffering ? Tr.F("player.buffering-percent", "Buffering {0}%", s.BufferingPercent) : Tr.T("player.starting", "Starting…"));
-                // Centred on the screen, or in the space left of an open side panel.
+                // Centred on the screen, or in the space left of an open side panel or of the overlay's next-episode
+                // preview (which covers the right of the card's band).
                 var panelX = SidePanelX(vm);
+                if (panelX == 0 && NextPreviewShown(vm))
+                    panelX = RightEdge - NextCardW;
                 var right = panelX > 0 ? panelX - 48 : UiFrame.Width - M;
                 var w = Math.Min(1100, right - M);
                 var x = panelX > 0 ? M + (right - M - w) / 2 : (UiFrame.Width - w) / 2;
-                f.Box("player:status:bg", x, 466, w, 148, UiTheme.Scrim).R(UiTheme.RadiusPanel);
-                LineIn(f, "player:status", x + 32, 466, 148, w - 64, status, UiScale.Heading, align: UiAlign.Center);
+                const int cardY = 466, cardH = 148;
+                f.Box("player:status:bg", x, cardY, w, cardH, UiTheme.Scrim).R(UiTheme.RadiusPanel);
+                // Beside the wide tracks sheet the card is narrow: a line that does not fit at Heading size wraps onto
+                // two Prose lines in the same card instead of losing its end.
+                if (Math.Ceiling(status.Length * UiScale.Heading * UiFormat.GlyphWidth) <= w - 64)
+                    LineIn(f, "player:status", x + 32, cardY, cardH, w - 64, status, UiScale.Heading, align: UiAlign.Center);
+                else
+                {
+                    var lines = Math.Ceiling(status.Length * UiScale.Prose * UiFormat.GlyphWidth) <= w - 64 ? 1 : 2;
+                    var textH = lines * UiScale.LineH(UiScale.Prose);
+                    f.Paragraph("player:status", x + 32, cardY + (cardH - textH) / 2, w - 64, lines, status, UiScale.Prose, align: UiAlign.Center);
+                }
             }
             else if (vm.ResumeFlashVisible && !vm.OverlayVisible)
             {
@@ -63,6 +76,10 @@ namespace Ru7100.Core.Ui
                 CreditsCard(f, vm);
             Subtitles(f, vm);   // on top of everything, so the style preview stays visible
         }
+
+        /// The overlay shows the next episode's preview card (Next episode row focused, no sheet).
+        private static bool NextPreviewShown(PlayerViewModel vm) =>
+            vm.OverlayVisible && vm.Panel == PlayerPanel.None && vm.FocusedRow == OverlayRow.NextEpisode && vm.NextVideo != null;
 
         /// Before the first picture (or after a start failed) the player shows a title card instead of a black screen.
         internal static bool LoadingScreen(PlayerSnapshot s) =>
@@ -134,11 +151,19 @@ namespace Ru7100.Core.Ui
             Line(f, "player:loading:step:" + (step - 1), M, y, stageW, stage, UiScale.Meta, bold: true);
             var seconds = vm.StartElapsedMs / 1000;
             var detail = RepeatsStage(s, step) ? null : s.StatusText;
-            var status = UiFormat.Facts(detail, seconds >= 3 ? Tr.F("player.elapsed-seconds", "{0} s", seconds) : null).Replace("  ·  ", " · ");
+            // The elapsed time ends the line and is never the part that gets cut: a long detail ("Starting next: <title>")
+            // gives way first.
+            var elapsed = seconds >= 3 ? Tr.F("player.elapsed-seconds", "{0} s", seconds) : null;
+            var statusW = 1300 - stageW - 40;
+            if (detail != null && elapsed != null)
+                detail = FitLabel(detail, (int)(statusW - (elapsed.Length + 3) * UiScale.Meta * UiFormat.GlyphWidth) - 8, UiScale.Meta);
+            else if (detail != null)
+                detail = FitLabel(detail, statusW - 8, UiScale.Meta);
+            var status = UiFormat.Facts(detail, elapsed).Replace("  ·  ", " · ");
             if (!string.IsNullOrEmpty(status))
             {
                 Line(f, "player:loading:sep", M + stageW + 8, y, 24, "·", UiScale.Meta, UiTheme.TextFaint, align: UiAlign.Center);
-                Line(f, "player:status", M + stageW + 40, y, 1300 - stageW - 40, status, UiScale.Meta, UiTheme.TextDim);
+                Line(f, "player:status", M + stageW + 40, y, statusW, status, UiScale.Meta, UiTheme.TextDim);
             }
             // Indeterminate progress: a line that fills by stage (no invented percentage within a stage).
             var barY = y + UiScale.LineH(UiScale.Meta) + 14;
@@ -317,7 +342,10 @@ namespace Ru7100.Core.Ui
             var x = Sheet(f, SheetX, Tr.T("player.style.title", "Subtitle settings"), Tr.F("player.style.count", "{0} / {1}", focus + 1, rows.Count));
             var start = f.Nodes.Count;
             const int rowH = UiScale.PanelRowH;
-            var hintH = UiScale.LineH(UiScale.Hint);
+            // The Timing row's hint is longer than the sheet is wide: it takes two lines (always reserved, so the rows
+            // never move as focus changes rows) instead of losing its end.
+            var hintW = RightEdge - x - 2 * SheetPad;
+            var hintH = 2 * UiScale.LineH(UiScale.Hint);
             var visible = Math.Min(rows.Count, (UiScale.Bottom - hintH - 16 - SheetListY) / rowH);
             var first = Window(focus, rows.Count, visible);
             for (var i = first; i < first + visible; i++)
@@ -325,7 +353,9 @@ namespace Ru7100.Core.Ui
                 var row = rows[i];
                 SettingRow(f, "style:" + row, x, SheetListY + (i - first) * rowH, RightEdge - x, rowH - SheetRowGap, PlayerViewModel.StyleLabel(row), vm.StyleValue(row), vm.FocusedStyleRow == row, true);
             }
-            Line(f, "style:hint", x + SheetPad, UiScale.Bottom - hintH, RightEdge - x - 2 * SheetPad, PlayerViewModel.StyleHint(vm.FocusedStyleRow), UiScale.Hint, UiTheme.TextFaint);
+            var hint = PlayerViewModel.StyleHint(vm.FocusedStyleRow);
+            var hintLines = Math.Ceiling(hint.Length * UiScale.Hint * UiFormat.GlyphWidth) <= hintW ? 1 : 2;
+            f.Paragraph("style:hint", x + SheetPad, UiScale.Bottom - hintLines * UiScale.LineH(UiScale.Hint), hintW, hintLines, hint, UiScale.Hint, UiTheme.TextFaint);
             Animate(f, start, UiEnter.SlideLeft, 160);
         }
 

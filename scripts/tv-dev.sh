@@ -28,12 +28,14 @@ set -euo pipefail
 command="dev"
 force=""
 remote_ui=""
+use_nui=""
 for arg in "$@"; do
   case "$arg" in
     --force) force=1 ;;
     --remote-ui) remote_ui=1 ;;
+    --nui) use_nui=1 ;;
     launch|status|trace) command="$arg" ;;
-    *) printf 'usage: %s [--force] [--remote-ui] [launch|status|trace]\n' "$0" >&2; exit 2 ;;
+    *) printf 'usage: %s [--force] [--remote-ui] [--nui] [launch|status|trace]\n' "$0" >&2; exit 2 ;;
   esac
 done
 
@@ -88,6 +90,9 @@ build_app() {
   if [[ -n "$remote_ui" ]]; then
     ensure_remote_config
     extra=(-p:RemoteUi=true "-p:RemoteUiConfigPath=$remote_config")
+  fi
+  if [[ -n "$use_nui" ]]; then
+    extra+=(-p:UseNui=true)
   fi
   if ! dotnet build "$project/probe/Ru7100Probe.csproj" --configuration "$configuration" --nologo \
     "-p:ApiKeysPath=$api_keys" "${extra[@]}" >"$out/build.log" 2>&1; then

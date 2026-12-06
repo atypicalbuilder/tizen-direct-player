@@ -146,6 +146,7 @@ namespace Ru7100.Core.App
                 Dispatcher = platform.Dispatcher ?? new ImmediateDispatcher(),
                 Clock = new EngineUiClock(platform.Clock),
                 Feedback = Feedback,
+                Store = Store,
             };
             if (platform.Catalog == null)
             {
@@ -167,6 +168,12 @@ namespace Ru7100.Core.App
                 // Busy from the moment a play is resolving or starting (and through recovery), not only once it plays.
                 DiscoveryEngine.Busy = () => PlaybackMapping.IsSessionActive(Session.GetStatus(), now());
                 DiscoveryEngine.Sources.Add(Ru7100.Core.Discovery.AddonCatalogSource.KitsuAnime(discoveryHttp));
+                // Keyless, bounded extra candidates: a few streaming services a day, and the viewer's installed catalog
+                // add-ons. Network-backed, so only with the real catalog (tests that pass fakes stay offline).
+                if (platform.Catalog == null && Ui.ServiceCatalog != null)
+                    DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.StreamingServicesSource(Ui.ServiceCatalog));
+                if (platform.Catalog == null && Registry != null)
+                    DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.InstalledCatalogsSource(discoveryHttp, Registry.GetInstalledAsync, Registry.GetCatalogsAsync));
                 DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.TvMazeShowUpdates(discoveryHttp));
                 DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.TmdbSource(token => Ru7100.Core.Discovery.DiscoveryApiKeys.LoadAsync(Store, token), platform.Http));
                 Discovery = new Ru7100.Core.Discovery.DiscoveryRefresher(DiscoveryEngine, Recommendations, now, DiscoveryEngine.Busy, null, Log);

@@ -157,7 +157,7 @@ namespace Ru7100.Tests.Ui
         [Fact]
         public void AShowWithANewEpisodeIsLabelledAndMovesToTheFrontOfContinueWatching()
         {
-            var h = Harness();                             // Breaking Bad, stopped part-way
+            var h = Harness();                             // Breaking Bad, stopped part-way three days ago
             var now = h.Clock.UtcNow;
             h.Library.Entries["tt0903747"].Modified = now.AddDays(-3);
             h.Library.Entries["tt0903747"].State.LastWatched = now.AddDays(-3);

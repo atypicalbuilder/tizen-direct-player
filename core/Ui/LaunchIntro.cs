@@ -68,6 +68,26 @@ namespace Ru7100.Core.Ui
 
         public long Elapsed(long nowMs) => startMs < 0 ? 0 : nowMs - startMs;
 
+        /// Discrete visual phase of the intro at `nowMs`. The layout only needs to rebuild when this value changes
+        /// (at each beat, each letter stagger, reveal-under-cover, loading-bar tick, handoff, or done) — avoiding
+        /// redundant redraws during the 700 ms handoff flight so GPU animations run uninterrupted.
+        public int VisualPhase(long nowMs)
+        {
+            if (Done) return 999;
+            if (startMs < 0) return 0;
+            if (handoffAtMs >= 0) return 500;
+            var t = Elapsed(nowMs);
+            if (t < BeatOneMs) return 1;
+            if (t < NudgeBackMs) return 2;
+            if (t < GlowMs) return 3;
+            if (t < WordMs) return 4;
+            if (t < WordMs + LetterDelayMs) return 5;
+            var letters = (int)Math.Min(6, (t - (WordMs + LetterDelayMs)) / LetterStaggerMs + 1);
+            if (t < HomeUnderCoverMs) return 5 + letters;
+            if (t < MinHandoffMs + 1400) return 20;
+            return 30 + (int)((t - (MinHandoffMs + 1400)) / 250);
+        }
+
         /// Moves the timeline on. `homeReady`: Home has its first row and billboard, so the intro may hand over.
         public void Tick(long nowMs, bool homeReady)
         {

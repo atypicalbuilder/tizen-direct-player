@@ -23,7 +23,7 @@ namespace Ru7100Probe
     /// - The video fills the screen (letterboxed) unless SetVideoArea sets a region of interest.
     public sealed class TizenPlayerBackend : IPlayerBackend, ISubtitleCapablePlayer, IVideoAreaPlayer, IInterruptiblePlayer, IVideoFormatSource, IDisposable
     {
-        private readonly ElmSharp.Window window;
+        private readonly Func<Display> createDisplay;
         private readonly Action<Action> post;
         private readonly Action<string> log;
         private readonly object gate = new object();
@@ -42,6 +42,18 @@ namespace Ru7100Probe
 
         /// Frames per second of the opened video as the player reports it (whole numbers: 23 for 23.976).
         public int? VideoFps => videoFps;
+
+        private int videoWidth, videoHeight;
+
+        /// The opened video's size in pixels, so a painter with a transparent window can paint the letterbox bars
+        /// itself (the video plane leaves them see-through, which shows the launcher under an alpha window). False
+        /// while nothing is prepared, when the size is unknown, or when a region of interest places the picture.
+        public bool TryGetPictureSize(out int width, out int height)
+        {
+            width = videoWidth;
+            height = videoHeight;
+            return player != null && !roi.HasValue && width > 0 && height > 0;
+        }
         private Tizen.Multimedia.Rectangle? roi;
         private bool disposed;
         private string interruption;
@@ -59,8 +71,14 @@ namespace Ru7100Probe
 
         /// window: the app's main window. post: runs an action on the UI main loop (null = call directly).
         public TizenPlayerBackend(ElmSharp.Window window, Action<Action> post = null, Action<string> log = null)
+            : this(() => new Display(window ?? throw new ArgumentNullException(nameof(window))), post, log)
         {
-            this.window = window ?? throw new ArgumentNullException(nameof(window));
+        }
+
+        /// createDisplay: creates the Display bound to the app's main window (ElmSharp or Tizen.NUI).
+        public TizenPlayerBackend(Func<Display> createDisplay, Action<Action> post = null, Action<string> log = null)
+        {
+            this.createDisplay = createDisplay ?? throw new ArgumentNullException(nameof(createDisplay));
             this.post = post;
             this.log = log;
         }
@@ -165,7 +183,7 @@ namespace Ru7100Probe
                 RaiseState();
                 try
                 {
-                    created.Display = new Display(window);
+                    created.Display = createDisplay();
                     created.ErrorOccurred += OnError;
                     created.PlaybackCompleted += OnCompleted;
                     created.BufferingProgressChanged += OnBuffering;
@@ -200,6 +218,8 @@ namespace Ru7100Probe
                     catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { durationMs = 0; }
                     try { var fps = created.StreamInfo.GetVideoProperties().Fps; videoFps = fps > 0 ? (int?)fps : null; Log("video fps " + fps); }
                     catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { videoFps = null; Log("video fps: " + error.Message); }
+                    try { var size = created.StreamInfo.GetVideoProperties().Size; videoWidth = size.Width; videoHeight = size.Height; Log("video size " + size.Width + "x" + size.Height); }
+                    catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { videoWidth = videoHeight = 0; Log("video size: " + error.Message); }
                     audioTracks = ReadTracks(created.AudioTrackInfo);
                     selectedAudio = audioTracks.Count == 0 ? null : ReadSelectedAudio(created);
                     subtitleTracks = ReadTracks(created.SubtitleTrackInfo);
@@ -518,6 +538,7 @@ namespace Ru7100Probe
             {
                 old = player;
                 player = null;
+                videoWidth = videoHeight = 0;
             }
             if (old == null)
                 return;

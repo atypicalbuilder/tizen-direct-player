@@ -341,15 +341,19 @@ function paint(state) {
     if (el && el._kind !== kind) { dropNode(el); el = null; }
     if (!el) {
       el = document.createElement('div');
-      el._kind = kind; el.dataset.key = n.k; el.style.position = 'absolute';
+      el._kind = kind; el.dataset.key = n.k; el.style.position = 'absolute'; el.style.left = '0px'; el.style.top = '0px'; el.style.willChange = 'transform,opacity';
       if (kind === 2) { const img = document.createElement('img'); img.style.cssText = 'width:100%;height:100%;display:block'; img.onerror = () => ruLogoError(img); img.onload = () => { if (img.dataset.ct) ruFitLogo(img); }; el.appendChild(img); }
       if (kind === 3) { el.style.pointerEvents = 'none'; el.style.background = 'transparent'; }
       stage.appendChild(el); els.set(n.k, el);
     }
     const s = el.style;
-    s.left = (n.x || 0) + 'px'; s.top = (n.y || 0) + 'px'; s.width = (n.w || 0) + 'px'; s.height = (n.h || 0) + 'px';
-    s.opacity = n.o || 0; s.zIndex = i + 1;
-    s.borderRadius = (n.r || 0) + 'px'; s.overflow = n.r || kind === 1 ? 'hidden' : '';   // every frame: text clips (ellipsis) even when its content is unchanged
+    const nx = n.x || 0, ny = n.y || 0, nw = n.w || 0, nh = n.h || 0, no = n.o || 0, nr = n.r || 0, nz = i + 1;
+    if (el._x !== nx || el._y !== ny) { el._x = nx; el._y = ny; s.transform = 'translate3d(' + nx + 'px,' + ny + 'px,0)'; }
+    if (el._w !== nw) { el._w = nw; s.width = nw + 'px'; }
+    if (el._h !== nh) { el._h = nh; s.height = nh + 'px'; }
+    if (el._o !== no) { el._o = no; s.opacity = no; }
+    if (el._z !== nz) { el._z = nz; s.zIndex = nz; }
+    if (el._r !== nr) { el._r = nr; s.borderRadius = nr + 'px'; s.overflow = nr || kind === 1 ? 'hidden' : ''; }
     if (kind === 2 && n.ct) ruFitLogo(el.firstChild);   // logos follow their box as it moves (opaque-part fit, TrimScript)
     const sig = JSON.stringify([kind === 1 ? n.h : 0, n.sk, n.f, n.s, n.fs, n.c, n.b, n.a, n.wr, n.ol, n.img, n.ct, n.ab, n.cx, n.cy, n.v, n.ti, n.m, n.hz, n.mk, n.sh, n.rtl, n.pl, n.ar, n.ru, n.lh]);
     if (el._sig === sig) return;

@@ -46,6 +46,11 @@ namespace Ru7100.Core.Discovery
         public Dictionary<string, int> Playability { get; set; }
         public List<string> Errors { get; set; }
         public int TotalItems { get; set; }
+        /// Seeds and genres that got rows this run (they rotate across days), and how many eligible titles carried
+        /// impression fatigue.
+        public List<string> RowSeeds { get; set; }
+        public List<string> RowGenres { get; set; }
+        public int Fatigued { get; set; }
     }
 
     public sealed class DiscoveryEngine
@@ -59,9 +64,11 @@ namespace Ru7100.Core.Discovery
         private readonly Action<string> log;
         public DiscoverySettings Settings { get; }
         public int MaxFactLookups { get; set; } = 300;
-        public int MaxPlayabilityChecks { get; set; } = 80;
+        public int MaxPlayabilityChecks { get; set; } = 140;
         public int Concurrency { get; set; } = 4;
         public int CatalogPages { get; set; } = 2;
+        /// The viewer's strongest genres whose popular lists are gathered.
+        public int GatherGenres { get; set; } = 5;
         /// True while playback starts or runs: the engine waits between requests so it never competes with a start.
         public Func<bool> Busy { get; set; }
         /// How often a waiting refresh looks at Busy again.
@@ -90,6 +97,7 @@ namespace Ru7100.Core.Discovery
             var verdicts = new PlayabilityCache(store);
             await facts.LoadAsync(token).ConfigureAwait(false);
             await verdicts.LoadAsync(token).ConfigureAwait(false);
+            var impressions = await ImpressionHistory.LoadAsync(store, Settings, token).ConfigureAwait(false);
 
             // 1. Taste profile from the TV's own data.
             var builder = new ProfileBuilder(Settings, at);
@@ -128,8 +136,8 @@ namespace Ru7100.Core.Discovery
             profile.CalibrateGenres(genreCounts);
             log("discovery: " + pool.Count + " candidates (" + watch.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s)");
 
-            // 4. Filter and score.
-            var ranker = new Ranker(profile, Settings, at);
+            // 4. Filter and score (with impression fatigue, the daily offset and the pool's genre rarity).
+            var ranker = new Ranker(profile, Settings, at, impressions, genreCounts, pool.Count);
             var filtered = new Dictionary<string, int>();
             var eligible = new List<Scored>();
             var inSourceRows = new HashSet<string>(context.Rows.SelectMany(r => r.Items).Select(i => i.Id), StringComparer.Ordinal);
@@ -156,7 +164,7 @@ namespace Ru7100.Core.Discovery
                     var v = verdicts.Get(item.Id, at);
                     if (v == false) return false;
                     return v == true || unknown.Contains(item.Id) || !last || inputs.Playable == null;   // unchecked titles only fill the final pass when nothing can check
-                });
+                }, impressions);
                 rows = rowBuilder.Build(eligible);
                 if (inputs.Playable == null) break;
                 var unchecked_ = rows.SelectMany(r => r.Items).Select(i => i.Id).Where(id => verdicts.Get(id, at) == null && !unknown.Contains(id)).Distinct().ToList();
@@ -169,8 +177,14 @@ namespace Ru7100.Core.Discovery
             }
             foreach (var p in rowBuilder.Rejected) filtered[p.Key] = (filtered.TryGetValue(p.Key, out var n) ? n : 0) + p.Value;
 
+            var sourceRowIds = new HashSet<string>(context.Rows.Select(r => r.Id), StringComparer.Ordinal);
             rows = Clean(context.Rows.Concat(rows).ToList());
-            await facts.SaveAsync(token).ConfigureAwait(false);
+            // Remember what the ranked rows showed (the first cards of each), so later runs rotate.
+            var shown = rows.Where(r => !sourceRowIds.Contains(r.Id))
+                .SelectMany(r => r.Items.Take(Math.Max(1, Settings.ImpressionVisibleItems))).Select(i => i.Id).ToList();
+            impressions.Record(shown, rowBuilder.UsedSeeds, rowBuilder.UsedGenres, at);
+            await impressions.SaveAsync(store, at, token).ConfigureAwait(false);
+            await facts.SaveAsync(token, new HashSet<string>(profile.Titles.Keys, StringComparer.Ordinal)).ConfigureAwait(false);
             await verdicts.SaveAsync(at, token).ConfigureAwait(false);
             var report = new DiscoveryReport
             {
@@ -195,6 +209,9 @@ namespace Ru7100.Core.Discovery
                 Playability = playability,
                 Errors = errors,
                 TotalItems = rows.Sum(r => r.Items.Count),
+                RowSeeds = rowBuilder.UsedSeeds.ToList(),
+                RowGenres = rowBuilder.UsedGenres.ToList(),
+                Fatigued = eligible.Count(e => e.Parts.ContainsKey("fatigue")),
             };
             await StoreJson.WriteAsync(store, DiscoveryKeys.Report, report, token).ConfigureAwait(false);
             if (output != null && rows.Count > 0)
@@ -245,22 +262,34 @@ namespace Ru7100.Core.Discovery
             if (failures > 0) errors.Add("facts: " + failures + " lookups failed");
         }
 
-        /// Cinemeta's popular, top-rated and this/last year's catalogs, plus popular titles in the viewer's strongest genres.
-        private async Task<Dictionary<string, Candidate>> GatherAsync(TasteProfile profile, DateTimeOffset at, List<string> errors, CancellationToken token)
+        /// The Cinemeta requests of one refresh: popular and top-rated lists (plus a deeper page of each that changes
+        /// with the day, so ranks ~100-300 and older acclaimed titles enter the pool over a few days), this and last
+        /// year's lists, and popular titles in the viewer's strongest genres. Deeper pages only when CatalogPages >= 2.
+        internal static List<(string Type, string Catalog, string Genre, int Skip, string Key)> CatalogRequests(
+            IReadOnlyList<string> genres, DateTimeOffset at, int catalogPages)
         {
             var requests = new List<(string Type, string Catalog, string Genre, int Skip, string Key)>();
+            var day = at.UtcDateTime.DayOfYear;
             foreach (var type in new[] { TitleTypes.Movie, TitleTypes.Series })
             {
-                for (var page = 0; page < CatalogPages; page++) requests.Add((type, "top", null, page * 50, "cinemeta:top:" + type));
+                for (var page = 0; page < catalogPages; page++) requests.Add((type, "top", null, page * 50, "cinemeta:top:" + type));
+                if (catalogPages >= 2) requests.Add((type, "top", null, (catalogPages + day % 4) * 50, "cinemeta:top:" + type));
                 requests.Add((type, "imdbRating", null, 0, "cinemeta:rating:" + type));
+                if (catalogPages >= 2) requests.Add((type, "imdbRating", null, (1 + day % 3) * 50, "cinemeta:rating:" + type));
                 for (var y = 0; y < 2; y++)
                 {
                     var year = (at.Year - y).ToString(CultureInfo.InvariantCulture);
                     requests.Add((type, "year", year, 0, "cinemeta:year:" + type));
                 }
-                foreach (var genre in profile.TopFeatures("genre", 3))
+                foreach (var genre in genres ?? Array.Empty<string>())
                     requests.Add((type, "top", genre, 0, "cinemeta:genre:" + type));
             }
+            return requests;
+        }
+
+        private async Task<Dictionary<string, Candidate>> GatherAsync(TasteProfile profile, DateTimeOffset at, List<string> errors, CancellationToken token)
+        {
+            var requests = CatalogRequests(profile.TopFeatures("genre", Math.Max(0, GatherGenres)), at, CatalogPages);
             var pool = new Dictionary<string, Candidate>(StringComparer.Ordinal);
             var failures = new List<string>();
             await ForEachAsync(requests, async r =>

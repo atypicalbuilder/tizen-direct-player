@@ -69,7 +69,14 @@ namespace Ru7100.Core.Ui
     /// cards resume at once. Play/Pause on a title plays it directly (while a trailer sounds it switches its sound).
     public sealed class HomeViewModel : Screen
     {
-        public const int NewEpisodeSeriesLimit = 12;
+        /// How many series (latest activity first) the new-episodes check asks about, and how many at once.
+        public const int NewEpisodeSeriesLimit = 24;
+        public const int NewEpisodeConcurrency = 4;
+        /// Cards of a row that are on screen before the viewer scrolls it: Start something new and Short episodes prefer
+        /// titles that are not already among these in the discovery rows above them.
+        public const int FrontCards = 6;
+        /// Discovery rows shown above the Services row (the first takes the "For you" place); the rest follow it.
+        public const int FeedRowsAboveServices = 3;
         public const int ShortRuntimeMinutes = 30;
         public const int ShortCandidates = 16;
         /// The billboard follows focus once it rests this long (fast scrolling doesn't load every background).
@@ -122,7 +129,10 @@ namespace Ru7100.Core.Ui
         private int rowsCacheOrder = -1, rowsCacheTable = -1;
         private readonly Dictionary<string, int> columns = new Dictionary<string, int> { ["menu"] = 1 };   // Up, OK is still Search
         private string focusedKey = "continue";
+        /// Titles in My Library (not removed, not Stremio's continue-watching-only "temp" items).
         private IReadOnlyList<LibraryEntry> libraryEntries = Array.Empty<LibraryEntry>();
+        /// Everything Continue watching and the new-episodes check may use: library titles and temp items (see InContinueScope).
+        private IReadOnlyList<LibraryEntry> activeEntries = Array.Empty<LibraryEntry>();
         private IReadOnlyList<RecommendationItem> feed = Array.Empty<RecommendationItem>();
 
         public override ScreenKind Kind => ScreenKind.Home;
@@ -156,6 +166,14 @@ namespace Ru7100.Core.Ui
 
         /// Home has something to show behind the intro: its first content row and a billboard title.
         public bool ReadyForReveal => Rows.Any(r => !r.IsMenu);
+
+        /// True once the initial new-episodes pass (or a persisted cache of it) and the first billboard's extras have
+        /// settled (success or failure), so the intro hand-off reveals Home without cards jumping or facts popping in.
+        public bool InitialDataReady => ReadyForReveal && (freshShowsHydrated || !newEpisodesPending) && !heroExtrasPending;
+        private bool newEpisodesPending;
+        private bool heroExtrasPending;
+        private bool freshShowsHydrated;
+        private const string FreshShowsStoreKey = "ui/fresh-shows";
 
         /// No title row yet while rows are still on their way (a Home whose sources all came back empty is not loading).
         public bool LoadingRows => (PendingLoads > 0 || pendingFirstLoad != null) && !ReadyForReveal;
@@ -328,10 +346,11 @@ namespace Ru7100.Core.Ui
         {
             if (pendingFirstLoad == null || !pendingFirstLoad.IsCompleted)
                 return;
-            // Never in the middle of the intro's animated beats (0.35 s until the logo settles): the load's start costs
-            // ~0.1 s on the TV, which would drop frames of the moving mark. Before the beats or once settled is fine.
+            // Without off-thread fetch, wait until after the intro beats so synchronous start work never drops frames.
+            // With FetchOffUiThread (the TV), starting right away lets library/extras/new-episodes finish on workers
+            // while the intro plays, with completions held until ShowHome.
             var now = NowMs;
-            if (Intro != null && Intro.Started && !Intro.Done && Intro.Elapsed(now) >= 350 && !Intro.ShowHome(now))
+            if (!Services.FetchOffUiThread && Intro != null && Intro.Started && !Intro.Done && Intro.Elapsed(now) >= 350 && !Intro.ShowHome(now))
                 return;
             pendingFirstLoad = null;
             UiWork.Current = "Home.FirstLoad";
@@ -495,6 +514,12 @@ namespace Ru7100.Core.Ui
             }
         }
 
+        private sealed class LibraryLoad
+        {
+            public IReadOnlyList<LibraryEntry> Entries;
+            public IReadOnlyDictionary<string, FreshEpisodes> CachedFresh;
+        }
+
         /// Reloads library-driven rows and recommendations (after playback, sign-in, library edits).
         public void Reload()
         {
@@ -506,9 +531,31 @@ namespace Ru7100.Core.Ui
             // clears the account's copy), and it syncs to the account once one is linked.
             if (Services.Library != null)
             {
-                Load(token => Services.Library.GetAllAsync(token), entries =>
+                var store = freshShows.Count == 0 ? Services.Store : null;
+                Func<CancellationToken, Task<LibraryLoad>> fetch;
+                if (store == null)
+                    fetch = token => Services.Library.GetAllAsync(token).ContinueWith(
+                        t => new LibraryLoad { Entries = t.GetAwaiter().GetResult() },
+                        CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                else
+                    fetch = async token => new LibraryLoad
+                    {
+                        Entries = await Services.Library.GetAllAsync(token).ConfigureAwait(false),
+                        CachedFresh = await LoadCachedFreshShowsAsync(store, token).ConfigureAwait(false),
+                    };
+                Load(fetch, result =>
                 {
-                    libraryEntries = (entries ?? Array.Empty<LibraryEntry>()).Where(e => !e.Removed && !e.Temp).ToList();
+                    activeEntries = (result.Entries ?? Array.Empty<LibraryEntry>()).Where(InContinueScope).ToList();
+                    libraryEntries = activeEntries.Where(e => !e.Removed && !e.Temp).ToList();
+                    if (freshShows.Count == 0 && result.CachedFresh != null && result.CachedFresh.Count > 0)
+                    {
+                        var hydrated = FilterCachedFreshShows(result.CachedFresh, activeEntries);
+                        if (hydrated.Count > 0)
+                        {
+                            freshShows = hydrated;
+                            freshShowsHydrated = true;
+                        }
+                    }
                     SetContinueRow();
                     SetRow("library", Tr.T("home.row.library", "Your library"), libraryEntries.OrderByDescending(e => e.Modified).Select(e => new Tile
                     {
@@ -517,9 +564,9 @@ namespace Ru7100.Core.Ui
                         Watched = e.Type == MediaType.Movie && (e.State?.FlaggedWatched > 0 || e.State?.TimesWatched > 0),
                         Progress = e.State != null && e.State.DurationMs > 0 && e.State.TimeOffsetMs > 1000 ? Math.Min(1, e.State.TimeOffsetMs / (double)e.State.DurationMs) : 0
                     }).ToList(), TileStyle.Landscape);
-                    LoadNewEpisodes(libraryEntries, now);
+                    PlaceFeedRows();
+                    LoadNewEpisodes(activeEntries, now);
                     LoadShortEpisodes();
-                    BuildFirstEpisodes();
                 }, _ => { });
             }
             LoadFeed();
@@ -547,6 +594,7 @@ namespace Ru7100.Core.Ui
             }
             Load(token => Services.Recommendations.GetAsync(token), items =>
             {
+                feedRows = null;
                 feed = (items ?? Array.Empty<RecommendationItem>()).Where(i => i?.Meta != null).ToList();
                 SetRow("foryou", Tr.T("home.row.for-you", "For you"), feed.Select(FeedTile).ToList(), TileStyle.Landscape);
                 BuildFirstEpisodes();
@@ -561,38 +609,150 @@ namespace Ru7100.Core.Ui
             Image = UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id)
         };
 
+        /// The discovery feed's rows as it handed them out (null: the feed has no rows, one "For you" row).
+        private IReadOnlyList<RecommendationRowView> feedRows;
+        /// Row keys of the discovery rows now on Home: all of them, and those above the Services row ("foryou" first).
+        private readonly HashSet<string> feedKeys = new HashSet<string>(StringComparer.Ordinal);
+        private readonly List<string> frontFeedKeys = new List<string> { "foryou" };
+
+        /// The rows that lead Home's discovery: shown above the Services row, in the feed's order.
+        private static readonly HashSet<string> LeadingFeedRows = new HashSet<string>(StringComparer.Ordinal) { YourShowsRow, "new-for-you", "top-picks" };
+        private const string YourShowsRow = "your-shows";
+
         private void ApplyFeedRows(IReadOnlyList<RecommendationRowView> list)
         {
-            var shown = list.Where(r => r?.Items != null && r.Items.Any(i => i?.Meta != null)).ToList();
-            feed = shown.SelectMany(r => r.Items).Where(i => i?.Meta != null).ToList();
-            if (shown.Count == 0)
-                SetRow("foryou", Tr.T("home.row.for-you", "For you"), Array.Empty<Tile>(), TileStyle.Landscape);
-            else
-                SetRow("foryou", shown[0].Title == null ? Tr.T("home.row.for-you", "For you") : Tr.Data(shown[0].TitleKey, shown[0].Title, shown[0].TitleArgs), RowTiles(shown[0]), TileStyle.Landscape);
-            var keys = shown.Skip(1).Select(r => "feed:" + r.Id).ToList();
-            foreach (var stale in order.Where(k => k.StartsWith("feed:", StringComparison.Ordinal) && !keys.Contains(k)).ToList())
-            {
-                order.Remove(stale);
-                rows.Remove(stale);
-            }
-            var at = order.IndexOf("services") + 1;
-            foreach (var row in shown.Skip(1))
-            {
-                var key = "feed:" + row.Id;
-                order.Remove(key);
-                order.Insert(Math.Min(at++, order.Count), key);
-                SetRow(key, Tr.Data(row.TitleKey, row.Title, row.TitleArgs), RowTiles(row));
-            }
-            BuildFirstEpisodes();
+            feedRows = list.Where(r => r?.Items != null && r.Items.Any(i => i?.Meta != null)).ToList();
+            feed = feedRows.SelectMany(r => r.Items).Where(i => i?.Meta != null).GroupBy(i => i.Meta.Id).Select(g => g.First()).ToList();
+            PlaceFeedRows();
             LoadShortEpisodes();
         }
 
+        /// Lays out the discovery rows and the rows built from them (Start something new). Runs again whenever Continue
+        /// watching or New episodes change, so a title is shown once:
+        /// - a title in Continue watching is left out of every discovery row, and a show in New episodes out of "Your shows";
+        /// - the leading rows (Your shows, New for you, Top picks; up to FeedRowsAboveServices of them) come before the
+        ///   Services row, the first in the "For you" place; the others (Because you watched, genre rows, anime) after it.
+        ///   Without any leading row the feed's first row takes the "For you" place, as before.
+        private void PlaceFeedRows()
+        {
+            if (feedRows == null)
+            {
+                BuildFirstEpisodes();
+                return;
+            }
+            var inContinue = RowIds("continue");
+            var inNew = RowIds("new");
+            var shown = new List<RecommendationRowView>();
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var row in feedRows)
+            {
+                var items = row.Items.Where(i => i?.Meta?.Id != null && !inContinue.Contains(i.Meta.Id) && !(row.Id == YourShowsRow && inNew.Contains(i.Meta.Id))).ToList();
+                if (items.Count > 0 && seenKeys.Add(row.Id ?? ""))
+                    shown.Add(new RecommendationRowView { Id = row.Id, Title = row.Title, TitleKey = row.TitleKey, TitleArgs = row.TitleArgs, Items = items });
+            }
+            var front = shown.Where(r => r.Id != null && LeadingFeedRows.Contains(r.Id)).Take(FeedRowsAboveServices).ToList();
+            if (front.Count == 0 && shown.Count > 0)
+                front.Add(shown[0]);
+            var rest = shown.Where(r => !front.Contains(r)).ToList();
+
+            var keys = new HashSet<string>(front.Skip(1).Concat(rest).Select(r => "feed:" + r.Id), StringComparer.Ordinal);
+            var removedAny = false;
+            foreach (var stale in feedKeys.Where(k => !keys.Contains(k)).ToList())
+                removedAny |= rows.Remove(stale);
+            feedKeys.Clear();
+            feedKeys.UnionWith(keys);
+            frontFeedKeys.Clear();
+            frontFeedKeys.Add("foryou");
+
+            var targetOrder = order.Where(k => !k.StartsWith("feed:", StringComparison.Ordinal)).ToList();
+            var foryouIdx = targetOrder.IndexOf("foryou");
+            var at = foryouIdx >= 0 ? foryouIdx + 1 : targetOrder.IndexOf("services");
+            if (at < 0) at = targetOrder.Count;
+            foreach (var row in front.Skip(1))
+            {
+                var key = "feed:" + row.Id;
+                targetOrder.Insert(Math.Min(at++, targetOrder.Count), key);
+                frontFeedKeys.Add(key);
+            }
+            var servicesIdx = targetOrder.IndexOf("services");
+            at = servicesIdx >= 0 ? servicesIdx + 1 : at;
+            foreach (var row in rest)
+            {
+                var key = "feed:" + row.Id;
+                targetOrder.Insert(Math.Min(at++, targetOrder.Count), key);
+            }
+            var orderChanged = order.Count != targetOrder.Count || !order.SequenceEqual(targetOrder, StringComparer.Ordinal);
+            if (orderChanged)
+            {
+                order.Clear();
+                foreach (var key in targetOrder)
+                    order.Add(key);
+            }
+
+            if (front.Count == 0)
+                SetRowIfChanged("foryou", Tr.T("home.row.for-you", "For you"), new List<Tile>(), TileStyle.Landscape);
+            else
+                SetRowIfChanged("foryou", front[0].Title == null ? Tr.T("home.row.for-you", "For you") : Tr.Data(front[0].TitleKey, front[0].Title, front[0].TitleArgs), RowTiles(front[0]), TileStyle.Landscape);
+            foreach (var row in front.Skip(1))
+                SetRowIfChanged("feed:" + row.Id, Tr.Data(row.TitleKey, row.Title, row.TitleArgs), RowTiles(row), TileStyle.Portrait);
+            foreach (var row in rest)
+                SetRowIfChanged("feed:" + row.Id, Tr.Data(row.TitleKey, row.Title, row.TitleArgs), RowTiles(row), TileStyle.Portrait);
+            if (orderChanged || removedAny)
+                Changed();
+            BuildFirstEpisodes();
+        }
+
+        /// PlaceFeedRows runs on every Continue watching and New episodes change: a row whose cards did not change keeps
+        /// its row object, so the layout and a popped card are not rebuilt for nothing.
+        private void SetRowIfChanged(string key, string title, List<Tile> items, TileStyle style)
+        {
+            if (rows.TryGetValue(key, out var old) && old.Title == title && old.Style == style && old.Items.Count == items.Count)
+            {
+                var same = true;
+                for (var i = 0; i < items.Count && same; i++)
+                    same = old.Items[i].Id == items[i].Id && old.Items[i].Title == items[i].Title
+                        && old.Items[i].Subtitle == items[i].Subtitle && old.Items[i].Badge == items[i].Badge
+                        && old.Items[i].VideoId == items[i].VideoId && old.Items[i].Poster == items[i].Poster
+                        && old.Items[i].Image == items[i].Image;
+                if (same)
+                    return;
+            }
+            SetRow(key, title, items, style);
+        }
+
+        /// Ids of the titles in one Home row (empty when the row is not there).
+        private HashSet<string> RowIds(string key)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (rows.TryGetValue(key, out var row))
+                foreach (var tile in row.Items)
+                    if (tile?.Id != null)
+                        ids.Add(tile.Id);
+            return ids;
+        }
+
+        /// Titles already on screen at the front of the discovery rows above the Services row.
+        private HashSet<string> FrontIds()
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var key in frontFeedKeys)
+                if (rows.TryGetValue(key, out var row))
+                    foreach (var tile in row.Items.Take(FrontCards))
+                        if (tile?.Id != null)
+                            ids.Add(tile.Id);
+            return ids;
+        }
+
         /// The "Your shows" row's reasons are short status labels ("New Season", "Season 3 · Jan 14"): shown as the
-        /// card's corner badge, like the New episodes row.
+        /// card's corner badge (not repeated as the caption underneath), like the New episodes row.
         public static List<Tile> RowTiles(RecommendationRowView row) => row.Items.Where(i => i?.Meta != null).Select(i =>
         {
             var tile = FeedTile(i);
-            if (row.Id == "your-shows") tile.Badge = i.Reason;
+            if (row.Id == "your-shows")
+            {
+                tile.Badge = i.Reason;
+                tile.Subtitle = null;
+            }
             return tile;
         }).ToList();
 
@@ -609,47 +769,77 @@ namespace Ru7100.Core.Ui
             public string Badge => NewSeason ? Tr.T("home.badge.new-season", "New Season") : Tr.T("home.badge.new-episode", "New Episode");
         }
 
-        /// A new episode moves its show up only when the viewer was watching it within this long before it came out.
+        /// A new episode moves its show up only when the viewer was watching it within this long before it came out
+        /// (AGENTS.md, 2026-11-28).
         public static readonly TimeSpan FollowingWindow = TimeSpan.FromDays(30);
 
-        /// Continue watching: titles stopped part-way, and series whose next episode is up (after an episode is
-        /// finished the library points at the next released one with a 1 ms offset, Stremio's "up next"). Most recent
-        /// activity first: the library item's modified time, which every play, progress save and watched mark moves
-        /// (a series' lastWatched is the release date of its last watched episode, Stremio's rule for new-episode
-        /// checks, so it cannot order by recency). A show with a new episode carries a "New Episode" / "New Season"
-        /// label; if the viewer was following it (active within FollowingWindow before the episode came out) it moves
-        /// up as if watched when the episode came out, so a show dropped long ago keeps its place.
+        /// Stremio's rule for what Continue watching may show: titles in the library, and titles watched without being
+        /// added, which Stremio keeps as removed + temp items. A title removed from the library is not shown.
+        public static bool InContinueScope(LibraryEntry e) => e != null && (!e.Removed || e.Temp);
+
+        /// The viewer's latest activity on a title: the library item's modified time, which every play, progress save and
+        /// watched mark moves. A series' lastWatched is the release date of its last watched episode (Stremio's rule
+        /// for new-episode checks), so on its own it cannot order by recency; it only counts when it is later.
+        public static DateTimeOffset LastActive(LibraryEntry e)
+        {
+            if (e == null)
+                return DateTimeOffset.MinValue;
+            var watched = e.State?.LastWatched;
+            return watched.HasValue && watched.Value > e.Modified ? watched.Value : e.Modified;
+        }
+
+        /// The episode came out after the viewer's last activity on the show, and at most FollowingWindow after it.
+        private static bool CameOutWhileFollowing(LibraryEntry e, DateTimeOffset? released)
+        {
+            if (e == null || !released.HasValue)
+                return false;
+            var active = LastActive(e);
+            return released.Value > active && released.Value - active <= FollowingWindow;
+        }
+
+        /// The viewer was following the show when its new episodes started: the first of them came out after the
+        /// viewer's last activity on it, within FollowingWindow. An episode that was already out when the viewer was
+        /// last there does not count (the viewer left it unwatched), nor does one that came out long after.
+        public static bool Following(LibraryEntry e, FreshEpisodes fresh) => CameOutWhileFollowing(e, fresh?.First?.Released);
+
+        /// A followed series the viewer had caught up on (its last episode finished, so the library no longer has an
+        /// "up next") that has a new episode out (Following): it comes back to Continue watching at that episode.
+        /// Without this a weekly show left Continue watching after each episode and showed up only in New episodes.
+        public static bool ReturnsWithNewEpisode(LibraryEntry e, FreshEpisodes fresh) =>
+            e?.State != null && e.Type == MediaType.Series && fresh?.First?.Id != null && Following(e, fresh)
+            && (!string.IsNullOrEmpty(e.State.VideoId) || !string.IsNullOrEmpty(e.State.Watched) || e.State.TimesWatched > 0);
+
+        /// Continue watching, in order: titles stopped part-way, series whose next episode is up (after an episode is
+        /// finished the library points at the next released one with a 1 ms offset, Stremio's "up next"), and followed
+        /// series with a new episode (ReturnsWithNewEpisode). Most recent activity first (LastActive). A show whose newest
+        /// episode came out within FollowingWindow after the viewer was last on it moves up as if watched when that
+        /// episode came out; a show dropped long ago keeps its place (its card still carries the "New Episode" label).
+        public static IReadOnlyList<LibraryEntry> ContinueOrder(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
+        {
+            fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
+            FreshEpisodes FreshFor(LibraryEntry e) => e?.Id != null && fresh.TryGetValue(e.Id, out var f) ? f : null;
+            DateTimeOffset SortKey(LibraryEntry e)
+            {
+                var released = FreshFor(e)?.Latest?.Released;
+                return CameOutWhileFollowing(e, released) ? released.Value : LastActive(e);
+            }
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            return (entries ?? Enumerable.Empty<LibraryEntry>())
+                .Where(e => e?.Id != null && (IsContinue(e) || ReturnsWithNewEpisode(e, FreshFor(e))) && seen.Add(e.Id))
+                .OrderByDescending(SortKey).ToList();
+        }
+
         public static IReadOnlyList<Tile> ContinueTiles(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
         {
             fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
             return ContinueOrder(entries, fresh).Select(e =>
             {
-                var tile = ContinueTile(e);
-                if (fresh.TryGetValue(e.Id, out var f))
+                fresh.TryGetValue(e.Id, out var f);
+                var tile = IsContinue(e) ? ContinueTile(e) : NewEpisodeContinueTile(e, f.First);
+                if (f != null)
                     tile.Badge = f.Badge;
                 return tile;
             }).ToList();
-        }
-
-        /// The entries of Continue watching in its order (see ContinueTiles).
-        public static IReadOnlyList<LibraryEntry> ContinueOrder(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
-        {
-            fresh = fresh ?? new Dictionary<string, FreshEpisodes>();
-            DateTimeOffset SortKey(LibraryEntry e) =>
-                fresh.TryGetValue(e.Id, out var f) && Following(e, f) ? f.Latest.Released.Value : LastActive(e);
-            return entries.Where(IsContinue).OrderByDescending(SortKey).ToList();
-        }
-
-        /// The viewer's latest activity on a title: the library item's modified time, or lastWatched when later.
-        public static DateTimeOffset LastActive(LibraryEntry e) =>
-            e.State?.LastWatched > e.Modified ? e.State.LastWatched.Value : e.Modified;
-
-        /// The viewer was following the show: active on it within FollowingWindow before its newest new episode came out.
-        public static bool Following(LibraryEntry e, FreshEpisodes fresh)
-        {
-            var released = fresh?.Latest?.Released;
-            var active = LastActive(e);
-            return released > active && released.Value - active <= FollowingWindow;
         }
 
         /// Stopped part-way (over a second in), or a series whose next episode is up.
@@ -660,7 +850,17 @@ namespace Ru7100.Core.Ui
             e.Type == MediaType.Series && e.State.TimeOffsetMs > 0 && e.State.TimeOffsetMs <= 1000 && !string.IsNullOrEmpty(e.State.VideoId);
 
         private void SetContinueRow() =>
-            SetRow("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(libraryEntries, freshShows), TileStyle.Landscape);
+            SetRow("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(activeEntries, freshShows), TileStyle.Landscape);
+
+        /// A caught-up show back in Continue watching at its new episode: "Up next", played from the start.
+        private static Tile NewEpisodeContinueTile(LibraryEntry e, VideoInfo episode) => new Tile
+        {
+            Id = e.Id, Type = e.Type, Title = e.Name, Poster = e.Poster,
+            Image = UiFormat.EpisodeStill(e.Id, episode.Season, episode.Episode) ?? UiFormat.CardArtFor(e.Id),
+            Logo = UiFormat.LogoFor(e.Id),
+            Subtitle = UiFormat.Facts(UiFormat.EpisodeColon(episode.Season, episode.Episode), Tr.T("home.up-next", "Up next")),
+            Action = TileAction.Resume, VideoId = episode.Id, ResumeMs = 0
+        };
 
         private static Tile ContinueTile(LibraryEntry e)
         {
@@ -681,11 +881,18 @@ namespace Ru7100.Core.Ui
             };
         }
 
-        /// "Start something new": feed series nobody started yet, as S1:E1 cards that play the pilot.
+        /// "Start something new": feed series nobody started yet (not in Continue watching or New episodes either), as
+        /// S1:E1 cards that play the pilot. Series not already at the front of the discovery rows above come first, so
+        /// the row adds titles instead of repeating "For you"; those fill in when there are not enough others.
         private void BuildFirstEpisodes()
         {
-            var started = new HashSet<string>(libraryEntries.Where(e => e.State != null && (e.State.TimeOffsetMs > 0 || e.State.TimesWatched > 0 || !string.IsNullOrEmpty(e.State.Watched))).Select(e => e.Id));
-            SetRow("firsteps", Tr.T("home.row.first-episodes", "Start something new"), feed.Where(i => i.Meta.Type == MediaType.Series && !started.Contains(i.Meta.Id)).Take(12).Select(i => new Tile
+            var started = new HashSet<string>(activeEntries.Where(e => e.State != null && (e.State.TimeOffsetMs > 0 || e.State.TimesWatched > 0 || !string.IsNullOrEmpty(e.State.Watched) || !string.IsNullOrEmpty(e.State.VideoId))).Select(e => e.Id), StringComparer.Ordinal);
+            started.UnionWith(RowIds("continue"));
+            started.UnionWith(RowIds("new"));
+            var front = FrontIds();
+            var series = feed.Where(i => i.Meta.Type == MediaType.Series && i.Meta.Id != null && !started.Contains(i.Meta.Id)).ToList();
+            var picked = series.Where(i => !front.Contains(i.Meta.Id)).Concat(series.Where(i => front.Contains(i.Meta.Id)));
+            SetRowIfChanged("firsteps", Tr.T("home.row.first-episodes", "Start something new"), picked.Take(12).Select(i => new Tile
             {
                 Id = i.Meta.Id, Type = MediaType.Series, Title = i.Meta.Name, Poster = i.Meta.Poster,
                 Image = UiFormat.EpisodeStill(i.Meta.Id, 1, 1) ?? UiFormat.CardArtFor(i.Meta.Id), Logo = UiFormat.LogoFor(i.Meta.Id),
@@ -693,14 +900,21 @@ namespace Ru7100.Core.Ui
             }).ToList(), TileStyle.Landscape);
         }
 
-        /// "Short episodes": library and feed series whose runtime is under 30 minutes (runtime from IMetaExtras).
+        /// "Short episodes": library and feed series whose runtime is under 30 minutes (runtime from IMetaExtras). Shows
+        /// in Continue watching are left out (they already have a card), and series not already at the front of the
+        /// discovery rows or in Start something new are asked about first.
         private void LoadShortEpisodes()
         {
             if (Services.Extras == null)
                 return;
-            var candidates = libraryEntries.Where(e => e.Type == MediaType.Series).Select(e => (e.Id, e.Name, e.Poster))
+            var inContinue = RowIds("continue");
+            var shownAbove = FrontIds();
+            shownAbove.UnionWith(RowIds("firsteps"));
+            var pool = libraryEntries.Where(e => e.Type == MediaType.Series).Select(e => (e.Id, e.Name, e.Poster))
                 .Concat(feed.Where(i => i.Meta.Type == MediaType.Series).Select(i => (i.Meta.Id, i.Meta.Name, i.Meta.Poster)))
-                .GroupBy(c => c.Item1).Select(g => g.First()).Take(ShortCandidates).ToList();
+                .Where(c => c.Item1 != null && !inContinue.Contains(c.Item1))
+                .GroupBy(c => c.Item1).Select(g => g.First()).ToList();
+            var candidates = pool.Where(c => !shownAbove.Contains(c.Item1)).Concat(pool.Where(c => shownAbove.Contains(c.Item1))).Take(ShortCandidates).ToList();
             if (candidates.Count == 0)
                 return;
             var extras = Services.Extras;
@@ -726,15 +940,78 @@ namespace Ru7100.Core.Ui
                 return;
             var library = Services.Library;
             var catalog = Services.Catalog;
+            newEpisodesPending = true;
             Load(token => CheckShowsAsync(catalog, library, live, now, token), found =>
             {
-                freshShows = found.Where(r => r.Fresh != null).ToDictionary(r => r.Entry.Id, r => r.Fresh);
+                newEpisodesPending = false;
+                // A show whose check failed this time (Cinemeta timed out) keeps what the last check found, so it does
+                // not drop out of Continue watching for one failed request.
+                var next = new Dictionary<string, FreshEpisodes>(StringComparer.Ordinal);
+                foreach (var r in found)
+                {
+                    if (r?.Entry?.Id == null)
+                        continue;
+                    if (r.Fresh != null)
+                        next[r.Entry.Id] = r.Fresh;
+                    else if (r.Failed && freshShows.TryGetValue(r.Entry.Id, out var kept))
+                        next[r.Entry.Id] = kept;
+                }
+                freshShows = next;
+                freshShowsHydrated = true;
+                var persistStore = Services.Store;
+                if (persistStore != null)
+                    _ = SaveCachedFreshShowsAsync(persistStore, next);
                 SetContinueRow();
-                // A show already in Continue watching carries its label there; this row keeps the others and the
+                // A show in Continue watching carries its new-episode label there; this row keeps the others and the
                 // episodes coming this week.
-                var inContinue = new HashSet<string>(libraryEntries.Where(IsContinue).Select(e => e.Id));
-                SetRow("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r.Fresh == null || !inContinue.Contains(r.Entry.Id))), TileStyle.Landscape);
-            }, _ => { });
+                var inContinue = RowIds("continue");
+                SetRow("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r?.Entry != null && (r.Fresh == null || !inContinue.Contains(r.Entry.Id)))), TileStyle.Landscape);
+                PlaceFeedRows();
+            }, _ => { newEpisodesPending = false; });
+        }
+
+        internal static IReadOnlyDictionary<string, FreshEpisodes> FilterCachedFreshShows(IReadOnlyDictionary<string, FreshEpisodes> cached, IReadOnlyList<LibraryEntry> entries)
+        {
+            var result = new Dictionary<string, FreshEpisodes>(StringComparer.Ordinal);
+            if (cached == null || cached.Count == 0 || entries == null)
+                return result;
+            foreach (var entry in entries)
+            {
+                if (entry?.Id == null || entry.Type != MediaType.Series || (entry.State?.NoNotif ?? false))
+                    continue;
+                if (!cached.TryGetValue(entry.Id, out var fresh) || fresh?.Latest?.Released == null)
+                    continue;
+                var baseline = entry.State?.LastWatched ?? entry.Created;
+                if (fresh.Latest.Released.Value <= baseline)
+                    continue;
+                result[entry.Id] = fresh;
+            }
+            return result;
+        }
+
+        private static async Task<IReadOnlyDictionary<string, FreshEpisodes>> LoadCachedFreshShowsAsync(IKeyValueStore store, CancellationToken token)
+        {
+            try
+            {
+                var json = await store.ReadAsync(FreshShowsStoreKey, token).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(json))
+                    return null;
+                return Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, FreshEpisodes>>(json);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static async Task SaveCachedFreshShowsAsync(IKeyValueStore store, IReadOnlyDictionary<string, FreshEpisodes> fresh)
+        {
+            try
+            {
+                var json = Newtonsoft.Json.JsonConvert.SerializeObject(fresh);
+                await store.WriteAsync(FreshShowsStoreKey, json, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception) { }
         }
 
         /// One show's result from the new-episodes check: what came out since it was last watched, or the next
@@ -744,6 +1021,8 @@ namespace Ru7100.Core.Ui
             public LibraryEntry Entry;
             public FreshEpisodes Fresh;
             public VideoInfo Upcoming;
+            /// The show's metadata could not be fetched: nothing is known this time.
+            public bool Failed;
         }
 
         /// Parity C8/C9 without the stream-viability check: series with notifications on whose released,
@@ -752,40 +1031,52 @@ namespace Ru7100.Core.Ui
         public static async Task<IReadOnlyList<Tile>> FindNewEpisodesAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token) =>
             NewEpisodeTiles(await CheckShowsAsync(catalog, library, entries, now, token).ConfigureAwait(false));
 
-        /// Checks the most recently watched series (notifications on) for released, unwatched episodes that came out
-        /// after lastWatched (or the library add date), and for an episode due within a week.
+        /// Checks the most recently active series (notifications on; library titles and Stremio's temp continue-watching
+        /// items) for released, unwatched episodes that came out after lastWatched (or the library add date), and for an
+        /// episode due within a week. Ordered by LastActive: by lastWatched (an episode's release date) a show watched
+        /// today but released years ago fell behind the limit and was never checked. A failed check comes back as Failed.
         public static async Task<IReadOnlyList<ShowCheck>> CheckShowsAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token)
         {
-            var candidates = entries.Where(e => e.Type == MediaType.Series && !e.Removed && !e.Temp && !(e.State?.NoNotif ?? false))
-                .OrderByDescending(e => e.State?.LastWatched ?? e.Modified).Take(NewEpisodeSeriesLimit).ToList();
-            var tasks = candidates.Select(async entry =>
+            var candidates = (entries ?? Array.Empty<LibraryEntry>())
+                .Where(e => e?.Id != null && e.Type == MediaType.Series && InContinueScope(e) && !(e.State?.NoNotif ?? false))
+                .GroupBy(e => e.Id).Select(g => g.First())
+                .OrderByDescending(LastActive).Take(NewEpisodeSeriesLimit).ToList();
+            using (var gate = new SemaphoreSlim(NewEpisodeConcurrency, NewEpisodeConcurrency))
             {
-                try
+                var tasks = candidates.Select(async entry =>
                 {
-                    var meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false);
-                    var baseline = entry.State?.LastWatched ?? entry.Created;
-                    var fresh = meta.Videos.Where(v => v.Season > 0 && v.Released != null && v.Released > baseline && v.Released <= now && !library.IsWatched(entry, meta, v.Id)).ToList();
-                    if (fresh.Count > 0)
-                        return new ShowCheck
-                        {
-                            Entry = entry,
-                            Fresh = new FreshEpisodes
+                    await gate.WaitAsync(token).ConfigureAwait(false);
+                    try
+                    {
+                        var meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false);
+                        var baseline = entry.State?.LastWatched ?? entry.Created;
+                        var fresh = meta.Videos.Where(v => v.Season > 0 && v.Released != null && v.Released > baseline && v.Released <= now && !library.IsWatched(entry, meta, v.Id)).ToList();
+                        if (fresh.Count > 0)
+                            return new ShowCheck
                             {
-                                First = fresh.OrderBy(v => v.Season).ThenBy(v => v.Episode).First(),
-                                Latest = fresh.OrderByDescending(v => v.Released).First(),
-                                Count = fresh.Count
-                            }
-                        };
-                    var next = meta.Videos.Where(v => v.Season > 0 && v.Released != null && v.Released > now && v.Released <= now.AddDays(7)).OrderBy(v => v.Released).FirstOrDefault();
-                    return next != null ? new ShowCheck { Entry = entry, Upcoming = next } : null;
-                }
-                catch (Exception) when (!token.IsCancellationRequested)
-                {
-                    return null;
-                }
-            }).ToList();
-            var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-            return results.Where(r => r != null).ToList();
+                                Entry = entry,
+                                Fresh = new FreshEpisodes
+                                {
+                                    First = fresh.OrderBy(v => v.Season).ThenBy(v => v.Episode).First(),
+                                    Latest = fresh.OrderByDescending(v => v.Released).First(),
+                                    Count = fresh.Count
+                                }
+                            };
+                        var next = meta.Videos.Where(v => v.Season > 0 && v.Released != null && v.Released > now && v.Released <= now.AddDays(7)).OrderBy(v => v.Released).FirstOrDefault();
+                        return next != null ? new ShowCheck { Entry = entry, Upcoming = next } : null;
+                    }
+                    catch (Exception) when (!token.IsCancellationRequested)
+                    {
+                        return new ShowCheck { Entry = entry, Failed = true };
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }).ToList();
+                var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+                return results.Where(r => r != null).ToList();
+            }
         }
 
         /// New episodes first (newest release first), then shows with an episode due this week (soonest first).
@@ -1134,6 +1425,8 @@ namespace Ru7100.Core.Ui
             cardTrailerPlayed = false;
         }
 
+        private int lastIntroPhase = -1;
+
         protected internal override void Tick(long nowMs)
         {
             RunPendingFirstLoad();
@@ -1144,15 +1437,22 @@ namespace Ru7100.Core.Ui
                 Intro.Tick(nowMs, ReadyForReveal && (Services.LaunchHandoffReady?.Invoke() ?? true));
                 if (!wasHandingOff && Intro.HandingOff)
                     Services.LaunchTrace?.Invoke("intro: hand-off (" + Rows.Count(r => !r.IsMenu) + " rows)");
+                var phase = Intro.VisualPhase(nowMs);
                 if (Intro.Done)
                 {
                     Services.LaunchTrace?.Invoke("intro: done");
                     Intro = null;
+                    lastIntroPhase = -1;
                     var then = afterIntro;
                     afterIntro = null;
                     then?.Invoke();
+                    Changed();
                 }
-                Changed();   // the intro is a timeline: lay out again on every tick while it plays
+                else if (phase != lastIntroPhase)
+                {
+                    lastIntroPhase = phase;
+                    Changed();   // only rebuild at discrete intro keyframes, never mid-flight
+                }
             }
             TickTrailerCompact(nowMs);
             NoteFocus(nowMs);
@@ -1191,12 +1491,22 @@ namespace Ru7100.Core.Ui
                 if (Services.Extras != null && IsTitle(tile))
                 {
                     var wanted = tile;
+                    heroExtrasPending = true;
                     Load(token => Services.Extras.GetAsync(wanted.Type, wanted.Id, token), extras =>
                     {
-                        if (HeroTile == wanted)
+                        if (HeroTile?.Id == wanted.Id)
+                        {
+                            heroExtrasPending = false;
                             HeroExtras = extras;
-                    }, _ => { });
+                        }
+                    }, _ =>
+                    {
+                        if (HeroTile?.Id == wanted.Id)
+                            heroExtrasPending = false;
+                    });
                 }
+                else
+                    heroExtrasPending = false;
                 Changed();
             }
             else if (HeroTile != null && HeroTile.Id == tile.Id && HeroTile != tile)
@@ -1300,11 +1610,37 @@ namespace Ru7100.Core.Ui
                 playPending = false;
                 if (shell.Current != this || shell.Dialog != null)
                     return;
-                var video = tile.Type == MediaType.Series ? meta.Videos.FirstOrDefault(v => v.Id == tile.VideoId) ?? meta.Videos.FirstOrDefault(v => v.Season > 0) : null;
-                if (tile.Type == MediaType.Series && video == null)
+                VideoInfo video = null;
+                if (tile.Type == MediaType.Series)
                 {
-                    OpenDetails(tile);
-                    return;
+                    var exact = meta.Videos.FirstOrDefault(v => v.Id == tile.VideoId);
+                    if (exact != null)
+                        video = exact;
+                    else if (resumeMs > 0 && tile.Progress >= 0.9 && !string.IsNullOrEmpty(tile.VideoId))
+                    {
+                        // The finished episode is missing from the catalog (e.g. a stream add-on had it first): advance
+                        // by season/episode instead of falling back to S1:E1 (which the 90 % rule would turn into S1:E2).
+                        var parts = tile.VideoId.Split(':');
+                        VideoInfo next = null;
+                        if (parts.Length >= 3 && int.TryParse(parts[parts.Length - 2], out var s) && int.TryParse(parts[parts.Length - 1], out var ep))
+                            next = Ru7100.Core.Account.LibraryRules.NextReleasedVideoAfter(meta, new VideoInfo { Id = tile.VideoId, Season = s, Episode = ep }, Services.Clock.UtcNow);
+                        if (next == null)
+                        {
+                            OpenDetails(tile);
+                            return;
+                        }
+                        video = next;
+                        resumeMs = 0;
+                    }
+                    else
+                    {
+                        video = meta.Videos.FirstOrDefault(v => v.Season > 0);
+                    }
+                    if (video == null)
+                    {
+                        OpenDetails(tile);
+                        return;
+                    }
                 }
                 if (resumeMs > 0 && tile.Progress >= 0.9)
                 {

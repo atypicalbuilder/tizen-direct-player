@@ -13,7 +13,7 @@ namespace Ru7100.Core.Tests.Addons
 {
     public class PlayabilityAndCacheTests
     {
-        private const string Torrentio = "https://torrentio.strem.fun/manifest.json";
+        private const string Primary = "https://streams.example/manifest.json";
         private const string Other = "https://other.example/manifest.json";
         private const string Movie = "tt0133093";
 
@@ -32,7 +32,7 @@ namespace Ru7100.Core.Tests.Addons
 
         private static string StreamUrl(string manifest, string id) => Uri.UnescapeDataString(AddonUrls.Resource(manifest, "stream", "movie", id));
 
-        private static readonly string Playable = Fixtures.StreamsJson(Fixtures.StreamJson("The.Matrix.1999.1080p.BluRay.x264-GRP", "Torrentio\n1080p"));
+        private static readonly string Playable = Fixtures.StreamsJson(Fixtures.StreamJson("The.Matrix.1999.1080p.BluRay.x264-GRP", "StreamAddon\n1080p"));
         private const string NoStreams = "{\"streams\":[]}";
 
         private static Task<bool?> Check(SourceResolver resolver) =>
@@ -41,41 +41,40 @@ namespace Ru7100.Core.Tests.Addons
         [Fact]
         public async Task PlayableOnlyWhenEveryStreamAddonAnswered()
         {
-            var (resolver, _, handler) = Create();   // nothing installed: the default Torrentio answers
-            handler.Json(StreamUrl(Torrentio, Movie), Playable);
+            var (resolver, _, handler) = Create(Stream("primary", Primary));
+            handler.Json(StreamUrl(Primary, Movie), Playable);
             Assert.True(await Check(resolver));
 
-            (resolver, _, handler) = Create();
-            handler.Json(StreamUrl(Torrentio, Movie), NoStreams);
+            (resolver, _, handler) = Create(Stream("primary", Primary));
+            handler.Json(StreamUrl(Primary, Movie), NoStreams);
             Assert.False(await Check(resolver));   // asked and answered: nothing
 
-            (resolver, _, handler) = Create();
-            handler.Status(StreamUrl(Torrentio, Movie), HttpStatusCode.ServiceUnavailable);
+            (resolver, _, handler) = Create(Stream("primary", Primary));
+            handler.Status(StreamUrl(Primary, Movie), HttpStatusCode.ServiceUnavailable);
             Assert.Null(await Check(resolver));    // outage: cannot tell
 
-            (resolver, _, handler) = Create();
-            handler.Status(StreamUrl(Torrentio, Movie), (HttpStatusCode)429);
+            (resolver, _, handler) = Create(Stream("primary", Primary));
+            handler.Status(StreamUrl(Primary, Movie), (HttpStatusCode)429);
             Assert.Null(await Check(resolver));    // rate limited: cannot tell
 
-            (resolver, _, handler) = Create(Stream("torrentio", Torrentio), Stream("other", Other));
-            handler.Status(StreamUrl(Torrentio, Movie), HttpStatusCode.ServiceUnavailable);
+            (resolver, _, handler) = Create(Stream("primary", Primary), Stream("other", Other));
+            handler.Status(StreamUrl(Primary, Movie), HttpStatusCode.ServiceUnavailable);
             handler.Json(StreamUrl(Other, Movie), NoStreams);
             Assert.Null(await Check(resolver));    // the main add-on was down; the other one's empty answer does not settle it
             Assert.Null(await Check(resolver));    // also from the cached (empty) discovery
         }
 
         [Fact]
-        public async Task DiscoveryChecksUseTheDefaultStreamAddonWhenNothingIsInstalled()
+        public async Task DiscoveryChecksTreatOutageAsUnknownNotUnplayable()
         {
-            // Signed out, nothing installed: the built-in Torrentio still answers playability.
-            var (resolver, registry, handler) = Create();
-            handler.Json(StreamUrl(Torrentio, Movie), NoStreams);
+            var (resolver, registry, handler) = Create(Stream("primary", Primary));
+            handler.Json(StreamUrl(Primary, Movie), NoStreams);
             var inputs = AppDiscoveryInputs.Create(null, null, null, resolver, registry);
             var facts = new TitleFacts { Id = Movie, Type = TitleTypes.Movie, Name = "The Matrix" };
             Assert.False(await inputs.Playable(facts, Movie, CancellationToken.None));
 
-            (resolver, registry, handler) = Create();
-            handler.Status(StreamUrl(Torrentio, Movie), HttpStatusCode.BadGateway);
+            (resolver, registry, handler) = Create(Stream("primary", Primary));
+            handler.Status(StreamUrl(Primary, Movie), HttpStatusCode.BadGateway);
             inputs = AppDiscoveryInputs.Create(null, null, null, resolver, registry);
             Assert.Null(await inputs.Playable(facts, Movie, CancellationToken.None));   // an outage is never cached as unplayable
         }
@@ -83,12 +82,12 @@ namespace Ru7100.Core.Tests.Addons
         [Fact]
         public async Task ManyLookupsEvictTheOldestNotTheNewest()
         {
-            var (resolver, _, handler) = Create();
+            var (resolver, _, handler) = Create(Stream("primary", Primary));
             const int count = 300;
             for (var i = 0; i < count; i++)
             {
                 var id = "tt" + (1000000 + i);
-                handler.Json(StreamUrl(Torrentio, id), Playable);
+                handler.Json(StreamUrl(Primary, id), Playable);
                 await resolver.GetRankedAsync(MediaType.Movie, id, new SourceOptions(), CancellationToken.None);
             }
             // Every lookup of the last couple of hundred is still cached: asking again sends nothing.
@@ -96,7 +95,7 @@ namespace Ru7100.Core.Tests.Addons
             {
                 var id = "tt" + (1000000 + i);
                 await resolver.GetRankedAsync(MediaType.Movie, id, new SourceOptions(), CancellationToken.None);
-                Assert.Equal(1, handler.CountOf(StreamUrl(Torrentio, id)));
+                Assert.Equal(1, handler.CountOf(StreamUrl(Primary, id)));
             }
         }
 

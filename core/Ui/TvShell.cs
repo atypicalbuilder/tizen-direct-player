@@ -214,6 +214,8 @@ namespace Ru7100.Core.Ui
         public string Toast { get; private set; }
         /// Increments on every state change; renderers repaint when it differs from the last painted value.
         public int Version { get; private set; }
+        /// Consecutive repeats of the same key within RepeatWindowMs (0 on a single press).
+        public int RepeatCount => repeatCount;
         public long NowMs => Services.Clock.UtcNow.ToUnixTimeMilliseconds();
 
         public event EventHandler Changed;

@@ -116,8 +116,8 @@ namespace Ru7100.Core.Ui
         // Animation hints (UiAnimator).
         public UiEnter Enter { get; set; } = UiEnter.Fade;
         /// Duration of moves/resizes/opacity changes; 0 = jump.
-        public int MoveMs { get; set; } = 180;
-        public int EnterMs { get; set; } = 180;
+        public int MoveMs { get; set; } = 150;
+        public int EnterMs { get; set; } = 150;
         /// Fade-out time once the node leaves the frame; 0 = remove at once.
         public int ExitMs { get; set; }
 

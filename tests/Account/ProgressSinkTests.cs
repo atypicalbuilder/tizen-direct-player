@@ -101,10 +101,86 @@ namespace Ru7100.Core.Tests.Account
             await sink.ProgressAsync(meta, missing, 2000000, 2200000, CancellationToken.None);
             await sink.CompletedAsync(meta, missing, CancellationToken.None);
             var state = server.Items["tt1"]["state"];
-            Assert.Equal(0, (long)state["timeOffset"]);
+            // No later episode is known: the finished one stays at its end, so the show stays in Continue watching
+            // (Home plays the next episode from a card at 90 % or more) instead of dropping out with timeOffset 0.
+            Assert.Equal(2000000, (long)state["timeOffset"]);
+            Assert.Equal(2200000, (long)state["duration"]);
             Assert.Equal("tt1:1:3", (string)state["video_id"]);
             Assert.Equal(JTokenType.Null, state["watched"].Type);
             Assert.Equal(0, (int)state["timesWatched"]);
+        }
+
+        [Fact]
+        public async Task CompletionOfEpisodeMissingFromMetaMovesOnToTheNextKnownEpisode()
+        {
+            // Cinemeta lists S1E1, S1E2 and S2E1; the viewer finished S1E3, which a stream add-on had before Cinemeta did.
+            var meta = new MetaDetail
+            {
+                Summary = new MetaSummary { Id = "tt1", Type = MediaType.Series, Name = "Show" },
+                Videos = new[]
+                {
+                    new VideoInfo { Id = "tt1:1:1", Season = 1, Episode = 1, Released = Metas.At("2020-01-01T00:00:00Z") },
+                    new VideoInfo { Id = "tt1:1:2", Season = 1, Episode = 2, Released = Metas.At("2020-01-08T00:00:00Z") },
+                    new VideoInfo { Id = "tt1:2:1", Season = 2, Episode = 1, Released = Metas.At("2021-01-01T00:00:00Z") },
+                }
+            };
+            var missing = new VideoInfo { Id = "tt1:1:3", Season = 1, Episode = 3 };
+            var sink = new StremioProgressSink(Library(), () => clock);
+            await sink.PlaybackStartedAsync(meta, missing, 0, CancellationToken.None);
+            await sink.ProgressAsync(meta, missing, 2000000, 2200000, CancellationToken.None);
+            await sink.CompletedAsync(meta, missing, CancellationToken.None);
+            var state = server.Items["tt1"]["state"];
+            Assert.Equal("tt1:2:1", (string)state["video_id"]);
+            Assert.Equal(1, (long)state["timeOffset"]);                    // Stremio's "up next"
+            Assert.Equal(JTokenType.Null, state["watched"].Type);          // the bitfield is still left alone
+        }
+
+        [Fact]
+        public async Task StartingTheNextEpisodeKeepsTheShowInContinueWatchingBeforeTheFirstSave()
+        {
+            var meta = Metas.Series("tt1", "Show", (1, 3));
+            var library = Library();
+            var sink = new StremioProgressSink(library, () => clock);
+            await sink.PlaybackStartedAsync(meta, meta.Videos[1], 0, CancellationToken.None);
+            // The source fails (or the TV is switched off) before two credible samples: no final save.
+            await sink.StoppedAsync(meta, meta.Videos[1], 0, 0, false, CancellationToken.None);
+            var state = server.Items["tt1"]["state"];
+            Assert.Equal("tt1:1:2", (string)state["video_id"]);
+            Assert.Equal(1, (long)state["timeOffset"]);
+            var entry = await library.GetAsync("tt1", CancellationToken.None);
+            Assert.True(Ru7100.Core.Ui.HomeViewModel.IsContinue(entry));
+        }
+
+        [Fact]
+        public async Task AMovieStartedAtZeroStaysOutOfContinueWatching()
+        {
+            var meta = Metas.Movie("tt9", "Nine");
+            var sink = new StremioProgressSink(Library(), () => clock);
+            await sink.PlaybackStartedAsync(meta, null, 0, CancellationToken.None);
+            Assert.Equal(0, (long)server.Items["tt9"]["state"]["timeOffset"]);
+        }
+
+        [Fact]
+        public async Task PausingAndResumingInTheCreditsKeepsUpNextOnTheNextEpisode()
+        {
+            var meta = Metas.Series("tt1", "Show", (1, 3));
+            var ep1 = meta.Videos[0];
+            var sink = new StremioProgressSink(Library(), () => clock);
+            await sink.PlaybackStartedAsync(meta, ep1, 0, CancellationToken.None);
+            await sink.ProgressAsync(meta, ep1, 2160000, 2400000, CancellationToken.None);
+            await sink.CompletedAsync(meta, ep1, CancellationToken.None);
+            Assert.Equal("tt1:1:2", (string)server.Items["tt1"]["state"]["video_id"]);
+            var puts = server.Puts.Count;
+
+            await sink.PausedAsync(meta, ep1, 2200000, 2400000, CancellationToken.None);
+            await sink.PlaybackStartedAsync(meta, ep1, 2200000, CancellationToken.None);   // the player's resume
+            await sink.ProgressAsync(meta, ep1, 2300000, 2400000, CancellationToken.None);  // > 60 s on, in the credits
+            await sink.StoppedAsync(meta, ep1, 2390000, 2400000, true, CancellationToken.None);
+
+            Assert.Equal(puts, server.Puts.Count);
+            var state = server.Items["tt1"]["state"];
+            Assert.Equal("tt1:1:2", (string)state["video_id"]);
+            Assert.Equal(1, (long)state["timeOffset"]);
         }
 
         [Fact]
@@ -120,7 +196,7 @@ namespace Ru7100.Core.Tests.Account
             await sink.PlaybackStartedAsync(meta, meta.Videos[1], -5, CancellationToken.None);
             Assert.Equal(0, (long)server.Items["tt1"]["state"]["duration"]);
             Assert.Equal(0, (long)server.Items["tt1"]["state"]["timeWatched"]);
-            Assert.Equal(0, (long)server.Items["tt1"]["state"]["timeOffset"]);
+            Assert.Equal(1, (long)server.Items["tt1"]["state"]["timeOffset"]);   // a series keeps "up next" from the start
         }
 
         [Fact]
@@ -155,7 +231,7 @@ namespace Ru7100.Core.Tests.Account
             server.Handler.Offline = false;
             var restarted = Library();
             Assert.True(await restarted.FlushAsync(CancellationToken.None));
-            Assert.Equal(new long[] { 0, 2200000, 1 }, server.Puts.Select(p => (long)p["state"]["timeOffset"]));
+            Assert.Equal(new long[] { 1, 2200000, 1 }, server.Puts.Select(p => (long)p["state"]["timeOffset"]));
             var state = server.Items["tt1"]["state"];
             Assert.Equal("tt1:1:2", (string)state["video_id"]);
             Assert.Equal(1, (int)state["timesWatched"]);

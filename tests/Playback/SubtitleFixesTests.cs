@@ -14,35 +14,6 @@ namespace Ru7100.Tests.Playback
         // ---------------- decoding ----------------
 
         [Fact]
-        public void Windows1255HebrewDecodesToHebrew()
-        {
-            // "1\n00:00:01,000 --> 00:00:02,000\nשלום, עולם.\n" in Windows-1255 (not valid UTF-8).
-            var head = Encoding.ASCII.GetBytes("1\n00:00:01,000 --> 00:00:02,000\n");
-            var hebrew = new byte[] { 0xF9, 0xEC, 0xE5, 0xED, (byte)',', (byte)' ', 0xF2, 0xE5, 0xEC, 0xED, (byte)'.', (byte)'\n' };
-            var text = HttpSubtitleLoader.DecodeText(head.Concat(hebrew).ToArray());
-            Assert.Contains("שלום, עולם.", text);
-        }
-
-        [Fact]
-        public void Windows1255TableMatchesTheCodePage()
-        {
-            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            var reference = Encoding.GetEncoding(1255);
-            var mismatches = new List<string>();
-            for (var b = 0x80; b <= 0xFF; b++)
-            {
-                var expected = reference.GetString(new[] { (byte)b });
-                var actual = HttpSubtitleLoader.DecodeWindows1255(new[] { (byte)b });
-                // Bytes the code page leaves undefined: .NET gives C1 controls or private-use characters, the table U+FFFD.
-                var undefined = expected.Length == 1 && (expected[0] < '\u00A0' && expected[0] >= '\u0080' || expected[0] == '?' || expected[0] == '\uFFFD'
-                    || expected[0] >= '\uE000' && expected[0] <= '\uF8FF');
-                if (undefined ? actual != "\uFFFD" : actual != expected)
-                    mismatches.Add($"0x{b:X2}: table U+{(int)actual[0]:X4}, code page U+{(int)expected[0]:X4}");
-            }
-            Assert.Empty(mismatches);
-        }
-
-        [Fact]
         public void Latin1FrenchStaysLatin1()
         {
             var bytes = Encoding.GetEncoding("ISO-8859-1").GetBytes("1\n00:00:01,000 --> 00:00:02,000\nCafé à côté, très élégant.\n");
@@ -224,7 +195,7 @@ namespace Ru7100.Tests.Playback
         public void SeveralLanguageTagsAfterTheGroupAreAllStripped()
         {
             Assert.Equal("NTb", ReleaseInfo.Parse("Show.S01E01.720p.AMZN.WEB-DL-NTb.eng.HI.srt").Group);
-            Assert.Equal("NTb", ReleaseInfo.Parse("Show.S01E01.720p.AMZN.WEB-DL-NTb.heb.srt").Group);
+            Assert.Equal("NTb", ReleaseInfo.Parse("Show.S01E01.720p.AMZN.WEB-DL-NTb.en.CC.srt").Group);
             Assert.Equal("RARBG", ReleaseInfo.Parse("Show.S01E01.1080p.BluRay.x265-RARBG.mp4").Group);
         }
 

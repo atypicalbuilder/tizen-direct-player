@@ -397,7 +397,7 @@ namespace Ru7100.Core.Discovery
 
     public sealed class TasteProfile
     {
-        public static readonly string[] Families = { "genre", "person", "country", "era", "type", "keyword" };
+        public static readonly string[] Families = { "genre", "genrePair", "person", "country", "era", "type", "keyword" };
         private readonly DiscoverySettings settings;
         private readonly Dictionary<string, Dictionary<string, double>> raw = new Dictionary<string, Dictionary<string, double>>();
         private readonly Dictionary<string, Dictionary<string, double>> normalized = new Dictionary<string, Dictionary<string, double>>();
@@ -486,6 +486,8 @@ namespace Ru7100.Core.Discovery
                 var weight = state.Weight;
                 if (weight == 0) continue;
                 foreach (var g in meta.Genres) Bump("genre", g, weight / meta.Genres.Count);
+                var pairs = GenrePairs(meta.Genres);
+                foreach (var pair in pairs) Bump("genrePair", pair, weight / pairs.Count);
                 var people = new Dictionary<string, double>();
                 void Person(IEnumerable<string> names, string role)
                 {
@@ -502,7 +504,7 @@ namespace Ru7100.Core.Discovery
             foreach (var f in Families)
             {
                 raw[f] = sums[f];
-                normalized[f] = Normalize(sums[f]);
+                normalized[f] = Normalize(sums[f], sums[f], settings.NegativeNormFloor);
             }
             FindDislikedFranchises();
         }
@@ -510,8 +512,10 @@ namespace Ru7100.Core.Discovery
         /// Genre affinity relative to how common the genre is in the candidate pool, so Drama does not win by being everywhere.
         public void CalibrateGenres(IReadOnlyDictionary<string, int> poolGenreCounts)
         {
+            // Likes are calibrated by how common the genre is; dislikes keep their own scale (a disliked genre is
+            // disliked however common it is).
             var adjusted = raw["genre"].ToDictionary(p => p.Key, p => p.Value / Math.Sqrt(5 + (poolGenreCounts != null && poolGenreCounts.TryGetValue(p.Key, out var c) ? c : 0)));
-            normalized["genre"] = Normalize(adjusted);
+            normalized["genre"] = Normalize(adjusted, raw["genre"], settings.NegativeNormFloor);
         }
 
         private void FindDislikedFranchises()
@@ -540,32 +544,73 @@ namespace Ru7100.Core.Discovery
                 parts["genre"] = values.Average(v => v.Value);
                 notes.AddRange(values.Where(v => v.Value > 0).Select(v => new AffinityNote("genre", v.Genre, v.Value)));
             }
+            // Genre combinations: the best-matching mood counts, a disliked combination pulls down, and a combination the
+            // viewer has never watched counts 0 (so a hybrid of two moods ranks below a title that matches one of them).
+            var pairs = GenrePairs(c.Genres);
+            if (pairs.Count > 0 && normalized["genrePair"].Count > 0)
+            {
+                var values = pairs.Select(p => Normalized("genrePair", p)).ToList();
+                parts["genrePair"] = Math.Max(0.0, values.Max()) + Math.Min(0.0, values.Min());
+            }
             var people = c.Directors.Select(n => (Role: "director", Name: n))
                 .Concat(c.Writers.Select(n => (Role: "writer", Name: n)))
                 .Concat(c.Cast.Take(settings.CastLimit).Select(n => (Role: "cast", Name: n)))
                 .Select(p => (p.Role, p.Name, Value: Normalized("person", p.Name))).ToList();
-            if (people.Count > 0)
+            // People count only when the title shares someone with the profile: most titles share no one, and a zero
+            // there must not dilute the other features.
+            if (people.Any(p => p.Value != 0))
             {
                 parts["person"] = Math.Max(0.0, people.Max(p => p.Value)) + Math.Min(0.0, people.Min(p => p.Value));
                 notes.AddRange(people.Where(p => p.Value > 0).Select(p => new AffinityNote(p.Role, p.Name, p.Value)));
             }
             if (c.Countries.Count > 0) parts["country"] = Normalized("country", c.Countries[0]);
             if (c.Year != null) parts["era"] = Normalized("era", Era(c.Year.Value));
-            parts["type"] = Normalized("type", c.Type);
-            var totalWeight = parts.Keys.Sum(f => settings.FeatureWeights[f]);
+            // Centred on the two types, so a viewer of mostly series still gets good movies (and the other way round).
+            if (TitleTypes.IsKnown(c.Type))
+                parts["type"] = Normalized("type", c.Type) - (Normalized("type", TitleTypes.Movie) + Normalized("type", TitleTypes.Series)) / 2;
+            var totalWeight = parts.Keys.Sum(f => FeatureWeight(f));
             if (totalWeight <= 0) totalWeight = 1.0;
-            var score = parts.Sum(p => settings.FeatureWeights[p.Key] * p.Value) / totalWeight;
+            var score = parts.Sum(p => FeatureWeight(p.Key) * p.Value) / totalWeight;
             var ordered = notes.OrderByDescending(n => n.Value).ThenBy(n => n.Role, StringComparer.Ordinal).ThenBy(n => n.Feature, StringComparer.Ordinal).ToList();
             return (Math.Max(-1.0, Math.Min(1.0, score)), ordered);
         }
 
         public static string Era(int year) => (year / 10 * 10).ToString(CultureInfo.InvariantCulture) + "s";
 
-        private static Dictionary<string, double> Normalize(Dictionary<string, double> values)
+        private double FeatureWeight(string family) => settings.FeatureWeights != null && settings.FeatureWeights.TryGetValue(family, out var w) ? w : 0.0;
+
+        /// Sorted two-genre combinations ("Action+Sci-Fi"), at most 10 (the first five genres).
+        public static IReadOnlyList<string> GenrePairs(IEnumerable<string> genres)
         {
-            var strongest = values.Count == 0 ? 0 : values.Values.Max(v => Math.Abs(v));
-            if (strongest == 0) strongest = 1.0;
-            return values.ToDictionary(p => p.Key, p => p.Value / strongest);
+            var list = (genres ?? Enumerable.Empty<string>()).Where(g => !string.IsNullOrWhiteSpace(g)).Select(g => g.Trim())
+                .Distinct(StringComparer.Ordinal).Take(5).OrderBy(g => g, StringComparer.Ordinal).ToList();
+            var pairs = new List<string>();
+            for (var i = 0; i < list.Count; i++)
+                for (var j = i + 1; j < list.Count; j++)
+                    pairs.Add(list[i] + "+" + list[j]);
+            return pairs;
+        }
+
+        /// Likes scaled by the strongest like; dislikes (from negativeSource) scaled apart by the strongest dislike, but
+        /// at least negativeFloor, so one thumbs down is a real dislike without every small negative becoming -1.
+        private static Dictionary<string, double> Normalize(Dictionary<string, double> values, Dictionary<string, double> negativeSource, double negativeFloor)
+        {
+            var strongest = values.Count == 0 ? 0 : values.Values.Where(v => v > 0).DefaultIfEmpty(0).Max();
+            if (strongest <= 0) strongest = 1.0;
+            var weakest = negativeSource.Count == 0 ? 0 : -negativeSource.Values.Where(v => v < 0).DefaultIfEmpty(0).Min();
+            var negativeScale = Math.Max(weakest, Math.Max(negativeFloor, 1e-9));
+            var result = new Dictionary<string, double>(values.Count);
+            foreach (var p in values)
+            {
+                if (p.Value > 0) result[p.Key] = p.Value / strongest;
+                else if (p.Value < 0)
+                {
+                    var rawValue = negativeSource.TryGetValue(p.Key, out var r) ? r : p.Value;
+                    result[p.Key] = Math.Max(-1.0, rawValue / negativeScale);
+                }
+                else result[p.Key] = 0.0;
+            }
+            return result;
         }
 
         internal static double Jaccard(ICollection<string> a, ICollection<string> b)

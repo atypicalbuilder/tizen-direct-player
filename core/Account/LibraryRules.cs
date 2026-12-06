@@ -150,7 +150,7 @@ namespace Ru7100.Core.Account
                 ["_id"] = id,
                 ["name"] = name,
                 ["type"] = type,
-                ["poster"] = poster,
+                ["poster"] = poster != null ? (JToken)poster : JValue.CreateNull(),
                 ["posterShape"] = "poster",
                 ["removed"] = false,
                 ["temp"] = false,
@@ -251,7 +251,10 @@ namespace Ru7100.Core.Account
             }
         }
 
-        /// E1 playback start.
+        /// E1 playback start. A series keeps at least Stremio's 1 ms "up next" offset, so the show stays in Continue
+        /// watching from the moment an episode starts: a start at 0 used to write timeOffset 0, which drops a series
+        /// from Continue watching, and a stop before the first save (a failed source, the TV switched off in the first
+        /// minute, fewer than 2 credible samples) never wrote another one.
         public static void ApplyStarted(JObject item, string videoId, long resumeMs)
         {
             var state = State(item);
@@ -259,26 +262,65 @@ namespace Ru7100.Core.Account
             state["noNotif"] = false;
             state["video_id"] = videoId;
             state["duration"] = sameVideo ? NumToken(Num(state["duration"])) : new JValue(0);
-            state["timeOffset"] = Math.Max(0, resumeMs);
+            state["timeOffset"] = IsSeries(item) ? Math.Max(1, resumeMs) : Math.Max(0, resumeMs);
             state["timeWatched"] = sameVideo ? NumToken(Num(state["timeWatched"])) : new JValue(0);
         }
 
         /// E2 periodic save / E3 completion (syncProgressNow). meta may be null (no bitfield change then).
+        /// A series never saves timeOffset 0 here unless the episode is marked watched and the show is caught up:
+        /// a position save keeps at least the 1 ms "up next" offset, and a completion that cannot be recorded in the
+        /// bitfield (the episode is missing from the metadata, or there is none) still moves to the next released
+        /// episode, or else keeps the finished episode at its end position (Home then plays the next one).
         public static void ApplyProgress(JObject item, MetaDetail meta, string videoId, long positionMs, long durationMs, bool markWatched, DateTimeOffset now)
         {
             var state = State(item);
+            bool series = IsSeries(item) || meta?.Summary?.Type == MediaType.Series;
             state["video_id"] = videoId;
             state["duration"] = durationMs;
-            state["timeOffset"] = markWatched ? 0 : positionMs;
+            state["timeOffset"] = markWatched ? 0 : series ? Math.Max(1, positionMs) : positionMs;
             double watchedSoFar = Num(state["timeWatched"]);
             state["timeWatched"] = NumToken(Math.Max(watchedSoFar, positionMs));
-            if (!markWatched || meta == null) return;
-            // Cinemeta can lag behind stream add-ons: keep progress but leave the bitfield alone when the
-            // episode is not in the metadata (its indexes only cover returned episodes).
-            VideoInfo video = meta.Summary?.Type == MediaType.Series
-                ? FindVideo(meta, videoId)
-                : new VideoInfo { Id = meta.Summary?.Id };
-            if (video != null) ApplyWatched(meta, item, video, true, now);
+            if (!markWatched) return;
+            if (meta != null)
+            {
+                // Cinemeta can lag behind stream add-ons: keep progress but leave the bitfield alone when the
+                // episode is not in the metadata (its indexes only cover returned episodes).
+                VideoInfo video = meta.Summary?.Type == MediaType.Series
+                    ? FindVideo(meta, videoId)
+                    : new VideoInfo { Id = meta.Summary?.Id };
+                if (video != null)
+                {
+                    ApplyWatched(meta, item, video, true, now);
+                    return;
+                }
+            }
+            if (!series) return;
+            // A new episode played from a stream add-on before Cinemeta lists it used to end here with timeOffset 0,
+            // which dropped the show from Continue watching right after its newest episode.
+            var next = meta != null ? NextReleasedVideoAfter(meta, EpisodeFromId(videoId), now) : null;
+            if (next != null)
+            {
+                state["overallTimeWatched"] = NumToken(Num(state["overallTimeWatched"]) + Num(state["timeWatched"]));
+                state["timeWatched"] = 0;
+                state["timeOffset"] = 1;
+                state["video_id"] = next.Id;
+            }
+            else
+            {
+                state["timeOffset"] = Math.Max(1, positionMs);
+            }
+        }
+
+        static bool IsSeries(JObject item) => string.Equals(StringOrNull(item?["type"]), "series", StringComparison.Ordinal);
+
+        /// "tt1234567:2:5" → season 2, episode 5 (only season and episode are used to find the next one). Null when the id
+        /// carries no season and episode.
+        static VideoInfo EpisodeFromId(string videoId)
+        {
+            var parts = (videoId ?? "").Split(':');
+            if (parts.Length < 3) return null;
+            if (!int.TryParse(parts[parts.Length - 2], out var season) || !int.TryParse(parts[parts.Length - 1], out var episode)) return null;
+            return new VideoInfo { Id = videoId, Season = season, Episode = episode };
         }
 
         /// laterDate(a, b): new Date(a || 0) > new Date(b || 0) ? a : b.

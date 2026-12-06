@@ -1715,7 +1715,7 @@ namespace Ru7100Probe
                 File = file;
                 this.stream = stream;
                 this.server = server;
-                if (IsMatroska(file.Path))
+                if (file != null && server != null && IsMatroska(file.Path))
                 {
                     EmbeddedSubtitles = new Ru7100.Core.Playback.Matroska.MatroskaSubtitleScanner();
                     server.Tap = EmbeddedSubtitles.Feed;   // set before the player's first read (the header)

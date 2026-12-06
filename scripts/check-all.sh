@@ -22,6 +22,9 @@ dotnet test tests --nologo -v quiet || fail "tests"
 step "Samsung TV build (tizen50)"
 dotnet build probe/Ru7100Probe.csproj -c Release --nologo -v quiet || fail "Tizen build"
 
+step "Samsung TV NUI build (tizen50, UseNui=true)"
+dotnet build probe/Ru7100Probe.csproj -c Release -p:UseNui=true --nologo -v quiet || fail "Tizen NUI build"
+
 if [ "$fast" = 0 ] && [ -f android/Direct.Android.csproj ]; then
   if dotnet workload list 2>/dev/null | grep -q '^android'; then
     step "Android TV build"

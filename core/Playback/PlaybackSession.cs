@@ -1643,6 +1643,9 @@ namespace Ru7100.Core.Playback
                         // Nothing starts playing unseen (a replacement or advance that lands while the app is in the
                         // background), and a recovery of a paused session stays paused.
                         var startPaused = background || (plan.RecoveringSession?.UserPaused ?? false);
+                        var recoveredWatched = plan.Recovery != null && previous != null && active == previous && previous.MarkedWatched
+                            && string.Equals(previous.MetaId, meta.Summary.Id, StringComparison.Ordinal)
+                            && string.Equals(previous.VideoId, video.Id, StringComparison.Ordinal);
                         if (previous != null && active == previous)
                         {
                             await FinalizeLockedAsync(plan.Recovery != null ? "stream_recovery" : TransitionReason(plan.Reason), disposeSource: false)
@@ -1667,6 +1670,7 @@ namespace Ru7100.Core.Playback
                             SourceInfoHash = candidate.InfoHash?.ToLowerInvariant(),
                             SourceSizeBytes = opened.LengthBytes > 0 ? opened.LengthBytes : candidate.SizeBytes ?? 0,
                             StartedAt = clock.UtcNow, ResumeMs = resumeMs, LastPositionMs = resumeMs, LastSavedMs = resumeMs,
+                            MarkedWatched = recoveredWatched,
                             AudioLanguage = audio.Language, UserPaused = startPaused,
                             Recovery = new RecoveryState
                             {
@@ -1692,7 +1696,8 @@ namespace Ru7100.Core.Playback
                         if (previousSource != null && !ReferenceEquals(previousSource, opened))
                             SafeDispose(previousSource);
                         var snapshot = Snapshot(session);
-                        Enqueue(session, t => services.Progress.PlaybackStartedAsync(snapshot.Meta, snapshot.Video, resumeMs, t));
+                        if (!recoveredWatched)
+                            Enqueue(session, t => services.Progress.PlaybackStartedAsync(snapshot.Meta, snapshot.Video, resumeMs, t));
                         await PersistAsync(CancellationToken.None).ConfigureAwait(false);
                         SetPhase(startPaused ? "paused" : "playing", null);
                         PendingSubtitleWork = SubtitleWorkAsync(session, preference?.SubtitleLanguage, subtitlesTask, candidate, opened);

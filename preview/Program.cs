@@ -39,9 +39,11 @@ namespace Ru7100.Preview
 
     internal static class Program
     {
-        /// Same cadence as the TV host: 30 fps frames, shell ticks every 100 ms.
-        private const int FrameMs = 33;
+        /// 60 fps frames (matching the TV's NUI render rate), shell ticks every 100 ms.
+        private const int FrameMs = 16;
         private const int ShellTickMs = 100;
+        private static TaskCompletionSource<bool> frameSignal = NewSignal();
+        private static TaskCompletionSource<bool> NewSignal() => new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private static TvShell shell;
         private static FeedbackInbox feedback;
@@ -137,6 +139,8 @@ namespace Ru7100.Preview
             }
             frame = animator.Step(target, clock.ElapsedMilliseconds);
             frameVersion++;
+            var previous = Interlocked.Exchange(ref frameSignal, NewSignal());
+            previous.TrySetResult(true);
         }
 
         private static void Reset()
@@ -170,9 +174,17 @@ namespace Ru7100.Preview
                 else if (request.HttpMethod == "GET" && path == "/state")
                 {
                     int.TryParse(request.QueryString["since"], out var since);
-                    var deadline = DateTime.UtcNow.AddSeconds(20);
-                    while (request.QueryString["since"] != null && FrameVersion() == since && DateTime.UtcNow < deadline)
-                        await Task.Delay(15).ConfigureAwait(false);
+                    if (request.QueryString["since"] != null)
+                    {
+                        var deadline = DateTime.UtcNow.AddSeconds(20);
+                        while (FrameVersion() == since && DateTime.UtcNow < deadline)
+                        {
+                            var wait = Volatile.Read(ref frameSignal).Task;
+                            if (FrameVersion() != since)
+                                break;
+                            await Task.WhenAny(wait, Task.Delay(1000)).ConfigureAwait(false);
+                        }
+                    }
                     Write(response, "application/json", State());
                 }
                 else if (request.HttpMethod == "POST" && path == "/missing-image")

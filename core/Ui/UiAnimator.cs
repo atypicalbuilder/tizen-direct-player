@@ -10,7 +10,7 @@ namespace Ru7100.Core.Ui
     /// Host loop: Step(target, now) whenever the layout changes and on every tick while IsAnimating.
     public sealed class UiAnimator
     {
-        public const int ScreenTransitionMs = 260;
+        public const int ScreenTransitionMs = 180;
         public const int ScreenSlidePx = 48;
 
         private sealed class Track
@@ -28,7 +28,10 @@ namespace Ru7100.Core.Ui
         }
 
         private readonly Dictionary<string, Track> tracks = new Dictionary<string, Track>();
+        private readonly HashSet<string> seenScratch = new HashSet<string>();
+        private readonly List<string> goneScratch = new List<string>();
         private List<string> order = new List<string>();
+        private List<string> spareOrder = new List<string>();
         private UiFrame lastTarget;
         private string lastScreen;
         private bool lastRtl;
@@ -58,8 +61,12 @@ namespace Ru7100.Core.Ui
             lastRtl = target.Rtl;
             lastScreen = target.ScreenKey;
             lastTarget = target;
-            var seen = new HashSet<string>();
-            var newOrder = new List<string>(target.Nodes.Count);
+            var seen = seenScratch;
+            seen.Clear();
+            var newOrder = spareOrder;
+            newOrder.Clear();
+            if (newOrder.Capacity < target.Nodes.Count + 8)
+                newOrder.Capacity = target.Nodes.Count + 8;
             var previousOrder = order;
 
             foreach (var node in target.Nodes)
@@ -163,6 +170,8 @@ namespace Ru7100.Core.Ui
                 if (last != null)
                     merged.AddRange(last);
             }
+            if (merged == spareOrder)
+                spareOrder = previousOrder;
             order = merged;
         }
 
@@ -180,8 +189,10 @@ namespace Ru7100.Core.Ui
         private UiFrame Sample(long now)
         {
             var frame = new UiFrame { Background = lastTarget?.Background, ScreenKey = lastTarget?.ScreenKey, Rtl = lastTarget != null && lastTarget.Rtl, LanguageVersion = lastTarget?.LanguageVersion ?? 0 };
+            frame.Nodes.Capacity = order.Count;
             var animating = false;
-            var gone = new List<string>();
+            var gone = goneScratch;
+            gone.Clear();
             foreach (var key in order)
             {
                 if (!tracks.TryGetValue(key, out var track))

@@ -157,7 +157,7 @@ namespace Ru7100.Core.Api
             var announced = sinceLastCheck ? (JObject)(await Ru7100.Core.Account.StremioAlerts.ReadAsync(store, token).ConfigureAwait(false))["announced"] : new JObject();
             var newlyAnnounced = new Dictionary<string, string>(StringComparer.Ordinal);
             var entries = (await library.GetAllAsync(token).ConfigureAwait(false) ?? Array.Empty<LibraryEntry>())
-                .Where(e => e != null && e.Type == MediaType.Series && !e.Removed && !e.Temp && !(e.State?.NoNotif ?? false) && Matches(e.Name, query))
+                .Where(e => e != null && e.Type == MediaType.Series && (!e.Removed || e.Temp) && !(e.State?.NoNotif ?? false) && Matches(e.Name, query))
                 .ToList();
             var found = new List<NewEpisode>();
             var now = clock();

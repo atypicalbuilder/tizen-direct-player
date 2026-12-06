@@ -50,8 +50,8 @@ namespace Ru7100.Tests.Playback
 
         private static async Task<PlaybackSession> PlayAsync(Harness h, int episode = 1)
         {
-            h.Resolver.Subtitles = new[] { Sub("http://subs/he-web", "heb", "Show.S01E01.720p.AMZN.WEB-DL.DDP5.1.H.264-NTb") };
-            h.Subtitles.Files["http://subs/he-web"] = Srt(D.AmazonHebrew);
+            h.Resolver.Subtitles = new[] { Sub("http://subs/en-web", "eng", "Show.S01E01.720p.AMZN.WEB-DL.DDP5.1.H.264-NTb") };
+            h.Subtitles.Files["http://subs/en-web"] = Srt(D.AmazonEnglish);
             var session = await h.StartAsync();
             await session.PlayAsync(new PlayRequest { MetaId = "tt100", Season = 1, Episode = episode }, None);
             await session.PendingSubtitleWork;
@@ -91,14 +91,14 @@ namespace Ru7100.Tests.Playback
                 var session = await PlayAsync(h);
                 h.Player.PositionMs = 60_000;
                 session.SetSubtitleOffset(-1_500);
-                h.Subtitles.Files["http://subs/en"] = Srt(D.AmazonHebrew);
-                await session.SelectSubtitleAsync(new SubtitleDecision { Kind = SubtitleKind.External, External = Sub("http://subs/en", "eng", null) }, None);
+                h.Subtitles.Files["http://subs/es"] = Srt(D.AmazonSpanish);
+                await session.SelectSubtitleAsync(new SubtitleDecision { Kind = SubtitleKind.External, External = Sub("http://subs/es", "spa", null) }, None);
                 Assert.Equal(0, session.GetStatus().Tracks.SubtitleOffsetMs);
                 Assert.Equal(0, h.Player.SubtitleOffset);
 
                 // Choosing the same subtitle again keeps it.
                 session.SetSubtitleOffset(700);
-                await session.SelectSubtitleAsync(new SubtitleDecision { Kind = SubtitleKind.External, External = Sub("http://subs/en", "eng", null) }, None);
+                await session.SelectSubtitleAsync(new SubtitleDecision { Kind = SubtitleKind.External, External = Sub("http://subs/es", "spa", null) }, None);
                 Assert.Equal(700, session.GetStatus().Tracks.SubtitleOffsetMs);
             }
         }
@@ -143,21 +143,21 @@ namespace Ru7100.Tests.Playback
         {
             using (var h = ShowHarness())
             {
-                var web = Sub("http://subs/he-web", "heb", "Show.S01E01.720p.AMZN.WEB-DL.DDP5.1.H.264-NTb");
+                var web = Sub("http://subs/en-web", "eng", "Show.S01E01.720p.AMZN.WEB-DL.DDP5.1.H.264-NTb");
                 h.Resolver.Subtitles = new[] { web };
                 var answer = new TaskCompletionSource<bool>();
                 h.Resolver.FileGate = answer.Task;
-                h.Resolver.SubtitlesForFile = file => new[] { web, Sub("http://subs/he-rarbg", "heb", "Show.S01E01.1080p.BluRay.x265-RARBG") };
-                h.Subtitles.Files["http://subs/he-web"] = Srt(D.AmazonHebrew);
-                h.Subtitles.Files["http://subs/he-rarbg"] = Srt(D.AmazonHebrew);
+                h.Resolver.SubtitlesForFile = file => new[] { web, Sub("http://subs/en-rarbg", "eng", "Show.S01E01.1080p.BluRay.x265-RARBG") };
+                h.Subtitles.Files["http://subs/en-web"] = Srt(D.AmazonEnglish);
+                h.Subtitles.Files["http://subs/en-rarbg"] = Srt(D.AmazonEnglish);
                 var session = await h.StartAsync();
                 await session.PlayAsync(new PlayRequest { MetaId = "tt100", Season = 1, Episode = 1 }, None);
-                await Wait.Until(() => session.GetStatus().Tracks.Subtitle?.External?.Url == "http://subs/he-web", "automatic choice");
+                await Wait.Until(() => session.GetStatus().Tracks.Subtitle?.External?.Url == "http://subs/en-web", "automatic choice");
                 await session.SelectSubtitleAsync(new SubtitleDecision { Kind = SubtitleKind.External, External = web }, "preference", None);
                 answer.SetResult(true);
                 await session.PendingSubtitleWork;
                 var decision = session.GetStatus().Tracks.Subtitle;
-                Assert.Equal("http://subs/he-rarbg", decision.External.Url);
+                Assert.Equal("http://subs/en-rarbg", decision.External.Url);
                 Assert.Equal("release_match", decision.Reason);
             }
         }

@@ -110,7 +110,9 @@ namespace Ru7100.Tests.Discovery
             Assert.Equal("low_rating", Why(Facts("tt0000502", "Weak", "movie", 2024, 5.1, new[] { "Drama" })));
             Assert.Equal("blocked_genre", Why(Facts("tt0000503", "Talk", "series", 2026, 7, new[] { "Talk-Show" })));
             Assert.Equal("unreleased", Why(Facts("tt0000504", "Soon", "movie", 2026, 7, new[] { "Drama" }, released: new DateTime(2026, 12, 20))));
-            Assert.Equal("release_window", Why(Facts("tt0000505", "Old", "movie", 2001, 8.5, new[] { "Drama" })));
+            Assert.Equal("release_window", Why(Facts("tt0000505", "Old", "movie", 1995, 8.5, new[] { "Drama" })));   // older than the acclaimed window
+            Assert.Equal("release_window", Why(Facts("tt0000510", "Old And Fine", "movie", 2008, 7.0, new[] { "Drama" })));
+            Assert.Null(Why(Facts("tt0000511", "Acclaimed", "movie", 2008, 8.3, new[] { "Drama" })));          // acclaimed titles may be older
             Assert.Equal("few_viewers", Why(Facts("tt0000506", "Obscure", "movie", 2024, 7.2, new[] { "Drama" }, watchers: 3, tmdb: null)));
             Assert.Null(Why(Facts("tt0000507", "Good", "movie", 2025, 7.4, new[] { "Drama" })));
             // A show with a few seasons and a new one counts as recent; a long-running one does not.
@@ -227,6 +229,33 @@ namespace Ru7100.Tests.Discovery
             var calls = rig.Catalog.MetaCalls;
             await rig.Engine.RefreshAsync(CancellationToken.None);
             Assert.Equal(calls, rig.Catalog.MetaCalls);
+        }
+
+        [Fact]
+        public async Task EngineRemembersWhatItShowedAndASameDayRerunChangesNothing()
+        {
+            var events = new[]
+            {
+                Ev(1, "tt0000701", FeedbackKinds.Completed, 20, "tt0000701:1:1"),
+                Ev(2, "tt0000701", FeedbackKinds.ThumbsUp, 18),
+                Ev(3, "tt0000702", FeedbackKinds.Completed, 30),
+                Ev(4, "tt0000702", FeedbackKinds.ThumbsUp, 30),
+            };
+            var rig = Engine(events, _ => true);
+            var (rows, report) = await rig.Engine.RefreshAsync(CancellationToken.None);
+            var history = await ImpressionHistory.LoadAsync(rig.Store, new DiscoverySettings(), CancellationToken.None);
+            var shown = rows.SelectMany(r => r.Items.Take(new DiscoverySettings().ImpressionVisibleItems)).Select(i => i.Id).ToList();
+            Assert.NotEmpty(shown);
+            Assert.All(shown, id => Assert.Equal(1, history.Get(id).ShowCount));
+            Assert.Contains("tt0000701", report.RowSeeds);
+            Assert.Equal(Now, history.SeedLastUsed("tt0000701"));
+            Assert.Equal(0, report.Fatigued);
+
+            // A second refresh the same day neither tires titles nor rotates rows.
+            var (again, _) = await rig.Engine.RefreshAsync(CancellationToken.None);
+            Assert.Equal(rows.Select(r => r.Id + ":" + string.Join(",", r.Items.Select(i => i.Id))), again.Select(r => r.Id + ":" + string.Join(",", r.Items.Select(i => i.Id))));
+            history = await ImpressionHistory.LoadAsync(rig.Store, new DiscoverySettings(), CancellationToken.None);
+            Assert.All(shown, id => Assert.Equal(1, history.Get(id).ShowCount));
         }
 
         /// Starts a playback (busy) just before asking for facts, the way a viewer pressing Play mid-refresh would.

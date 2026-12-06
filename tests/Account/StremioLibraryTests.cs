@@ -730,5 +730,21 @@ namespace Ru7100.Core.Tests.Account
             Assert.Equal(new[] { false, true, true }, ids.Select(id => library.IsWatched(entry, meta, id)));
             Assert.False(library.IsWatched(entry, meta, "tt1:9:9"));
         }
+
+        [Fact]
+        public async Task ContinueWatchingOnlyItemsFromOtherStremioAppsAreReadButRemovedTitlesAreNot()
+        {
+            // Stremio keeps a title watched without adding it to the library as removed + temp (its Continue watching).
+            server.Items["tt6741278"] = Parse(@"{""_id"":""tt6741278"",""name"":""Invincible"",""type"":""series"",""removed"":true,""temp"":true,
+                ""_ctime"":""2026-11-01T00:00:00.000Z"",""_mtime"":""2026-11-17T21:00:00.000Z"",
+                ""state"":{""video_id"":""tt6741278:2:3"",""timeOffset"":1200000,""duration"":2700000,""lastWatched"":""2023-11-17T00:00:00.000Z""}}");
+            server.Items["tt4"] = Parse(@"{""_id"":""tt4"",""name"":""Gone"",""type"":""series"",""removed"":true,""temp"":false,""_ctime"":""2019-01-01T00:00:00.000Z"",""state"":{}}");
+            var library = Library();
+            var entries = await library.GetAllAsync(CancellationToken.None);
+            var entry = Assert.Single(entries);
+            Assert.Equal("tt6741278", entry.Id);
+            Assert.True(entry.Temp);
+            Assert.True(Ru7100.Core.Ui.HomeViewModel.IsContinue(entry));
+        }
     }
 }

@@ -223,7 +223,7 @@ namespace Ru7100.Core.Account
                 case JTokenType.Null:
                 case JTokenType.Undefined: return false;
                 case JTokenType.Boolean: return (bool)token;
-                case JTokenType.String: return ((string)token).Length > 0;
+                case JTokenType.String: return !string.IsNullOrEmpty((string)token);
                 case JTokenType.Integer: return (long)token != 0;
                 case JTokenType.Float: var d = (double)token; return d != 0 && !double.IsNaN(d);
                 default: return true;

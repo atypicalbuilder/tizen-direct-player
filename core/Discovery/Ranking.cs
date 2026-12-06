@@ -65,12 +65,28 @@ namespace Ru7100.Core.Discovery
         private readonly TasteProfile profile;
         private readonly DiscoverySettings s;
         private readonly DateTimeOffset now;
+        private readonly ImpressionHistory impressions;
 
-        public Ranker(TasteProfile profile, DiscoverySettings settings, DateTimeOffset now)
+        /// impressions: what the feed showed recently (fatigue); null = none. poolGenreCounts/poolSize: how common each
+        /// genre is among the candidates, so sharing a rare genre links titles more than sharing a common one.
+        public Ranker(TasteProfile profile, DiscoverySettings settings, DateTimeOffset now, ImpressionHistory impressions = null,
+            IReadOnlyDictionary<string, int> poolGenreCounts = null, int poolSize = 0)
         {
             this.profile = profile;
             s = settings;
             this.now = now;
+            this.impressions = impressions;
+            GenreIdf = BuildIdf(poolGenreCounts, poolSize);
+        }
+
+        /// Inverse document frequency per genre over the candidate pool; null when the pool is unknown.
+        public IReadOnlyDictionary<string, double> GenreIdf { get; }
+
+        public static IReadOnlyDictionary<string, double> BuildIdf(IReadOnlyDictionary<string, int> counts, int poolSize)
+        {
+            if (counts == null || counts.Count == 0) return null;
+            var n = Math.Max(poolSize, counts.Values.Max());
+            return counts.ToDictionary(p => p.Key, p => Math.Log((n + 1.0) / (Math.Max(0, p.Value) + 1.0)) + 0.3, StringComparer.Ordinal);
         }
 
         /// Days since the most relevant release: movie release, series premiere or newest season start.
@@ -107,6 +123,7 @@ namespace Ru7100.Core.Discovery
             year = t.RecentYear ?? year;   // a show with a few seasons and a new one is recent
             var window = Math.Max(s.ReleaseWindowYears, s.TopPicksWindowYears);
             if (c.SeedLinks.Count > 0) window = Math.Max(window, s.BecauseWindowYears);
+            if (t.Rating >= s.AcclaimedMinRating) window = Math.Max(window, s.AcclaimedWindowYears);   // acclaimed older titles
             if (year < now.Year - window) return "release_window";
             var quality = QualityGate(c);
             if (quality != null) return quality;
@@ -139,21 +156,36 @@ namespace Ru7100.Core.Discovery
         private static int SourceFamilies(Candidate c) =>
             c.Sources.Keys.Select(k => k.Split(':')[0]).Distinct().Count();
 
+        /// 0..1 from the IMDb rating on a convex curve (8.5 stands well clear of 6.4), times how sure we are that enough
+        /// people rated it. Unrated titles get a neutral 0.3.
+        public double Quality(Candidate c)
+        {
+            var t = c.Facts;
+            if (t.Rating == null) return 0.3;
+            var range = s.QualityRange > 0 ? s.QualityRange : 3.0;
+            var linear = Math.Max(0.0, Math.Min(1.0, (t.Rating.Value - s.QualityFloorRating) / range));
+            return Math.Pow(linear, s.QualityExponent > 0 ? s.QualityExponent : 1.0) * Confidence(c);
+        }
+
+        /// Trakt watchers when Cinemeta has them, else TMDB popularity, else presence in a catalog: a missing Trakt
+        /// figure is not a reason to doubt a rating.
+        public static double Confidence(Candidate c)
+        {
+            var t = c.Facts;
+            if (t.TraktWatchers > 0) return 0.55 + 0.45 * Math.Min(1.0, Math.Log10(t.TraktWatchers.Value + 1) / 3.5);
+            if (t.TmdbPopularity > 0) return 0.55 + 0.45 * Math.Min(1.0, Math.Log10(t.TmdbPopularity.Value + 1) / 1.5);
+            return c.Sources.Values.Any(x => x.Rank < 50) ? 0.85 : 0.75;
+        }
+
         public Scored Score(Candidate c)
         {
             var t = c.Facts;
             var (affinity, notes) = profile.Affinity(t);
-            double quality;
-            if (t.Rating == null) quality = 0.35;
-            else
-            {
-                var watchers = t.TraktWatchers ?? 0;
-                var confidence = watchers > 0 ? Math.Min(1.0, Math.Log10(watchers + 1) / 3.5) : 0.6;
-                quality = Math.Max(0.0, Math.Min(1.0, (t.Rating.Value - 5.5) / 4.0)) * confidence;
-            }
+            var quality = Quality(c);
             var age = AgeDays(t, now);
             var freshness = age == null ? 0.0 : Math.Pow(0.5, Math.Max(0, age.Value) / s.FreshnessHalfLifeDays);
-            var sources = Math.Min(1.0, 0.3 * SourceFamilies(c) + (c.TrustedNew ? 0.25 : 0) + (c.SeedLinks.Count > 0 ? 0.2 : 0));
+            // Being in several kinds of list helps a little; a trusted new-release list alone does not outweigh taste.
+            var sources = Math.Min(1.0, 0.2 * Math.Min(3, SourceFamilies(c)) + (c.TrustedNew ? 0.15 : 0) + (c.SeedLinks.Count > 0 ? 0.2 : 0));
             var bestRank = c.Sources.Count == 0 ? 50 : c.Sources.Values.Min(x => x.Rank);
             var popularity = Math.Max(0.0, 1.0 - bestRank / 50.0);
             var parts = new Dictionary<string, double>
@@ -161,6 +193,16 @@ namespace Ru7100.Core.Discovery
                 ["affinity"] = affinity, ["quality"] = quality, ["freshness"] = freshness, ["sources"] = sources, ["popularity"] = popularity,
             };
             var score = s.WeightAffinity * affinity + s.WeightQuality * quality + s.WeightFreshness * freshness + s.WeightSources * sources + s.WeightPopularity * popularity;
+            // Rotation: a small daily offset, and fatigue for titles shown on several days that the viewer passed over
+            // (a title in the viewer's list or one they started is never tired).
+            var jitter = DailyJitter.Of(now, c.Id, s.DailyJitter);
+            if (jitter != 0) { score += jitter; parts["jitter"] = jitter; }
+            var state = profile.Get(c.Id);
+            if (impressions != null && (state == null || (!state.InLibrary && state.Weight <= 0)))
+            {
+                var fatigue = impressions.Fatigue(c.Id, now);
+                if (fatigue > 0) { score -= fatigue; parts["fatigue"] = fatigue; }
+            }
             var language = LanguageClass.Of(t, s);
             if (language == LanguageClass.Foreign)
             {
@@ -224,17 +266,53 @@ namespace Ru7100.Core.Discovery
             return selected;
         }
 
-        /// Keyless "Because you watched" link from shared creators/cast, genres, country and type.
-        public static double ContentLink(TitleFacts seed, TitleFacts c)
+        /// Shared genres weigh more the rarer they are: a genre overlap counts in full only when the shared genres add up
+        /// to at least this much rarity (IDF); sharing only Drama does not.
+        public const double SpecificGenreTarget = 3.0;
+
+        /// The keyless link with this pool's genre rarity.
+        public double Link(TitleFacts seed, TitleFacts c) => ContentLink(seed, c, GenreIdf);
+
+        /// Keyless "Because you watched" link (0..1): shared creators and cast, IDF-weighted genre overlap, and context
+        /// (country, type, era, runtime). Anime links only to anime. Two titles that share only common genres stay
+        /// below the row threshold; without people, the genres must genuinely match.
+        public static double ContentLink(TitleFacts seed, TitleFacts c, IReadOnlyDictionary<string, double> genreIdf = null)
         {
-            var creators = seed.Directors.Concat(seed.Writers).Intersect(c.Directors.Concat(c.Writers)).Count();
+            if (seed == null || c == null) return 0.0;
+            if (LanguageClass.IsAnime(seed) != LanguageClass.IsAnime(c)) return 0.0;
+            var creators = seed.Directors.Concat(seed.Writers).Distinct().Intersect(c.Directors.Concat(c.Writers)).Count();
             var cast = seed.Cast.Take(5).Intersect(c.Cast.Take(5)).Count();
             var people = Math.Min(1.0, 0.6 * creators + 0.3 * cast);
-            var genres = TasteProfile.Jaccard(new HashSet<string>(seed.Genres), new HashSet<string>(c.Genres));
-            if (people == 0 && genres < 0.66) return 0.0;
-            var country = seed.Countries.Count > 0 && c.Countries.Count > 0 && seed.Countries[0] == c.Countries[0] ? 0.1 : 0.0;
-            var sameType = seed.Type == c.Type ? 0.05 : 0.0;
-            return Math.Min(1.0, 0.5 * people + 0.4 * genres + country + sameType);
+            var genres = GenreSimilarity(seed.Genres, c.Genres, genreIdf);
+            if (people == 0 && genres < 0.5) return 0.0;
+            double sum = 0, weight = 0;
+            void Context(double value, double w) { sum += value * w; weight += w; }
+            if (seed.Countries.Count > 0 && c.Countries.Count > 0) Context(seed.Countries[0] == c.Countries[0] ? 1.0 : 0.0, 1.0);
+            if (TitleTypes.IsKnown(seed.Type) && TitleTypes.IsKnown(c.Type)) Context(seed.Type == c.Type ? 1.0 : 0.0, 0.6);
+            var ys = ReleaseYear(seed);
+            var yc = ReleaseYear(c);
+            if (ys != null && yc != null) Context(Math.Max(0.0, 1.0 - Math.Abs(ys.Value - yc.Value) / 15.0), 1.0);
+            if (seed.RuntimeMinutes > 0 && c.RuntimeMinutes > 0)   // a ~25 min comedy and a ~50 min drama are different viewing
+                Context(Math.Max(0.0, 1.0 - Math.Abs(Math.Log((double)seed.RuntimeMinutes.Value / c.RuntimeMinutes.Value)) / Math.Log(2.5)), 1.4);
+            var context = weight > 0 ? sum / weight : 0.5;
+            return Math.Min(1.0, 0.45 * people + 0.35 * genres + 0.2 * context);
+        }
+
+        /// IDF-weighted Jaccard of two genre lists, scaled down when the shared genres are all common ones. Without
+        /// IDF weights it is the plain Jaccard.
+        public static double GenreSimilarity(IEnumerable<string> a, IEnumerable<string> b, IReadOnlyDictionary<string, double> idf = null)
+        {
+            var x = new HashSet<string>(a ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+            var y = new HashSet<string>(b ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
+            if (x.Count == 0 || y.Count == 0) return 0.0;
+            var rarest = idf != null && idf.Count > 0 ? idf.Values.Max() : 1.0;
+            double W(string g) => idf == null ? 1.0 : idf.TryGetValue(g, out var v) ? v : rarest;
+            double shared = 0, union = 0;
+            foreach (var g in x) { var w = W(g); union += w; if (y.Contains(g)) shared += w; }
+            foreach (var g in y) if (!x.Contains(g)) union += W(g);
+            if (union <= 0 || shared <= 0) return 0.0;
+            var similarity = shared / union;
+            return idf == null ? similarity : similarity * Math.Min(1.0, shared / SpecificGenreTarget);
         }
 
         private static int Count(Dictionary<string, int> d, string k) => d.TryGetValue(k, out var v) ? v : 0;

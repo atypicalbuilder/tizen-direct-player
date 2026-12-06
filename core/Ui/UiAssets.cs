@@ -38,6 +38,15 @@ namespace Ru7100.Core.Ui
             return Render(size, size, (x, y) => CoverageInsideRoundRect(x, y, size, size, radius));
         });
 
+        /// Corner frame, a 9-patch (2r+2)² with stretch borders = r: opaque outside the rounded rectangle, clear
+        /// inside. Drawn over a square picture without its centre (BorderOnly / BorderCenterFillMode.None), it
+        /// rounds all four corners with one object instead of four corner masks.
+        public string CornerFrame(int radius) => Ensure("frame-" + radius + ".png", () =>
+        {
+            var size = radius * 2 + 2;
+            return Render(size, size, (x, y) => 1 - CoverageInsideRoundRect(x, y, size, size, radius));
+        });
+
         /// Corner mask r×r: opaque outside the quarter circle, transparent inside. corner: 0 TL, 1 TR, 2 BR, 3 BL.
         public string CornerMask(int radius, int corner) => Ensure("corner-" + radius + "-" + corner + ".png", () =>
             Render(radius, radius, (x, y) =>
@@ -117,6 +126,7 @@ namespace Ru7100.Core.Ui
             Shadow(UiTheme.RadiusCard, UiTheme.ShadowSpread);
             Shadow(UiTheme.RadiusPanel, UiTheme.ShadowSpread);
             Shadow(44, 32);   // the toast
+            CornerFrame(UiTheme.RadiusCard);
             for (var corner = 0; corner < 4; corner++)
                 CornerMask(UiTheme.RadiusCard, corner);
             Ramp(true, true); Ramp(true, false); Ramp(false, true); Ramp(false, false);
@@ -299,8 +309,23 @@ namespace Ru7100.Core.Ui
         {
             var output = new UiFrame { Background = frame.Background, ScreenKey = frame.ScreenKey, Rtl = frame.Rtl, LanguageVersion = frame.LanguageVersion };
             output.Nodes.Capacity = frame.Nodes.Count + 8;
+            // Defer a card image's corner masks past its immediately-following rounded gradients (:tint, :ink, :scrim),
+            // so card scrims and Services tints get rounded corners on TV too (matching the Mac preview) at zero extra cost.
+            UiNode[] pendingCorners = null;
+            string pendingPrefix = null;
+            void FlushCorners()
+            {
+                if (pendingCorners == null)
+                    return;
+                for (var c = 1; c < pendingCorners.Length; c++)
+                    output.Nodes.Add(pendingCorners[c]);
+                pendingCorners = null;
+                pendingPrefix = null;
+            }
             foreach (var n in frame.Nodes)
             {
+                if (pendingCorners != null && !IsCardRoundedGradient(n, pendingPrefix))
+                    FlushCorners();
                 // One slot per node key: a hit only while the source is the very same object (a node at rest).
                 UiNode[] result;
                 if (n.Key == null)
@@ -314,14 +339,25 @@ namespace Ru7100.Core.Ui
                 }
                 if (result == Same)
                     output.Nodes.Add(n);
+                else if (result.Length == 5 && n.Kind == UiNodeKind.Image && n.Key != null && n.Key.EndsWith(":art", StringComparison.Ordinal))
+                {
+                    output.Nodes.Add(result[0]);
+                    pendingCorners = result;
+                    pendingPrefix = n.Key.Substring(0, n.Key.Length - 4);
+                }
                 else
                     output.Nodes.AddRange(result);
             }
+            FlushCorners();
             // Keys that left the screen are dropped now and then, so the table follows what is on screen.
             if (assets.Lowered.Count > 4 * frame.Nodes.Count + 256)
                 assets.Lowered.Clear();
             return output;
         }
+
+        private static bool IsCardRoundedGradient(UiNode n, string prefix) =>
+            n != null && n.Kind == UiNodeKind.Gradient && n.EffectiveRadius > 0 && n.Key != null
+            && n.Key.Length > prefix.Length + 1 && n.Key.StartsWith(prefix, StringComparison.Ordinal) && n.Key[prefix.Length] == ':';
 
         private static UiNode[] LowerNode(UiNode n, UiAssets assets)
         {

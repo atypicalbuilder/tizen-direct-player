@@ -12,6 +12,13 @@
          ignored artifacts/ folder and passes -p:ApiKeysPath=...; without it the app runs with the API off. -->
     <EmbeddedResource Include="$(ApiKeysPath)" LogicalName="Ru7100Probe.api-keys.json" Condition="'$(ApiKeysPath)' != ''" />
   </ItemGroup>
+  <!-- Native GPU (Tizen.NUI / DALi) 60fps renderer: -p:UseNui=true. -->
+  <PropertyGroup Condition="'$(UseNui)' == 'true'">
+    <DefineConstants>$(DefineConstants);USE_NUI</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(UseNui)' != 'true'">
+    <Compile Remove="Tizen/Nui/**" />
+  </ItemGroup>
   <!-- Remote UI dev mode (docs/remote-ui.md): -p:RemoteUi=true -p:RemoteUiConfigPath=artifacts/ru7100-remote-ui.json
        builds a thin client that paints frames from the Mac dev host (devhost/). Never in a normal or release package. -->
   <PropertyGroup Condition="'$(RemoteUi)' == 'true'">

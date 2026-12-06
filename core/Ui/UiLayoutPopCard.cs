@@ -34,7 +34,7 @@ namespace Ru7100.Core.Ui
         internal const int CardPad = 24;
         internal const int CardButton = 72;           // round buttons (10-foot: the Play target stays big)
         internal const int CardButtonGap = 16;
-        internal const int CardGrowMs = 240;
+        internal const int CardGrowMs = 170;
         internal const string CardPanel = UiTheme.Panel;   // raised: clearly lighter than the ink page
         internal const int CardPanelTop = 16;          // video → buttons
         internal const int CardPanelGap = 10;          // buttons → facts
@@ -70,11 +70,10 @@ namespace Ru7100.Core.Ui
             var extras = vm.CardExtras;
             var glide = f.Nodes.Count;
 
-            // Focus on the card itself (not yet in its button row): the same white ring as a focused tile.
+            // Soft lift under the card, then the white focus ring (when focus is on the card itself), then the card panel.
+            f.Shadow(key + ":shadow", c.X, c.Y, c.W, c.H, UiTheme.RadiusCard);
             if (vm.CardButton == null)
                 f.Box(key + ":ring", c.X - UiScale.FocusRing, c.Y - UiScale.FocusRing, c.W + 2 * UiScale.FocusRing, c.H + 2 * UiScale.FocusRing, UiTheme.Focus).R(UiTheme.RadiusCard + UiScale.FocusRing).ExitMs = 150;
-
-            f.Shadow(key + ":shadow", c.X, c.Y, c.W, c.H, UiTheme.RadiusCard);   // soft lift, mostly below
             f.Box(key + ":ph", c.X, c.Y, c.W, c.H, CardPanel).R(UiTheme.RadiusCard);
             // The title once: its logo when there is one, else text (seen while the art loads or when there is none).
             var logoUrl = landscape ? tile.Logo : extras?.Logo ?? UiFormat.LogoFor(tile.Id);

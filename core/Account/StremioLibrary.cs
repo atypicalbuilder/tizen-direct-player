@@ -125,11 +125,14 @@ namespace Ru7100.Core.Account
 
         // ---- reads ----
 
-        /// C1: all movie/series items that are not removed (temp items, i.e. continue-watching, included).
+        /// C1: all movie/series items that are not removed, plus temp items (continue-watching only). stremio-core's
+        /// Continue watching takes items with "!removed || temp", which suggests a title watched without being added is
+        /// stored as removed and temp; dropping every removed item here would hide those from Home. Callers that mean
+        /// "in the library" check !Removed && !Temp.
         public async Task<IReadOnlyList<LibraryEntry>> GetAllAsync(CancellationToken token)
         {
             var items = await GetAllRawAsync(token).ConfigureAwait(false);
-            return items.Select(LibraryRules.ToEntry).Where(e => e != null && !e.Removed).ToList();
+            return items.Select(LibraryRules.ToEntry).Where(e => e != null && (!e.Removed || e.Temp)).ToList();
         }
 
         /// How long a fetched copy of the account's library answers reads before the next read refreshes it.
@@ -372,7 +375,7 @@ namespace Ru7100.Core.Account
             var announced = (JObject)(await StremioAlerts.ReadAsync(store, token).ConfigureAwait(false))["announced"];
             var newlyAnnounced = new Dictionary<string, string>(StringComparer.Ordinal);
             var entries = (await GetAllAsync(token).ConfigureAwait(false))
-                .Where(e => e.Type == MediaType.Series && !e.Removed && !e.Temp && !(e.State?.NoNotif ?? false)
+                .Where(e => e.Type == MediaType.Series && (!e.Removed || e.Temp) && !(e.State?.NoNotif ?? false)
                     && (query == null || (e.Name ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
                 .ToList();
             var found = new List<NewEpisode>();

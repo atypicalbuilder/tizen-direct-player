@@ -101,7 +101,7 @@ namespace Ru7100.TvUi
         }
 
         /// stacking: include the painter's stacking dump (waits for the main loop; dev.diagnostics {"full": true} only).
-        public static object Snapshot(TvUiHost host, bool stacking = true)
+        public static object Snapshot(ITvUiHost host, bool stacking = true)
         {
             // Copy under the lock, then release it before anything slow: the stacking dump waits up to 2 s for the
             // main loop, whose image callbacks take this same lock.

@@ -58,7 +58,19 @@ namespace Ru7100.TvUi
     ///   host.Start(new HomeViewModel());
     /// and route EcoreEvent KeyDown names to host.OnKey(args.KeyName) instead of the probe's OnRemoteKey
     /// (pass subscribeKeys: false then).
-    internal sealed class TvUiHost : IDisposable, Ru7100.Core.App.IUiDevTools
+    internal interface ITvUiHost : IDisposable, Ru7100.Core.App.IUiDevTools
+    {
+        TvShell Shell { get; }
+        object PosterStats { get; }
+        string AssetDirectory { get; }
+        bool TrailersSupported { get; }
+        ITrailerPlayer Trailers { get; }
+        object StackingDump();
+        void Start(Screen root);
+        void Repaint();
+    }
+
+    internal sealed class TvUiHost : ITvUiHost
     {
         /// 30 fps cap while animating; the 2019 TV CPU can't sustain more with EFL objects.
         public const double TickSeconds = 1.0 / 30;

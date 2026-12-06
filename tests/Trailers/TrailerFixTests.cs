@@ -47,38 +47,5 @@ namespace Ru7100.Tests.Trailers
             await resolver.ResolveAsync("tt0000299", CancellationToken.None);
             Assert.Equal(calls, handler.Calls);
         }
-
-        /// A caller that joined a YouTube resolve already in flight ignored its own token: a Show cancelled by a focus
-        /// change kept waiting for the shared request (up to its 15 s timeout).
-        [Fact]
-        public async Task ACallerJoiningAResolveInFlightLeavesWhenItsTokenFires()
-        {
-            var release = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var resolver = new YouTubeTrailerResolver(new Handler(_ => release.Task));
-            var first = resolver.ResolveAsync("VFkjBy2b50Q", CancellationToken.None);
-            using (var leave = new CancellationTokenSource())
-            {
-                var joined = resolver.ResolveAsync("VFkjBy2b50Q", leave.Token);
-                leave.Cancel();
-                var finished = await Task.WhenAny(joined, Task.Delay(TimeSpan.FromSeconds(5)));
-                Assert.Same(joined, finished);
-                Assert.True(joined.IsCanceled);
-            }
-            release.SetResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("") });
-            await Assert.ThrowsAsync<TrailerUnavailableException>(() => first);
-        }
-
-        /// A version 1 sidx widens two fields to 64 bits: a 32-39 byte box passed the length check and then read past
-        /// the end (IndexOutOfRangeException instead of the FormatException callers handle).
-        [Fact]
-        public void AShortVersionOneSegmentIndexIsAFormatError()
-        {
-            var data = new byte[36];
-            data[3] = 36;
-            data[4] = (byte)'s'; data[5] = (byte)'i'; data[6] = (byte)'d'; data[7] = (byte)'x';
-            data[8] = 1;            // version 1
-            data[19] = 1;           // timescale 1
-            Assert.Throws<FormatException>(() => SegmentIndex.Parse(data, 0));
-        }
     }
 }

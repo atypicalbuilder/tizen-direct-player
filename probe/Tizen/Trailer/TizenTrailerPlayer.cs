@@ -56,7 +56,8 @@ namespace Ru7100Probe.Trailer
         /// Preview sound level as a fraction of full player volume.
         public const float DefaultPreviewLevel = 0.6f;
 
-        private readonly Window window;
+        private readonly Func<Display> createDisplay;
+        private readonly Func<double, Func<bool>, Action> startTimer;
         private readonly Action<Action> post;
         private readonly Func<bool> mainBusy;
         private readonly Action releaseIdleMain;
@@ -76,8 +77,8 @@ namespace Ru7100Probe.Trailer
         private bool muted;
         private Tizen.Multimedia.Rectangle area;   // hero rect from the layout
         private Tizen.Multimedia.Rectangle roi;    // video rect inside it (aspect kept)
-        private IntPtr poll;
-        private IntPtr fadeTimer;
+        private Action stopPoll;
+        private Action stopFadeTimer;
         private readonly Stopwatch clock = new Stopwatch();
         private bool disposed;
 
@@ -102,8 +103,14 @@ namespace Ru7100Probe.Trailer
         /// stopped main player's decoder. ended(videoId): the preview finished by itself (end or failure). All run on
         /// the main loop. started(videoId): the trailer's first frames are on screen (the UI turns the trailer view compact).
         public TizenTrailerPlayer(Window window, Action<Action> post, Func<bool> mainBusy, Action releaseIdleMain, Action<string> ended, Action<string> log, Action<string> started = null)
+            : this(() => new Display(window ?? throw new ArgumentNullException(nameof(window))), StartEcoreTimer, post, mainBusy, releaseIdleMain, ended, log, started)
         {
-            this.window = window ?? throw new ArgumentNullException(nameof(window));
+        }
+
+        public TizenTrailerPlayer(Func<Display> createDisplay, Func<double, Func<bool>, Action> startTimer, Action<Action> post, Func<bool> mainBusy, Action releaseIdleMain, Action<string> ended, Action<string> log, Action<string> started = null)
+        {
+            this.createDisplay = createDisplay ?? throw new ArgumentNullException(nameof(createDisplay));
+            this.startTimer = startTimer ?? StartEcoreTimer;
             this.post = post ?? (a => a());
             this.mainBusy = mainBusy ?? (() => false);
             this.releaseIdleMain = releaseIdleMain ?? (() => { });
@@ -111,6 +118,19 @@ namespace Ru7100Probe.Trailer
             this.started = started ?? (_ => { });
             this.log = log ?? (_ => { });
             TrailerGate.BeforeMainPlayback = () => Stop("main playback");
+        }
+
+        private static Action StartEcoreTimer(double seconds, Func<bool> tick)
+        {
+            var handle = EcoreMainloop.AddTimer(seconds, tick);
+            return () =>
+            {
+                if (handle != IntPtr.Zero)
+                {
+                    EcoreMainloop.RemoveTimer(handle);
+                    handle = IntPtr.Zero;
+                }
+            };
         }
 
         /// Preview sound level, 0..1 of full player volume.
@@ -197,7 +217,7 @@ namespace Ru7100Probe.Trailer
                 var created = new TizenPlayer();
                 player = created;
                 state = "preparing";
-                created.Display = new Display(window);
+                created.Display = createDisplay();
                 created.ErrorOccurred += OnError;
                 created.PlaybackCompleted += OnCompleted;
                 created.SetSource(new MediaUriSource(trailer.Url));
@@ -244,7 +264,7 @@ namespace Ru7100Probe.Trailer
                     created.Muted = muted;
                     created.Start();
                     state = "playing";
-                    poll = EcoreMainloop.AddTimer(PollSeconds, () => Poll(gen));
+                    stopPoll = startTimer(PollSeconds, () => Poll(gen));
                 }
                 catch (Exception error)
                 {
@@ -325,11 +345,8 @@ namespace Ru7100Probe.Trailer
         {
             generation++;   // pending resolve/prepare work and the position poll stop here
             CancelResolve();
-            if (poll != IntPtr.Zero)
-            {
-                EcoreMainloop.RemoveTimer(poll);
-                poll = IntPtr.Zero;
-            }
+            stopPoll?.Invoke();
+            stopPoll = null;
             fadingOut = true;
             fadeOutReason = reason;
             // An IMDb-only trailer has no YouTube id: its end is still reported, with the id the UI passed (null), as
@@ -352,8 +369,8 @@ namespace Ru7100Probe.Trailer
             volumeTo = vol;   // Player.Muted is separate: the level ramps either way
             volumeMs = Math.Max(1, volumeDurationMs);
             fadeClock.Restart();
-            if (fadeTimer == IntPtr.Zero)
-                fadeTimer = EcoreMainloop.AddTimer(FadeTickSeconds, FadeStep);
+            if (stopFadeTimer == null)
+                stopFadeTimer = startTimer(FadeTickSeconds, FadeStep);
             FadeStep();
         }
 
@@ -375,7 +392,7 @@ namespace Ru7100Probe.Trailer
                 Changed();
             if (c < 1 || v < 1)
                 return true;
-            fadeTimer = IntPtr.Zero;
+            stopFadeTimer = null;
             if (fadingOut)
             {
                 var reason = fadeOutReason;
@@ -412,16 +429,10 @@ namespace Ru7100Probe.Trailer
         {
             generation++;
             CancelResolve();
-            if (poll != IntPtr.Zero)
-            {
-                EcoreMainloop.RemoveTimer(poll);
-                poll = IntPtr.Zero;
-            }
-            if (fadeTimer != IntPtr.Zero)
-            {
-                EcoreMainloop.RemoveTimer(fadeTimer);
-                fadeTimer = IntPtr.Zero;
-            }
+            stopPoll?.Invoke();
+            stopPoll = null;
+            stopFadeTimer?.Invoke();
+            stopFadeTimer = null;
             fadingOut = false;
             reportOnRelease = false;
             reportId = null;

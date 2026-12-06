@@ -55,18 +55,33 @@ namespace Ru7100.Core.Account
             return !alreadyMarked && credibleSamples >= 2 && durationMs > 0 && (double)positionMs / durationMs >= CompletionThreshold;
         }
 
-        /// E1: noNotif=false, video_id, timeOffset=max(0,resume); duration/timeWatched kept for the same video.
+        /// E1: noNotif=false, video_id, timeOffset=max(0,resume) (at least 1 for a series); duration/timeWatched kept
+        /// for the same video. The player sends this again when it resumes from a pause: that continues the session,
+        /// and once the episode was marked watched nothing is written, because the library already points at the next
+        /// episode and a start for the finished one would move "up next" back to it (paused in the credits, resumed).
         public Task PlaybackStartedAsync(MetaDetail meta, VideoInfo video, long resumeMs, CancellationToken token)
         {
             var videoId = VideoId(meta, video);
-            lock (sync) session = new Session { MetaId = meta.Summary.Id, VideoId = videoId, LastSavedMs = resumeMs, LastPositionMs = resumeMs };
+            lock (sync)
+            {
+                if (session != null && session.MetaId == meta.Summary.Id && session.VideoId == videoId)
+                {
+                    if (session.MarkedWatched) return Task.CompletedTask;
+                    session.LastSavedMs = resumeMs;
+                    session.LastPositionMs = resumeMs;
+                }
+                else
+                {
+                    session = new Session { MetaId = meta.Summary.Id, VideoId = videoId, LastSavedMs = resumeMs, LastPositionMs = resumeMs };
+                }
+            }
             var op = LibraryOps.Create(LibraryOps.Started, meta, false, now());
             op["videoId"] = videoId;
             op["resumeMs"] = Math.Max(0, resumeMs);
             return library.EnqueueAsync(op, token);
         }
 
-        /// E2: saves when the playhead is at least 60 s past the last save.
+        /// E2: saves when the playhead is at least 60 s past the last save, and never after the episode was marked watched.
         public Task ProgressAsync(MetaDetail meta, VideoInfo video, long positionMs, long durationMs, CancellationToken token)
         {
             var videoId = VideoId(meta, video);
@@ -75,6 +90,9 @@ namespace Ru7100.Core.Account
                 var s = Current(meta, videoId);
                 s.LastPositionMs = positionMs;
                 if (durationMs > 0) s.DurationMs = durationMs;
+                // Marked watched: the library has moved on to the next episode ("up next"); a save during the credits
+                // would put the finished episode back.
+                if (s.MarkedWatched) return Task.CompletedTask;
                 if (Math.Abs(positionMs - s.LastSavedMs) < SaveIntervalMs) return Task.CompletedTask;   // a seek back saves too
                 s.LastSavedMs = positionMs;
             }

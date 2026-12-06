@@ -17,6 +17,7 @@
     <Compile Include="../probe/**/*.cs" Exclude="../probe/Program.cs;../probe/Tizen/**;../probe/obj/**;../probe/bin/**" LinkBase="probe" />
     <!-- Plain .NET from the Tizen folder (no ElmSharp): the TV painter's textblock markup. -->
     <Compile Include="../probe/Tizen/Ui/TextblockMarkup.cs" Link="probe/Tizen/Ui/TextblockMarkup.cs" />
+    <Compile Include="../probe/Tizen/Nui/NuiRichMarkup.cs" Link="probe/Tizen/Nui/NuiRichMarkup.cs" />
     <!-- Remote UI dev mode wire protocol (shared by devhost/ and the TV dev client). -->
     <Compile Include="../devhost/Protocol/**/*.cs" LinkBase="devhost" />
     <!-- The phone companion's platform-neutral TV client (phone/Client, C# 8). -->

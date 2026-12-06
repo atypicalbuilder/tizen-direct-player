@@ -23,9 +23,9 @@ namespace Ru7100.Core.Ui
                 var art = f.Image("hero:bg:" + id, x, 0, w, bottom, background);
                 if (art != null)
                 {
-                    art.EnterMs = 600;
-                    art.ExitMs = 600;
-                    art.MoveMs = immersive ? 450 : 280;
+                    art.EnterMs = 300;
+                    art.ExitMs = 280;
+                    art.MoveMs = immersive ? 320 : 170;
                     // Key art is composed with faces in the upper part: crop from the bottom, never through heads.
                     // A little right bias keeps the subject clear of the text gradient on the left.
                     art.CropY = BackdropCropY;
@@ -37,12 +37,12 @@ namespace Ru7100.Core.Ui
             if (!string.IsNullOrEmpty(trailerId))
             {
                 // No on-screen sound hint (user feedback, 2026-11-19): preview sound is the "Preview sound" setting.
-                f.Trailer("hero:trailer:" + id, x, 0, w, bottom, trailerId, muted, id).MoveMs = 450;
+                f.Trailer("hero:trailer:" + id, x, 0, w, bottom, trailerId, muted, id).MoveMs = 320;
             }
             // The left fade is wide, so the synopsis over it reads on a dark backdrop.
             var fadeLeft = f.HorizontalGradient("hero:fade-left", x, 0, immersive ? 900 : 760, bottom, Ink(f), immersive ? 200 : 255, 0);
             var fadeBottom = f.VerticalGradient("hero:fade-bottom", x, bottom - 320, w, 320, Ink(f), 0, 255);
-            fadeLeft.MoveMs = fadeBottom.MoveMs = immersive ? 450 : 280;
+            fadeLeft.MoveMs = fadeBottom.MoveMs = immersive ? 320 : 170;
             if (compact)
             {
                 // Compact trailer view: the scrims lighten (node opacity: the painter fades the existing gradient, no
@@ -92,7 +92,7 @@ namespace Ru7100.Core.Ui
         public const int TrailerCompactDelayMs = 3000;
         /// The logo shrinks to this fraction and the facts fade out; everything glides over CompactMoveMs.
         internal const double CompactLogoScale = 0.6;
-        internal const int CompactMoveMs = 600;
+        internal const int CompactMoveMs = 380;
 
         /// Rounded poster card. Corner masks (TV painter) use the page background behind the card.
         private static void Poster(UiFrame f, string key, int x, int y, int w, int h, string poster, string title, bool focused, double progress, string badge)
@@ -119,26 +119,40 @@ namespace Ru7100.Core.Ui
             if (progress > 0)
                 ProgressBar(f, key + ":progress", x + 12, y + h - 22, w - 24, 10, progress);
             if (!string.IsNullOrEmpty(badge))
-                Badge(f, key + ":badge", x + 12, y + 12, badge);
+                Badge(f, key + ":badge", x + 12, y + 12, badge, maxW: w - 24);
         }
 
         /// Small label on a card ("New Episode", "In library"): bold Label text on a neutral ink plate that holds on
-        /// any artwork. Only state uses colour (the amber rank on a popped Top 10 card).
-        private static void Badge(UiFrame f, string key, int x, int y, string label, string fill = BadgePlate, string color = UiTheme.Text)
+        /// any artwork. Only state uses colour (the amber rank on a popped Top 10 card). `maxW` keeps the plate on its
+        /// card: a label wider than that (a poster holds ~15 characters) is cut to fit with "…".
+        private static void Badge(UiFrame f, string key, int x, int y, string label, string fill = BadgePlate, string color = UiTheme.Text, int maxW = int.MaxValue)
         {
-            var w = 32 + UiScale.TextW(label, UiScale.Hint);
+            const int pad = 32;
+            label = FitLabel(label, maxW - pad, UiScale.Hint);
+            var w = pad + UiScale.TextW(label, UiScale.Hint);
             f.Box(key + ":bg", x, y, w, UiScale.BadgeH, fill).R(UiTheme.RadiusBadge);
             LineIn(f, key, x, y, UiScale.BadgeH, w, label, UiScale.Hint, color, true, UiAlign.Center);
+        }
+
+        /// `label` when its one line fits `width` px (UiScale.TextW), else its start cut at a character with "…".
+        internal static string FitLabel(string label, int width, int size)
+        {
+            label = label ?? "";
+            if (UiScale.TextW(label, size) <= width)
+                return label;
+            var chars = Math.Max(1, (int)(width / (size * UiScale.LabelGlyph)) - 1);
+            return chars >= label.Length ? label : label.Substring(0, chars).TrimEnd(' ', '·', ',') + "…";
         }
 
         private const string BadgePlate = "#0B0E14D9";
 
         /// Focus on a card: a soft shadow under it and one white ring hugging it (no glow band, no dark border).
-        private static void FocusDecor(UiFrame f, string key, int x, int y, int w, int h)
+        private static void FocusDecor(UiFrame f, string key, int x, int y, int w, int h, bool rapid = false)
         {
             const int ring = UiScale.FocusRing;
-            f.Shadow(key + ":shadow", x, y, w, h, UiTheme.RadiusCard).ExitMs = 150;
-            f.Box(key + ":ring", x - ring, y - ring, w + 2 * ring, h + 2 * ring, UiTheme.Focus).R(UiTheme.RadiusCard + ring).ExitMs = 150;
+            var exitMs = rapid ? 0 : 90;
+            f.Shadow(key + ":shadow", x, y, w, h, UiTheme.RadiusCard).ExitMs = exitMs;
+            f.Box(key + ":ring", x - ring, y - ring, w + 2 * ring, h + 2 * ring, UiTheme.Focus).R(UiTheme.RadiusCard + ring).ExitMs = exitMs;
         }
 
         private static void EdgeFades(UiFrame f, string key, int top, int topH, int bottom, int bottomH, int x = 0, int w = UiFrame.Width)
@@ -264,6 +278,8 @@ namespace Ru7100.Core.Ui
                 Billboard(f, hero.Id, HeroBackground(hero), vm.TrailerId, vm.TrailerMuted, UiFrame.Height, immersive: true, compact: vm.TrailerCompact);
 
             var top = anchor;
+            var rapid = (vm.Shell?.RepeatCount ?? 0) > 0;
+            var rowMoveMs = rapid ? 105 : 170;
             // One row beyond the bottom edge is laid out too, so the next row glides in from below.
             for (var r = focusedShelf; r < shelves.Count && top < UiFrame.Height + 500; r++)
             {
@@ -278,7 +294,7 @@ namespace Ru7100.Core.Ui
                 else if (!immersive)
                 {
                     var title = Line(f, "row:" + row.Key + ":title", M, top, 1400, row.Title, UiScale.RowTitle, isFocusedRow ? UiTheme.Text : UiTheme.TextDim, true);
-                    title.MoveMs = 280;
+                    title.MoveMs = rowMoveMs;
                     // Under a popped card the next rows' titles step out (their art stays, dimmed): the card would cut them.
                     if (pop != null)
                         title.Opacity = 0;
@@ -294,9 +310,9 @@ namespace Ru7100.Core.Ui
                 var zone = scrolled ? ScrolledHeroBottom : initialZone;
                 var band = f.Box("home:band", 0, 0, UiFrame.Width, zone, Ink(f));
                 band.Enter = UiEnter.None;
-                band.MoveMs = 280;
+                band.MoveMs = rowMoveMs;
                 if (scrolled)
-                    f.VerticalGradient("home:band-fade", 0, zone, UiFrame.Width, BandFade, Ink(f), 255, 0).MoveMs = 280;   // the peeking row dissolves before its logos show
+                    f.VerticalGradient("home:band-fade", 0, zone, UiFrame.Width, BandFade, Ink(f), 255, 0).MoveMs = rowMoveMs;   // the peeking row dissolves before its logos show
                 if (hero != null)
                 {
                     var background = hero.ServiceCard?.Backdrop ?? HeroBackground(hero);
@@ -328,7 +344,7 @@ namespace Ru7100.Core.Ui
                 var logo = compact
                     ? f.Image(k + ":logo:" + hero.Id, M, buttonsY - 24 - (int)(logoH * CompactLogoScale), (int)(logoW * CompactLogoScale), (int)(logoH * CompactLogoScale), e?.Logo ?? hero.Logo)
                     : f.Image(k + ":logo:" + hero.Id, M, textTop, logoW, logoH, e?.Logo ?? hero.Logo);
-                const int heroMove = 280;   // the hero text moves with the rows
+                const int heroMove = 170;   // the hero text moves with the rows
                 if (logo != null)
                 {
                     logo.Contain = true;
@@ -338,14 +354,13 @@ namespace Ru7100.Core.Ui
                 }
                 else
                     LineIn(f, k + ":title", M, textTop, logoH, 1100, hero.Title, logoH >= UiScale.LineH(UiScale.Display) ? UiScale.Display : UiScale.Title, bold: true).MoveMs = heroMove;
-                var facts = hero.Facts ?? UiFormat.Facts(TypeName(hero.Type), Rating(e), UiFormat.RuntimeText(e?.Runtime),
-                    e == null ? null : string.Join(", ", e.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), hero.Badge);
+                var facts = hero.Facts ?? HeroFacts(hero, e, HeroFactsW);
                 // Renderers trim a logo's transparent margins and sit its visible bottom on the box's bottom edge, so
                 // the facts line follows closely (the line box adds its own top padding above the glyphs).
                 var factsY = textTop + logoH + (logo != null ? 6 : 16);
                 if (!compact)
                 {
-                    var factsNode = Line(f, k + ":facts", M, factsY, 1100, facts, UiScale.Facts, UiTheme.TextDim);
+                    var factsNode = Line(f, k + ":facts", M, factsY, HeroFactsW, facts, UiScale.Facts, UiTheme.TextDim);
                     factsNode.MoveMs = heroMove;
                     factsNode.ExitMs = 400;   // fades out when the trailer view turns compact
                 }
@@ -418,12 +433,33 @@ namespace Ru7100.Core.Ui
                 var titleY = Math.Max(UiScale.SafeTop, Math.Min(popTitleY, card.Y - RowTitleH - 12));
                 // One scrim dims the neighbours and the rows below, so the lifted card reads as depth and never
                 // slices bright text (one box: cheaper than fading every card).
-                var dim = f.Box("home:pop-dim", 0, titleY + RowTitleH, UiFrame.Width, UiFrame.Height - titleY - RowTitleH, Ink(f) + "8C");
+                // It starts at the rows zone at the earliest: on the first view the card grows up over the billboard, and
+                // a dim edge under its title would cut a hard line across the backdrop art (the mock dims the row only).
+                var heroLine = scrolled ? ScrolledHeroBottom : initialZone;
+                var dimTop = Math.Max(titleY + RowTitleH, heroLine);
+                var dim = f.Box("home:pop-dim", 0, dimTop, UiFrame.Width, UiFrame.Height - dimTop, Ink(f) + "8C");
                 dim.Enter = UiEnter.Fade;
                 dim.EnterMs = 200;
                 dim.ExitMs = 120;
                 Line(f, "row:" + vm.PoppedRowKey + ":title", M, titleY, 1400, pop.RowTitle, UiScale.RowTitle, UiTheme.Text, true).MoveMs = 280;
                 PopCard(f, vm, pop);
+            }
+        }
+
+        private const int HeroFactsW = 1100;
+
+        /// "Series · ★ 8.4 · 49 min · Crime, Drama, Thriller · New Episode" on one line of `width` px: genres drop from the
+        /// end until it fits, so the line never ends in a cut word and the card's status label (last) always shows.
+        internal static string HeroFacts(Tile hero, MetaExtras e, int width)
+        {
+            var genres = e?.Genres?.Take(3).Select(BrowseViewModel.GenreLabel).ToList() ?? new List<string>();
+            while (true)
+            {
+                var facts = UiFormat.Facts(TypeName(hero.Type), Rating(e), UiFormat.RuntimeText(e?.Runtime),
+                    genres.Count == 0 ? null : string.Join(", ", genres), hero.Badge);
+                if (genres.Count == 0 || Math.Ceiling(facts.Length * UiScale.Facts * UiFormat.GlyphWidth) <= width)
+                    return facts;
+                genres.RemoveAt(genres.Count - 1);
             }
         }
 
@@ -455,12 +491,14 @@ namespace Ru7100.Core.Ui
                     continue;
                 }
                 // A row with a popped card shows no captions: the card would slice the neighbours' lines.
+                var rapid = (vm.Shell?.RepeatCount ?? 0) > 0;
+                var glideMs = immersive ? 320 : rapid ? 105 : 170;
                 HomeCard(f, key, row.Style, row.Items[i], xs[i], y, focusedRow && i == column, row.Key, captions && !(focusedRow && vm.PoppedTile != null && vm.PoppedRowKey == row.Key));
                 for (var n = start; n < f.Nodes.Count; n++)
                 {
-                    f.Nodes[n].MoveMs = immersive ? 450 : 280;   // rows glide; the trailer view slides them away slower
+                    f.Nodes[n].MoveMs = glideMs;   // rows glide; rapid held-key scrolling snaps tighter
                     if (f.Nodes[n].Kind != UiNodeKind.Text)
-                        f.Nodes[n].ExitMs = Math.Max(f.Nodes[n].ExitMs, 160);   // text leaves at once, so it never crosses new text
+                        f.Nodes[n].ExitMs = rapid ? 0 : Math.Max(f.Nodes[n].ExitMs, 100);   // text leaves at once, so it never crosses new text
                 }
             }
             return pop;
@@ -565,7 +603,7 @@ namespace Ru7100.Core.Ui
             if (tile.Watched)
                 UiIcons.Check(f, key + ":watched", x + w - 62, y + 14, 48);
             if (!string.IsNullOrEmpty(tile.Badge))
-                Badge(f, key + ":badge", x + 12, y + 12, tile.Badge);
+                Badge(f, key + ":badge", x + 12, y + 12, tile.Badge, maxW: w - 24 - (tile.Watched ? 62 : 0));
         }
 
         // ---- Streaming services (docs/streaming-services.md) ----
@@ -687,8 +725,9 @@ namespace Ru7100.Core.Ui
                     Line(f, key + ":facts", x, y + CardH + 16 + UiScale.LineH(UiScale.Small), CardW,
                         UiFormat.Facts(item.Meta.ReleaseInfo, Rating(e)).Replace("  ·  ", " · "), UiScale.Hint, UiTheme.TextFaint);
                 }
+                var searchMoveMs = (vm.Shell?.RepeatCount ?? 0) > 0 ? 100 : 160;
                 for (var n = start; n < f.Nodes.Count; n++)
-                    f.Nodes[n].MoveMs = 240;
+                    f.Nodes[n].MoveMs = searchMoveMs;
             }
             EdgeFades(f, "search:fade", 0, 0, UiFrame.Height, 110, SearchPanelW, UiFrame.Width - SearchPanelW);
             HeaderBand(f, "search", SearchPanelW, UiFrame.Width - SearchPanelW, 244);
@@ -705,13 +744,14 @@ namespace Ru7100.Core.Ui
             }
 
             // Header: the query in a field with a caret, and chips (recent searches, or refinements of the results).
-            const int fieldW = 700, fieldH = 80;
+            // The field leaves the status its longest line ("Searching all catalogs…" needs ~335 px at Small).
+            const int fieldW = 640, fieldH = 80, statusX = SearchResultsX + fieldW + 24;
             var typing = vm.Focus == SearchFocus.Keyboard;
             f.Box("search:field", rx, UiScale.SafeTop, fieldW, fieldH, typing ? UiTheme.PanelFocused : UiTheme.Panel).R(UiTheme.RadiusCard);
             var shown = vm.Query.Length == 0 ? Tr.T("search.placeholder", "Search titles") : Tail(vm.Query, fieldW - 96, UiScale.Heading, 1);
             LineIn(f, "search:query", rx + 28, UiScale.SafeTop, fieldH, fieldW - 56, vm.Query.Length == 0 ? shown : shown + (typing ? "▏" : ""), UiScale.Heading, vm.Query.Length == 0 ? UiTheme.TextFaint : UiTheme.Text, true);
             var status = vm.Searching ? Tr.T("search.searching", "Searching all catalogs…") : vm.ShownQuery.Length > 0 ? Tr.P("search.results", vm.Items.Count, one: "{0} results", other: "{0} results") : vm.Items.Count > 0 ? Tr.T("search.popular", "Popular now") : "";
-            LineIn(f, "search:status", RightEdge - 300, UiScale.SafeTop, fieldH, 300, status, UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
+            LineIn(f, "search:status", statusX, UiScale.SafeTop, fieldH, RightEdge - statusX, status, UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
             var chips = vm.Chips;
             var chipY = UiScale.SafeTop + UiScale.LineH(UiScale.Title) + 24;
             int ChipW(string label) => Math.Min(440, UiScale.TextW(label, UiScale.Small) + 56);
@@ -832,9 +872,9 @@ namespace Ru7100.Core.Ui
             }
             var series = vm.Type == MediaType.Series;
             var seasons = series ? meta.Videos.Where(v => v.Season > 0).Select(v => v.Season).Distinct().Count() : 0;
-            var facts = UiFormat.Facts(TypeName(series ? MediaType.Series : MediaType.Movie), string.Join(", ", meta.Genres.Take(3).Select(BrowseViewModel.GenreLabel)), summary.ReleaseInfo,
-                series ? Tr.P("facts.seasons-lower", seasons, one: "{0} season", other: "{0} seasons") : UiFormat.RuntimeText(e?.Runtime), Rating(e), vm.InLibrary ? Tr.T("details.in-library", "In your library") : null);
-            Line(f, "details:facts", M, y, 1400, facts, UiScale.Facts, UiTheme.TextDim);
+            var facts = DetailsFacts(TypeName(series ? MediaType.Series : MediaType.Movie), meta.Genres.Select(BrowseViewModel.GenreLabel), summary.ReleaseInfo,
+                series ? Tr.P("facts.seasons-lower", seasons, one: "{0} season", other: "{0} seasons") : UiFormat.RuntimeText(e?.Runtime), Rating(e), vm.InLibrary ? Tr.T("details.in-library", "In your library") : null, DetailsFactsW);
+            Line(f, "details:facts", M, y, DetailsFactsW, facts, UiScale.Facts, UiTheme.TextDim);
             y += UiScale.LineH(UiScale.Facts) + 6;
             SignatureLine(f, "details:signature", M, y, vm.Signature, vm.SignatureEntry);
             y += UiScale.LineH(UiScale.Secondary) + 16;
@@ -903,6 +943,21 @@ namespace Ru7100.Core.Ui
         }
 
         private const int PrimaryExtraW = 72;
+        private const int DetailsFactsW = 1400;
+
+        /// "Series · Crime, Drama, Thriller · 2008–2013 · 5 seasons · ★ 9.5 · In your library" on one line of `width` px:
+        /// genres drop from the end until it fits (as on the billboard), so the rating and "In your library" always show.
+        internal static string DetailsFacts(string kind, IEnumerable<string> genres, string year, string length, string rating, string library, int width)
+        {
+            var kept = (genres ?? Enumerable.Empty<string>()).Where(g => !string.IsNullOrEmpty(g)).Take(3).ToList();
+            while (true)
+            {
+                var facts = UiFormat.Facts(kind, kept.Count == 0 ? null : string.Join(", ", kept), year, length, rating, library);
+                if (kept.Count == 0 || Math.Ceiling(facts.Length * UiScale.Facts * UiFormat.GlyphWidth) <= width)
+                    return facts;
+                kept.RemoveAt(kept.Count - 1);
+            }
+        }
 
         /// Availability in plain words ("HD · Spanish subs · Ready to play"), or the checking state. Size, channels and
         /// swarm health are the source picker's business.
@@ -927,22 +982,36 @@ namespace Ru7100.Core.Ui
         private static void DetailsTabs(UiFrame f, DetailsViewModel vm, int y)
         {
             // Season tabs + subtle counter. The focused tab is filled; the selected season, when focus is elsewhere,
-            // is bold with an underline, so the two never look alike.
-            var x = M;
+            // is bold with an underline, so the two never look alike. A long-running show has more tabs than the line
+            // holds: the strip glides left so the selected tab stays whole and clear of the counter, and only whole tabs
+            // inside the line are drawn (like the chip strips).
+            var count = vm.Episodes.Count > 0 ? Tr.F("details.episode-of", "Episode {0} of {1}", vm.EpisodeIndex + 1, vm.Episodes.Count) : null;
+            // Room for the widest counter of this season, so the strip does not shift as the episode number grows.
+            var limit = count == null ? RightEdge : RightEdge - UiScale.TextW(Tr.F("details.episode-of", "Episode {0} of {1}", vm.Episodes.Count, vm.Episodes.Count), UiScale.Small) - 32;
+            string Label(int i) => vm.Seasons[i] <= 0 ? Tr.T("details.specials", "Specials") : Tr.F("details.season", "Season {0}", vm.Seasons[i]);
+            int Width(int i) => UiScale.TextW(Label(i), UiScale.Secondary) + 56;
+            const int tabGap = 12;
+            var selectedRight = M;
+            for (var i = 0; i <= Math.Min(vm.SeasonIndex, vm.Seasons.Count - 1); i++)
+                selectedRight += Width(i) + tabGap;
+            var x = M - Math.Max(0, selectedRight - tabGap - limit);
             for (var i = 0; i < vm.Seasons.Count; i++)
             {
-                var label = vm.Seasons[i] <= 0 ? Tr.T("details.specials", "Specials") : Tr.F("details.season", "Season {0}", vm.Seasons[i]);
-                var w = UiScale.TextW(label, UiScale.Secondary) + 56;
+                var label = Label(i);
+                var w = Width(i);
                 var focused = vm.Focus == DetailsFocus.Seasons && i == vm.SeasonIndex;
                 var current = i == vm.SeasonIndex;
-                f.Box("season:" + i + ":bg", x, y, w, TabsH, focused ? UiTheme.FocusFill : "#FFFFFF00").R(UiTheme.RadiusPill).MoveMs = 240;
-                if (current && !focused)
-                    f.Box("season:" + i + ":here", x + 28, y + TabsH - 8, w - 56, 4, UiTheme.Accent).R(2);
-                LineIn(f, "season:" + i, x, y, TabsH, w, label, UiScale.Secondary, focused ? UiTheme.TextOnFocus : current ? UiTheme.Text : UiTheme.TextDim, current, UiAlign.Center);
-                x += w + 12;
+                if (x >= M - 20 && x + w <= limit)
+                {
+                    f.Box("season:" + i + ":bg", x, y, w, TabsH, focused ? UiTheme.FocusFill : "#FFFFFF00").R(UiTheme.RadiusPill).MoveMs = 240;
+                    if (current && !focused)
+                        f.Box("season:" + i + ":here", x + 28, y + TabsH - 8, w - 56, 4, UiTheme.Accent).R(2);
+                    LineIn(f, "season:" + i, x, y, TabsH, w, label, UiScale.Secondary, focused ? UiTheme.TextOnFocus : current ? UiTheme.Text : UiTheme.TextDim, current, UiAlign.Center).MoveMs = 240;
+                }
+                x += w + tabGap;
             }
-            if (vm.Episodes.Count > 0)
-                LineIn(f, "episodes:count", RightEdge - 460, y, TabsH, 460, Tr.F("details.episode-of", "Episode {0} of {1}", vm.EpisodeIndex + 1, vm.Episodes.Count), UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
+            if (count != null)
+                LineIn(f, "episodes:count", RightEdge - 460, y, TabsH, 460, count, UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
         }
 
         private const int EpisodeCompactH = 96;
@@ -1048,8 +1117,9 @@ namespace Ru7100.Core.Ui
                 if (runtimeW > 0)
                     LineIn(f, key + ":runtime", M + EpisodeW - 24 - runtimeW, y, h, runtimeW, runtime, UiScale.Small, UiTheme.TextFaint, align: UiAlign.End);
             }
+            var epMoveMs = (vm.Shell?.RepeatCount ?? 0) > 0 ? 100 : 150;
             for (var n = start; n < f.Nodes.Count; n++)
-                f.Nodes[n].MoveMs = 220;
+                f.Nodes[n].MoveMs = epMoveMs;
         }
 
         // ---- Browse ----
@@ -1083,15 +1153,20 @@ namespace Ru7100.Core.Ui
                     Line(f, key + ":name", x, captionY, cw, item.Meta.Name, UiScale.Small, UiTheme.TextDim);
                     Line(f, key + ":facts", x, captionY + UiScale.LineH(UiScale.Small), cw, BrowseFacts(item), UiScale.Hint, UiTheme.TextFaint);
                 }
+                var searchMoveMs = (vm.Shell?.RepeatCount ?? 0) > 0 ? 100 : 160;
                 for (var n = start; n < f.Nodes.Count; n++)
-                    f.Nodes[n].MoveMs = 240;
+                    f.Nodes[n].MoveMs = searchMoveMs;
             }
             EdgeFades(f, "browse:fade", 0, 0, UiFrame.Height, 100);
             HeaderBand(f, "browse", h: 276);
             if (vm.Service != null)
                 ServiceGlow(f, vm.Service, 276);
-            if (vm.Loading)
+            // While a filter change reloads, the previous titles stay until the new ones arrive and the count says
+            // "Loading…"; the line only shows on an empty grid (it was drawn across the posters' art).
+            if (vm.Loading && results.Count == 0)
                 Line(f, "browse:loading", M, gridTop + 40, CW, Tr.T("browse.loading", "Loading titles…"), UiScale.Body, UiTheme.TextDim);
+            else if (!vm.Loading && !vm.LoadingMore && results.Count == 0 && vm.Error == null)
+                Line(f, "browse:empty", M, gridTop + 40, CW, vm.AnyFilterSet ? Tr.T("browse.empty-filtered", "No titles match these filters. Clear filters to see more.") : Tr.T("browse.empty", "No titles in this catalog right now."), UiScale.Body, UiTheme.TextDim);
 
             // The same focused-title panel as Search, under the focused poster.
             var focusedItem = vm.FocusedItem;
@@ -1259,6 +1334,26 @@ namespace Ru7100.Core.Ui
             EdgeFades(f, "sources:fade", 0, 0, UiFrame.Height, 100);
         }
 
+        /// "prefix · file" on one line of `width` px at Hint size: the file name gets what the prefix leaves (cut in the
+        /// middle, so the release group at its end stays), at least ~40 characters; a prefix that would not leave that
+        /// much is cut first. A fixed 96-character file name after a long "Why: …" ran off the end of the line.
+        internal static string FileLine(string prefix, string separator, string file, int width)
+        {
+            var capacity = (int)(width / (UiScale.Hint * UiFormat.GlyphWidth));
+            prefix = prefix ?? "";
+            if (string.IsNullOrEmpty(file))
+                return prefix.Length <= capacity ? prefix : prefix.Substring(0, Math.Max(0, capacity - 1)).TrimEnd(' ', '·', ',') + "…";
+            if (prefix.Length == 0)
+                return UiFormat.MiddleEllipsis(file, capacity);
+            const int minFile = 40;
+            var fileMax = Math.Max(Math.Min(minFile, file.Length), capacity - prefix.Length - separator.Length);
+            var shown = UiFormat.MiddleEllipsis(file, fileMax);
+            var prefixMax = capacity - separator.Length - shown.Length;
+            if (prefix.Length > prefixMax)
+                prefix = prefix.Substring(0, Math.Max(0, prefixMax - 1)).TrimEnd(' ', '·', ',') + "…";
+            return prefix + separator + shown;
+        }
+
         /// Quality labels are neutral; 4K is only a little brighter. Colour is kept for state (best match, health).
         private static string QualityColor(string quality) => quality == "4K" ? "#FFFFFF40" : UiTheme.Glass;
 
@@ -1302,7 +1397,7 @@ namespace Ru7100.Core.Ui
             var reasonInline = !entry.Playable && !focused;
             if (reasonInline)
             {
-                Line(f, key + ":reject", x, y + (lineH - UiScale.LineH(UiScale.Hint)) / 2, chipsRight - x, "Can't play on this TV: " + entry.RejectReason, UiScale.Hint, UiTheme.Bad);
+                Line(f, key + ":reject", x, y + (lineH - UiScale.LineH(UiScale.Hint)) / 2, chipsRight - x, Tr.F("sources.reject", "Can't play on this TV: {0}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason)), UiScale.Hint, UiTheme.Bad);
                 chips.Clear();
             }
             for (var i = 0; i < chips.Count; i++)
@@ -1321,17 +1416,18 @@ namespace Ru7100.Core.Ui
 
             if (focused)
             {
-                var file = UiFormat.MiddleEllipsis(c.Filename ?? SourceFacts.FirstLine(c.Title), 96);
+                var raw = c.Filename ?? SourceFacts.FirstLine(c.Title);
                 var lineY = y + lineH - 14;
                 if (!entry.Playable)
-                    Line(f, key + ":reject", M + 24, lineY, CW - 48, Tr.F("sources.reject-file", "Can't play on this TV: {0}   ·   {1}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason), file), UiScale.Hint, UiTheme.Bad);
+                    Line(f, key + ":reject", M + 24, lineY, CW - 48, FileLine(Tr.F("sources.reject", "Can't play on this TV: {0}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason)), "   ·   ", raw, CW - 48), UiScale.Hint, UiTheme.Bad);
                 else
-                    Line(f, key + ":file", M + 24, lineY, CW - 48, UiFormat.Facts(isBest ? Tr.F("sources.why", "Why: {0}", SourcePickerViewModel.WhyBest(entry, vm.IsAnime)) : null, facts.ReleaseType, file).Replace("  ·  ", " · "), UiScale.Hint, dim);
+                    Line(f, key + ":file", M + 24, lineY, CW - 48, FileLine(UiFormat.Facts(isBest ? Tr.F("sources.why", "Why: {0}", SourcePickerViewModel.WhyBest(entry, vm.IsAnime)) : null, facts.ReleaseType).Replace("  ·  ", " · "), " · ", raw, CW - 48), UiScale.Hint, dim);
             }
 
+            var srcMoveMs = (vm.Shell?.RepeatCount ?? 0) > 0 ? 95 : 140;
             for (var n = start; n < f.Nodes.Count; n++)
             {
-                f.Nodes[n].MoveMs = 200;
+                f.Nodes[n].MoveMs = srcMoveMs;
                 if (!entry.Playable && !focused)
                     f.Nodes[n].Opacity = 0.55;
             }

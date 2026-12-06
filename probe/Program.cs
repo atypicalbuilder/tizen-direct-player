@@ -7,7 +7,13 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+#if USE_NUI
+using Tizen.NUI;
+using Tizen.NUI.BaseComponents;
+using Path = System.IO.Path;
+#else
 using ElmSharp;
+#endif
 using Ru7100.Core.Api;
 using Ru7100.Core.App;
 using Ru7100.Core.Ui;
@@ -16,8 +22,14 @@ using Tizen.Applications;
 
 namespace Ru7100Probe
 {
+#if USE_NUI
+    internal sealed class Program : NUIApplication
+    {
+        public Program() : base("", WindowMode.Transparent) { }
+#else
     internal sealed class Program : CoreUIApplication
     {
+#endif
         private const string LogTag = "RU7100";
         /// Development transport: loopback only, reached through `sdb forward tcp:45551 tcp:45551`.
         private const string ApiPrefix = "http://127.0.0.1:45551/";
@@ -29,8 +41,13 @@ namespace Ru7100Probe
         private static readonly TimeSpan ShutdownBudget = TimeSpan.FromSeconds(3);
 
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
-        private Window window;
+#if USE_NUI
+        private Tizen.NUI.Window window;
+        private NuiDispatcher dispatcher;
+#else
+        private ElmSharp.Window window;
         private EcoreDispatcher dispatcher;
+#endif
         private TizenPlayerBackend player;
         private DeferredSourceOpener openerSource;
         /// The torrent engine once built (it is built on first use or by the warm-up after Home shows), else null.
@@ -38,7 +55,7 @@ namespace Ru7100Probe
         /// The app's start-up reads (settings, sign-in, library, playback), started as soon as the services exist.
         private Task init;
         private AppHost app;
-        private TvUiHost ui;
+        private ITvUiHost ui;
         private Ru7100Probe.Trailer.TizenTrailerPlayer trailers;
         private ApiHttpServer api;
         /// The phone companion's listener on the LAN (port 45552, lan keys only); null without a lan key.
@@ -161,6 +178,22 @@ namespace Ru7100Probe
         {
             try
             {
+#if USE_NUI
+                var w = window ?? Tizen.NUI.Window.Instance;
+                var label = new TextLabel
+                {
+                    ParentOrigin = ParentOrigin.TopLeft,
+                    PivotPoint = PivotPoint.TopLeft,
+                    PositionUsesPivotPoint = true,
+                    Position = new Position(60, 60, 0),
+                    Size = new Size(1800, 960, 0),
+                    PixelSize = 26,
+                    MultiLine = true,
+                    TextColor = new Tizen.NUI.Color(1f, 1f, 1f, 1f),
+                    Text = "Startup error (NUI)\n" + error,
+                };
+                w.Add(label);
+#else
                 if (window == null) { window = new Window("Ru7100") { BackgroundColor = Color.Black }; window.Show(); }
                 var platformJson = "unknown";
                 try { platformJson = Assembly.Load(new AssemblyName("Newtonsoft.Json")).FullName; }
@@ -175,10 +208,108 @@ namespace Ru7100Probe
                     System.Net.WebUtility.HtmlEncode(platformJson) + "<br>" +
                     System.Net.WebUtility.HtmlEncode(error.ToString()).Replace("\n", "<br>") + "</font_size></color>";
                 label.Show();
+#endif
             }
             catch (Exception) { }
         }
 
+#if USE_NUI
+        private ImageView splash;
+        private Tizen.NUI.Timer breathTimer;
+
+        private void Create()
+        {
+            window = Tizen.NUI.Window.Instance;
+            window.SetTransparency(true);
+            window.BackgroundColor = new Tizen.NUI.Color(0x0B / 255f, 0x0E / 255f, 0x14 / 255f, 1f);
+            dispatcher = new NuiDispatcher();
+            Trace("create: nui window " + window.WindowSize.Width + "x" + window.WindowSize.Height);
+            ShowSplash();
+            CreateRest();
+        }
+
+        private void ShowSplash()
+        {
+            try
+            {
+                var file = Path.Combine(DirectoryInfo.SharedResource, "ui", "glyph-" + UiGlyphs.MarkFront + "-" + UiGlyphs.RasterSize(UiGlyphs.MarkFront) + ".png");
+                if (!File.Exists(file)) return;
+                var size = (int)Math.Round(UiWordmark.MarkSize * LaunchIntro.Scale);
+                var visual = new ImageVisual
+                {
+                    URL = file,
+                    Atlasing = false,
+                    SynchronousLoading = true,
+                    LoadPolicy = LoadPolicyType.Immediate,
+                    MixColor = new Tizen.NUI.Color(1f, 0xB2 / 255f, 0x3E / 255f, 1f),
+                };
+                splash = new ImageView
+                {
+                    ParentOrigin = ParentOrigin.TopLeft,
+                    PivotPoint = PivotPoint.TopLeft,
+                    PositionUsesPivotPoint = true,
+                    Position = new Position((UiFrame.Width - size) / 2, (UiFrame.Height - size) / 2, 0),
+                    Size = new Size(size, size, 0),
+                    ImageMap = visual.OutputVisualMap,
+                };
+                window.Add(splash);
+                Trace("create: splash");
+            }
+            catch (Exception error) { Trace("splash: " + error.Message); }
+        }
+
+        private void BreatheSplash()
+        {
+            if (splash == null) return;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            breathTimer = new Tizen.NUI.Timer(16);
+            breathTimer.Tick += (_, __) =>
+            {
+                if (splash == null) return false;
+                var k = (float)(0.85 + 0.15 * Math.Cos(clock.Elapsed.TotalSeconds * 2 * Math.PI / 1.6));
+                splash.Opacity = k;
+                return true;
+            };
+            breathTimer.Start();
+        }
+
+        private void StopBreathing()
+        {
+            if (breathTimer != null) { breathTimer.Stop(); breathTimer.Dispose(); breathTimer = null; }
+            try { if (splash != null) splash.Opacity = 1f; } catch (Exception) { }
+        }
+
+        private void HideSplash()
+        {
+            if (breathTimer != null) { breathTimer.Stop(); breathTimer.Dispose(); breathTimer = null; }
+            try { if (splash != null) { window.Remove(splash); splash.Dispose(); } } catch (Exception) { }
+            splash = null;
+        }
+
+        private static Action StartNuiTimer(double seconds, Func<bool> tick)
+        {
+            var t = new Tizen.NUI.Timer((uint)Math.Max(16, (int)Math.Round(seconds * 1000)));
+            var stopped = false;
+            t.Tick += (_, __) =>
+            {
+                if (stopped) return false;
+                var more = tick();
+                if (!more)
+                {
+                    stopped = true;
+                    t.Dispose();
+                }
+                return more;
+            };
+            t.Start();
+            return () =>
+            {
+                if (stopped) return;
+                stopped = true;
+                try { t.Stop(); t.Dispose(); } catch (Exception) { }
+            };
+        }
+#else
         private EvasImage splash;
 
         /// Start-up, lean first: the window and a static splash (the intro's first frame: the amber front chevron,
@@ -226,8 +357,6 @@ namespace Ru7100Probe
             });
         }
 
-        private static void LaunchProfileTimed(string what, Action action) => Ru7100.TvUi.LaunchProfile.Timed(what, action);
-
         private void StopBreathing()
         {
             if (breathTimer != IntPtr.Zero) { EcoreMainloop.RemoveTimer(breathTimer); breathTimer = IntPtr.Zero; }
@@ -240,6 +369,9 @@ namespace Ru7100Probe
             try { splash?.Hide(); splash?.Unrealize(); } catch (Exception) { }
             splash = null;
         }
+#endif
+
+        private static void LaunchProfileTimed(string what, Action action) => Ru7100.TvUi.LaunchProfile.Timed(what, action);
 
         private void CreateRest()
         {
@@ -247,7 +379,11 @@ namespace Ru7100Probe
             WatchForCrashes(data);
             StartRunLog(data);
             Trace("create: player");
+#if USE_NUI
+            player = new TizenPlayerBackend(() => new Tizen.Multimedia.Display(window), dispatcher.Post, line => Tizen.Log.Warn(LogTag, "player: " + line));
+#else
             player = new TizenPlayerBackend(window, dispatcher.Post, line => Tizen.Log.Warn(LogTag, "player: " + line));
+#endif
 #if REMOTE_UI
             CreateServices(data);
             CreateUi(data);
@@ -331,6 +467,13 @@ namespace Ru7100Probe
 #if !REMOTE_UI
             StopBreathing();   // building the UI holds the main loop ~0.6 s: settle the splash first so it never hitches
             Trace("create: ui");
+#if USE_NUI
+            trailers = new Ru7100Probe.Trailer.TizenTrailerPlayer(() => new Tizen.Multimedia.Display(window), StartNuiTimer, dispatcher.Post, () => player.IsBusy, player.ReleaseIfIdle,
+                id => app?.Ui.ReportTrailerEnded(id), line => Trace(line), id => app?.Ui.ReportTrailerStarted(id));
+            app.Ui.ResourceUrl = relative => "file://" + Path.Combine(DirectoryInfo.SharedResource, relative);
+            app.Ui.LaunchSound = () => Task.Run(() => LaunchSound.Play());
+            ui = new NuiUiHost(window, dispatcher, app.Ui, Path.Combine(data, "posters"), ToBackground, trailers: trailers, mainPlayer: player);
+#else
             trailers = new Ru7100Probe.Trailer.TizenTrailerPlayer(window, dispatcher.Post, () => player.IsBusy, player.ReleaseIfIdle,
                 id => app?.Ui.ReportTrailerEnded(id), line => Trace(line), id => app?.Ui.ReportTrailerStarted(id));
             // Packaged images (shared/res), loaded straight from the package: no network, nothing to fail.
@@ -338,6 +481,7 @@ namespace Ru7100Probe
             // Off the UI thread: the first use loads Tizen's audio library (~0.2 s), which must not hold the intro's frames.
             app.Ui.LaunchSound = () => Task.Run(() => LaunchSound.Play());
             ui = new TvUiHost(window, app.Ui, Path.Combine(data, "posters"), ToBackground, trailers: trailers);
+#endif
             app.AttachShell(ui.Shell);
             UiDevCommands.Register(app.Router, ui);
 
@@ -394,7 +538,11 @@ namespace Ru7100Probe
         // rebuild (prefetches, garbage), and it trims at once when the TV reports low memory.
         private static readonly TimeSpan TrimDelay = TimeSpan.FromSeconds(30);
         private bool paused;
+#if USE_NUI
+        private Action stopTrimTimer;
+#else
         private IntPtr trimTimer = IntPtr.Zero;
+#endif
         private bool trimmed;
 
         private void ToBackground()
@@ -404,11 +552,19 @@ namespace Ru7100Probe
             try { window.Lower(); }
             catch (Exception error) { Trace("back: lower failed: " + error.Message); RunEvent("back: exit (lower failed)"); Exit(); return; }
             // If the platform did not take us to the background, quit as before rather than leave Back dead.
+#if USE_NUI
+            StartNuiTimer(1.0, () =>
+            {
+                if (!paused) { Trace("back: still in front, exiting"); RunEvent("back: exit (still in front)"); Exit(); }
+                return false;
+            });
+#else
             EcoreMainloop.AddTimer(1.0, () =>
             {
                 if (!paused) { Trace("back: still in front, exiting"); RunEvent("back: exit (still in front)"); Exit(); }
                 return false;
             });
+#endif
         }
 
         /// Main loop. Releases what is idle first (trailer, a finished player's decoder, prefetches, idle torrent caches).
@@ -475,6 +631,15 @@ namespace Ru7100Probe
             paused = true;
             RunEvent("background rss=" + ReadRssMb() + "MB");
             trimmed = false;
+#if USE_NUI
+            stopTrimTimer?.Invoke();
+            stopTrimTimer = StartNuiTimer(TrimDelay.TotalSeconds, () =>
+            {
+                stopTrimTimer = null;
+                if (paused) Trim("background");
+                return false;
+            });
+#else
             if (trimTimer != IntPtr.Zero) EcoreMainloop.RemoveTimer(trimTimer);
             trimTimer = EcoreMainloop.AddTimer(TrimDelay.TotalSeconds, () =>
             {
@@ -482,6 +647,7 @@ namespace Ru7100Probe
                 if (paused) Trim("background");
                 return false;
             });
+#endif
             trailers?.Hide();   // no trailer sound behind the TV's Home screen
             if (app != null)
                 _ = app.PauseForBackgroundAsync(CancellationToken.None);
@@ -495,7 +661,12 @@ namespace Ru7100Probe
             base.OnResume();
             paused = false;
             RunEvent("foreground");
+#if USE_NUI
+            stopTrimTimer?.Invoke();
+            stopTrimTimer = null;
+#else
             if (trimTimer != IntPtr.Zero) { EcoreMainloop.RemoveTimer(trimTimer); trimTimer = IntPtr.Zero; }
+#endif
             Trace("resume" + (trimmed ? " (after trim)" : "") + ": rss " + ReadRssMb() + " MB");
             ui?.Repaint();
             if (app != null)
@@ -686,14 +857,19 @@ namespace Ru7100Probe
         /// main loop; the heartbeat is a timer that only stores a timestamp.
         private void StartSoakSampler()
         {
-            EcoreMainloop.AddTimer(0.25, () =>
+            Func<bool> beat = () =>
             {
                 var now = uptime.ElapsedMilliseconds;
                 var last = Interlocked.Exchange(ref heartbeatMs, now);
                 if (last >= 0 && now - last > Interlocked.Read(ref soakMaxGap))
                     Interlocked.Exchange(ref soakMaxGap, now - last);
                 return !lifetime.IsCancellationRequested;
-            });
+            };
+#if USE_NUI
+            StartNuiTimer(0.25, beat);
+#else
+            EcoreMainloop.AddTimer(0.25, beat);
+#endif
             var quietTicks = 0;
             soakTimer = new System.Threading.Timer(_ =>
             {

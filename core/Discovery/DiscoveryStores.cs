@@ -18,6 +18,8 @@ namespace Ru7100.Core.Discovery
         public const string ApiKeys = "discovery/api-keys";
         public const string TvMaze = "discovery/tvmaze";
         public const string TmdbIds = "discovery/tmdb-ids";
+        public const string Impressions = "discovery/impressions";
+        public const string ServiceSlice = "discovery/service-slice";
     }
 
     internal static class StoreJson
@@ -51,7 +53,7 @@ namespace Ru7100.Core.Discovery
 
         public static readonly TimeSpan Fresh = TimeSpan.FromDays(14);
         public static readonly TimeSpan MissingFresh = TimeSpan.FromDays(3);
-        public const int MaxEntries = 1500;
+        public const int MaxEntries = 2400;   // deeper, rotating catalog pages; ~1.5 MB at most
         private readonly IKeyValueStore store;
         private Dictionary<string, Entry> entries;
         private bool dirty;
@@ -83,11 +85,13 @@ namespace Ru7100.Core.Discovery
             dirty = true;
         }
 
-        public async Task SaveAsync(CancellationToken token)
+        /// keep: ids trimmed last (the profile titles), so rotating candidate pages never push out the viewer's history.
+        public async Task SaveAsync(CancellationToken token, ICollection<string> keep = null)
         {
             if (!dirty || entries == null) return;
             if (entries.Count > MaxEntries)
-                entries = entries.OrderByDescending(p => p.Value.At).Take(MaxEntries).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+                entries = entries.OrderByDescending(p => keep != null && keep.Contains(p.Key)).ThenByDescending(p => p.Value.At).ThenBy(p => p.Key, StringComparer.Ordinal)
+                    .Take(MaxEntries).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
             await StoreJson.WriteAsync(store, DiscoveryKeys.Facts, entries, token).ConfigureAwait(false);
             dirty = false;
         }
