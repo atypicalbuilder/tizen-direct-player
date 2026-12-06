@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -322,6 +324,110 @@ namespace Ru7100.Tests.Playback
             // Must contain the late keyframe's marker 0x77 and NOT the cluster's first keyframe marker 0x11.
             Assert.Contains((byte)0x77, mini);
             Assert.DoesNotContain((byte)0x11, mini);
+        }
+
+        [Fact]
+        public async Task RealFfmpegMkvWithBFramesChaptersAndAacProducesDecodableMiniMkvs()
+        {
+            if (!HasTool("ffmpeg") || !HasTool("ffprobe"))
+                return;
+
+            var tempDir = Path.Combine(Path.GetTempPath(), "ru7100-mkv-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var metaPath = Path.Combine(tempDir, "chapters.ffmeta");
+                File.WriteAllText(metaPath,
+                    ";FFMETADATA1\n" +
+                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=Opening\n" +
+                    "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=3000\ntitle=Scene Two\n",
+                    new UTF8Encoding(false));
+
+                var samplePath = Path.Combine(tempDir, "sample.mkv");
+                var genArgs =
+                    "-y -v error " +
+                    "-f lavfi -i testsrc2=size=640x360:rate=24:duration=3 " +
+                    "-f lavfi -i sine=frequency=440:sample_rate=48000:duration=3 " +
+                    "-i \"" + metaPath + "\" " +
+                    "-map 0:v:0 -map 1:a:0 -map_chapters 2 " +
+                    "-c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 24 -keyint_min 24 -sc_threshold 0 -bf 2 " +
+                    "-c:a aac -b:a 64k " +
+                    "\"" + samplePath + "\"";
+                Assert.True(TryRunProcess("ffmpeg", genArgs, out var genExit, out var genErr), "ffmpeg failed to start");
+                Assert.True(genExit == 0, "ffmpeg sample generation failed: " + genErr);
+
+                var bytes = File.ReadAllBytes(samplePath);
+                var media = new MemoryMedia(bytes);
+                var index = await MatroskaSeekIndex.LoadAsync(media, CancellationToken.None);
+
+                Assert.NotNull(index);
+                Assert.True(index.Ready);
+                Assert.Equal(2, index.Chapters.Count);
+                Assert.Equal("Opening", index.ChapterAt(500));
+                Assert.Equal("Scene Two", index.ChapterAt(2000));
+                Assert.True(index.Cues.Count >= 3, "Expected at least 3 keyframe cues, got " + index.Cues.Count);
+
+                for (var i = 0; i < index.Cues.Count; i++)
+                {
+                    var cue = index.Cues[i];
+                    var mini = await index.BuildMiniMkvAsync(media, cue, CancellationToken.None);
+                    Assert.NotNull(mini);
+                    Assert.True(mini.Length > 64, "Mini-MKV too small for cue " + i);
+
+                    var miniPath = Path.Combine(tempDir, "mini-" + i + ".mkv");
+                    File.WriteAllBytes(miniPath, mini);
+                    var decArgs = "-v error -i \"" + miniPath + "\" -frames:v 1 -f null -";
+                    Assert.True(TryRunProcess("ffmpeg", decArgs, out var decExit, out var decErr), "ffmpeg decode failed to start");
+                    Assert.True(decExit == 0 && string.IsNullOrWhiteSpace(decErr),
+                        "Mini-MKV cue " + i + " (t=" + cue.TimeMs + "ms) failed ffmpeg decode: exit=" + decExit + " err=" + decErr);
+                }
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, true); } catch (Exception) { }
+            }
+        }
+
+        private static bool HasTool(string name) =>
+            TryRunProcess(name, "-version", out var code, out _) && code == 0;
+
+        private static bool TryRunProcess(string fileName, string arguments, out int exitCode, out string stderr)
+        {
+            exitCode = -1;
+            stderr = "";
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = fileName,
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                        return false;
+                    var outTask = proc.StandardOutput.ReadToEndAsync();
+                    var errTask = proc.StandardError.ReadToEndAsync();
+                    if (!proc.WaitForExit(15_000))
+                    {
+                        try { proc.Kill(); } catch (Exception) { }
+                        stderr = "process timed out";
+                        return true;
+                    }
+                    Task.WaitAll(outTask, errTask);
+                    exitCode = proc.ExitCode;
+                    stderr = errTask.Result;
+                    return true;
+                }
+            }
+            catch (Win32Exception)
+            {
+                return false;
+            }
         }
     }
 }

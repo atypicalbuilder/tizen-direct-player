@@ -5,6 +5,7 @@
 #
 #   scripts/tv-dev.sh                build and install if anything changed, then (re)launch and wait for the API
 #   scripts/tv-dev.sh --force        sign and install even if nothing changed
+#   scripts/tv-dev.sh --interrupt    allow installing or relaunching even when TV playback is active
 #   scripts/tv-dev.sh launch         relaunch the installed app and wait for the API
 #   scripts/tv-dev.sh status         print the API status (admin key)
 #   scripts/tv-dev.sh trace          print the playback trace saved on the TV, across app and TV restarts
@@ -23,21 +24,54 @@
 #   CONFIGURATION    build configuration                       (default: Release, as scripts/package-probe.sh)
 #   REMOTE_UI_HOST   Mac LAN address the remote UI client dials (default: this Mac's en0 address); used only when
 #                    artifacts/ru7100-remote-ui.json is first created
+#
+# Optional defaults file: $RU7100_ARTIFACTS/tv-dev.env (KEY=VALUE lines; existing environment variables win).
 set -euo pipefail
 
 command="dev"
 force=""
+interrupt=""
 remote_ui=""
 use_nui=""
 for arg in "$@"; do
   case "$arg" in
     --force) force=1 ;;
+    --interrupt) interrupt=1 ;;
     --remote-ui) remote_ui=1 ;;
     --nui) use_nui=1 ;;
     launch|status|trace) command="$arg" ;;
-    *) printf 'usage: %s [--force] [--remote-ui] [--nui] [launch|status|trace]\n' "$0" >&2; exit 2 ;;
+    *) printf 'usage: %s [--force] [--interrupt] [--remote-ui] [--nui] [launch|status|trace]\n' "$0" >&2; exit 2 ;;
   esac
 done
+
+load_env_defaults() {
+  local env_file="$1" line key val
+  [[ -f "$env_file" ]] || return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    line="${line#export }"
+    line="${line#"${line%%[![:space:]]*}"}"
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    val="${val#"${val%%[![:space:]]*}"}"
+    val="${val%"${val##*[![:space:]]}"}"
+    if [[ ( "$val" == \"*\" && "$val" == *\" ) || ( "$val" == \'*\' && "$val" == *\' ) ]]; then
+      val="${val:1:${#val}-2}"
+    fi
+    if [[ -z "${!key:-}" ]]; then
+      printf -v "$key" '%s' "$val"
+      export "$key"
+    fi
+  done <"$env_file"
+}
+
+_tv_dev_project="$(cd "$(dirname "$0")/.." && pwd)"
+_tv_dev_artifacts="${RU7100_ARTIFACTS:-$(dirname "$(git -C "$_tv_dev_project" rev-parse --path-format=absolute --git-common-dir)")/artifacts}"
+load_env_defaults "$_tv_dev_artifacts/tv-dev.env"
 
 clock_ms() { perl -MTime::HiRes=time -e 'printf "%d", time*1000'; }
 started=$(clock_ms)
@@ -49,6 +83,9 @@ artifacts="${RU7100_ARTIFACTS:-$(dirname "$(git -C "$project" rev-parse --path-f
 configuration="${CONFIGURATION:-Release}"
 app_id="org.dudi.ru7100probe"
 api_port=45551
+if [[ "$artifacts" != "$_tv_dev_artifacts" ]]; then
+  load_env_defaults "$artifacts/tv-dev.env"
+fi
 sdb="$sdktools/data/tools/sdb"
 tz="$sdktools/data/tools/tizen-core/tz"
 api_keys="$artifacts/ru7100-api-keys.json"
@@ -58,7 +95,7 @@ out="$project/artifacts/tv-dev"            # per checkout, so worktrees don't co
 installed_stamp="$out/installed.sha"
 mkdir -p "$out"
 
-export DOTNET_CLI_HOME="$artifacts/dotnet-home" NUGET_PACKAGES="$artifacts/nuget" DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
+export DOTNET_CLI_HOME="$artifacts/dotnet-home" NUGET_PACKAGES="${NUGET_PACKAGES:-$artifacts/nuget}" DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 export RU7100_API_KEY_FILE="$api_keys" RU7100_API_KEY_ID=admin
 
 say() { printf '[tv-dev %6s s] %s\n' "$(perl -e 'printf "%.1f", ($ARGV[0] - $ARGV[1]) / 1000' "$(clock_ms)" "$started")" "$*"; }
@@ -67,7 +104,14 @@ die() { printf 'tv-dev: %s\n' "$*" >&2; exit 1; }
 [[ -s "$api_keys" ]] || die "no API keys at $api_keys (run scripts/package-probe.sh once to create them)"
 
 connect() {
-  if "$sdb" devices | grep -q "^$target[[:space:]]*device"; then return; fi
+  if "$sdb" devices | grep -q "^$target[[:space:]]*device"; then
+    if "$sdb" -s "$target" capability >/dev/null 2>&1 || "$sdb" -s "$target" shell true >/dev/null 2>&1; then
+      return
+    fi
+    "$sdb" disconnect "$target" >/dev/null 2>&1 || true
+  elif "$sdb" devices | grep -q "^$target[[:space:]]"; then
+    "$sdb" disconnect "$target" >/dev/null 2>&1 || true
+  fi
   if ! nc -z -G 3 "${target%:*}" "${target##*:}" 2>/dev/null; then
     die "the TV does not answer on $target. It may be off: turn it on, or wake it through the media server MCP
   (http://127.0.0.1:4512/mcp, tool tv_control, action power_on), then retry."
@@ -141,6 +185,17 @@ launch_and_wait() {
 
 api_up() { forward && node "$project/scripts/tv-dev-api.mjs" wait 0 >/dev/null 2>&1; }
 
+guard_playback() {
+  [[ -n "$interrupt" ]] && return 0
+  if ! api_up; then return 0; fi
+  local desc rc=0
+  desc="$(node "$project/scripts/tv-dev-api.mjs" check-idle 2>/dev/null)" || rc=$?
+  if [[ "$rc" -eq 3 ]]; then
+    die "playback is currently active on $target ($desc); pass --interrupt when it is safe to interrupt."
+  fi
+  return 0
+}
+
 dev() {
   # sdb connect (up to 3 s when the TV is off) runs while the build does.
   connect &
@@ -155,8 +210,10 @@ dev() {
       say "unchanged and running: nothing to do"
       return
     fi
+    guard_playback
     say "unchanged: relaunching without reinstalling"
   else
+    guard_playback
     install_app
     printf '%s\n' "$hash" >"$installed_stamp"
   fi
@@ -166,7 +223,7 @@ dev() {
 
 case "$command" in
   dev) dev ;;
-  launch) connect; launch_and_wait; say "ready" ;;
+  launch) connect; guard_playback; launch_and_wait; say "ready" ;;
   status) connect; forward; node "$project/scripts/tv-dev-api.mjs" command status ;;
   # The playback trace saved on the TV (samples, health, recovery, opens, seeks, lifecycle), across restarts.
   trace) connect; forward; node "$project/scripts/tv-dev-api.mjs" trace "${TRACE_LINES:-3000}" ${TRACE_KIND:-} ;;
