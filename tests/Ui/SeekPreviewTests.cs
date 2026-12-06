@@ -76,7 +76,8 @@ namespace Ru7100.Tests.Ui
 
             // When the decoder finishes, the card swaps straight to the decoded scene image.
             preview.Pending.SetResult(new SeekPreviewResult { ImagePath = "file:///tmp/scene-920.jpg", ActualTimeMs = 920_000, ChapterTitle = "Chapter 4 · Down in the Desert" });
-            await Task.Delay(50);
+            for (var i = 0; i < 100 && vm.ScrubThumbnailLoading; i++)
+                await Task.Delay(20);
             h.Wait(50);
             Assert.False(vm.ScrubThumbnailLoading);
             Assert.Equal("file:///tmp/scene-920.jpg", vm.ScrubThumbnailUrl);

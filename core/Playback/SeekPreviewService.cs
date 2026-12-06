@@ -361,9 +361,16 @@ namespace Ru7100.Core.Playback
         {
             int gen;
             lock (gate) gen = sessionGeneration;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var cachedBefore = idx.IsCueCached(media, cue);
             var miniMkv = await idx.BuildMiniMkvAsync(media, cue, token).ConfigureAwait(false);
+            var sliceMs = sw.ElapsedMilliseconds;
             if (miniMkv == null || miniMkv.Length == 0 || token.IsCancellationRequested)
+            {
+                if (!token.IsCancellationRequested)
+                    log($"slice {cue.TimeMs}ms empty (cached={cachedBefore}, {sliceMs}ms)");
                 return null;
+            }
 
             await decodeGate.WaitAsync(token).ConfigureAwait(false);
             try
@@ -373,7 +380,10 @@ namespace Ru7100.Core.Playback
                 if (TryGetCachedCue(cue.TimeMs, out var already))
                     return already;
 
+                var decStart = sw.ElapsedMilliseconds;
                 var path = await decoder.DecodeMiniMkvAsync(miniMkv, $"{gen}-{cue.TimeMs}", token).ConfigureAwait(false);
+                var decMs = sw.ElapsedMilliseconds - decStart;
+                log($"cue {cue.TimeMs}ms: cached={cachedBefore} slice={sliceMs}ms ({miniMkv.Length / 1024}KB) decode={decMs}ms ok={path != null}");
                 if (string.IsNullOrEmpty(path))
                     return null;
 

@@ -423,7 +423,8 @@ namespace Ru7100.Core.Ui
                     if (scrubActive && pendingSeekMs != null)
                     {
                         scrubChapter = preview.ChapterAt(pendingSeekMs.Value);
-                        RequestScrubThumbnail(pendingSeekMs.Value, lastScrubDirection, lastScrubStepMs);
+                        if (string.IsNullOrEmpty(scrubThumbUrl) && !scrubLoading)
+                            RequestScrubThumbnail(pendingSeekMs.Value, lastScrubDirection, lastScrubStepMs);
                     }
                     Changed();
                 });
@@ -1254,6 +1255,11 @@ namespace Ru7100.Core.Ui
             var s = Snapshot;
             if (s.SessionActive)
             {
+                if (!Loading)
+                {
+                    // Eagerly trigger MKV Cues/Chapters index load and idle buffer pre-warming as soon as playback starts.
+                    _ = Services.SeekPreview?.Available;
+                }
                 if (!switching)
                 {
                     sawActive = true;

@@ -1927,6 +1927,16 @@ namespace Ru7100Probe
                 if (IsRangeCached(offset, want))
                     return ReadVerifiedRange(cache, offset, want);
 
+                // Partial-piece fast path: if the first piece is already in RAM and gives us >= 96 KB (enough for
+                // an MKV cluster's keyframe), return it immediately instead of waiting on the next 2 MB piece.
+                if (lastPiece > firstPiece)
+                {
+                    var pieceEndGlobal = (long)(firstPiece + 1) * torrent.PieceLength;
+                    var firstAvail = (int)Math.Min(want, pieceEndGlobal - (File.OffsetInTorrent + offset));
+                    if (firstAvail >= 96 * 1024 && IsRangeCached(offset, firstAvail))
+                        return ReadVerifiedRange(cache, offset, firstAvail);
+                }
+
                 // Uncached path: prioritize just this 1-2 piece range via EdgeStreamingPieceRequester without
                 // moving the player's read stream, and protect it transiently from rolling eviction.
                 var requester = EdgeStreamingPieceRequester.Of(manager);

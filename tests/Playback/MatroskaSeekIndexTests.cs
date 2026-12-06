@@ -236,11 +236,92 @@ namespace Ru7100.Tests.Playback
                 Assert.Equal(0, actual);
 
                 // Allow speculative neighbor prefetch (+10s, +20s -> cues 10000) to settle.
-                await Task.Delay(150);
-                var neighbor = service.TryGetCached(10_000, out var neighborActual);
+                string neighbor = null;
+                long neighborActual = -1;
+                for (var i = 0; i < 100 && neighbor == null; i++)
+                {
+                    await Task.Delay(20);
+                    neighbor = service.TryGetCached(10_000, out neighborActual);
+                }
                 Assert.NotNull(neighbor);
                 Assert.Equal(10_000, neighborActual);
             }
+        }
+
+        [Fact]
+        public async Task LargeCueRelativePositionJumpsDirectlyToKeyframeBlock()
+        {
+            byte[] Elem(uint id, byte[] payload)
+            {
+                var ms = new MemoryStream();
+                WriteId(ms, id);
+                WriteVint(ms, (ulong)payload.Length);
+                ms.Write(payload, 0, payload.Length);
+                return ms.ToArray();
+            }
+            byte[] UInt(uint id, ulong v)
+            {
+                var bytes = new byte[8];
+                var len = 1;
+                var t = v;
+                while (t > 0xFF) { len++; t >>= 8; }
+                for (var i = len - 1; i >= 0; i--) { bytes[i] = (byte)(v & 0xFF); v >>= 8; }
+                return Elem(id, bytes.Take(len).ToArray());
+            }
+            byte[] Str(uint id, string s) => Elem(id, Encoding.UTF8.GetBytes(s));
+            byte[] Concat(params byte[][] parts)
+            {
+                var ms = new MemoryStream();
+                foreach (var p in parts) ms.Write(p, 0, p.Length);
+                return ms.ToArray();
+            }
+            byte[] SimpleBlock(int track, short relMs, byte flags, byte[] payload)
+            {
+                var ms = new MemoryStream();
+                ms.WriteByte((byte)(0x80 | track));
+                ms.WriteByte((byte)((relMs >> 8) & 0xFF));
+                ms.WriteByte((byte)(relMs & 0xFF));
+                ms.WriteByte(flags);
+                ms.Write(payload, 0, payload.Length);
+                return Elem(0xA3, ms.ToArray());
+            }
+
+            // Build one large Cluster (> 250 KB) with an early keyframe (marker 0x11) and a second keyframe
+            // at RelativePosition > 220 KB (marker 0x77) so a 192 KB read from Cluster start wouldn't reach it.
+            var ebml = Elem(0x1A45DFA3, Concat(Str(0x4282, "matroska"), UInt(0x4287, 4), UInt(0x4285, 2)));
+            var info = Elem(0x1549A966, UInt(0x2AD7B1, 1_000_000));
+            var videoTrack = Elem(0xAE, Concat(UInt(0xD7, 1), UInt(0x83, 1), Str(0x86, "V_MPEG4/ISO/AVC")));
+            var tracks = Elem(0x1654AE6B, videoTrack);
+
+            var earlyBlocks = Concat(
+                UInt(0xE7, 0),
+                SimpleBlock(1, 0, 0x80, new byte[] { 0x11, 1, 2, 3 }),
+                SimpleBlock(1, 42, 0x00, new byte[220 * 1024]));
+            var relPos = earlyBlocks.Length;
+            var lateBlocks = Concat(
+                SimpleBlock(1, 5000, 0x80, new byte[] { 0x77, 9, 8, 7 }),
+                SimpleBlock(1, 5042, 0x00, new byte[] { 0x77, 6, 5, 4 }));
+            var bigCluster = Elem(0x1F43B675, Concat(earlyBlocks, lateBlocks));
+
+            var clusterRelInSeg = info.Length + tracks.Length;
+            var cues = Elem(0x1C53BB6B, Concat(
+                Elem(0xBB, Concat(UInt(0xB3, 0), Elem(0xB7, Concat(UInt(0xF7, 1), UInt(0xF1, (ulong)clusterRelInSeg))))),
+                Elem(0xBB, Concat(UInt(0xB3, 5000), Elem(0xB7, Concat(UInt(0xF7, 1), UInt(0xF1, (ulong)clusterRelInSeg), UInt(0xF0, (ulong)relPos)))))));
+
+            var mkv = Concat(ebml, Elem(0x18538067, Concat(info, tracks, bigCluster, cues)));
+            var media = new MemoryMedia(mkv);
+            var index = await MatroskaSeekIndex.LoadAsync(media, CancellationToken.None);
+
+            Assert.NotNull(index);
+            Assert.Equal(2, index.Cues.Count);
+            var lateCue = index.NearestCue(5000);
+            Assert.Equal(relPos, lateCue.RelativePosition);
+
+            var mini = await index.BuildMiniMkvAsync(media, lateCue, CancellationToken.None);
+            Assert.NotNull(mini);
+            // Must contain the late keyframe's marker 0x77 and NOT the cluster's first keyframe marker 0x11.
+            Assert.Contains((byte)0x77, mini);
+            Assert.DoesNotContain((byte)0x11, mini);
         }
     }
 }

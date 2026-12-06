@@ -56,6 +56,7 @@ namespace Ru7100.Core.Playback.Matroska
         private const int TrackTypeVideo = 1;
         private const int HeaderReadBytes = 256 * 1024;
         private const int SectionReadBytes = 512 * 1024;
+        private const int ClusterReadInitialBytes = 192 * 1024;
         private const int ClusterReadBytes = 512 * 1024;
         private const int ClusterReadLargeBytes = 1536 * 1024;
         private const int TargetVideoFrames = 4;
@@ -172,10 +173,18 @@ namespace Ru7100.Core.Playback.Matroska
                 await index.ReadSectionAsync(media, index.SegmentDataOffset + cuesRel, Ebml.Cues, index.ParseCues, token).ConfigureAwait(false);
                 parsedCues = index.Cues.Count > 0;
             }
-            if (!parsedCues && media.LengthBytes > headLen)
+            if (!parsedCues)
             {
-                var tailLen = (int)Math.Min(SectionReadBytes, media.LengthBytes);
-                var tail = await media.ReadRangeAsync(media.LengthBytes - tailLen, tailLen, token).ConfigureAwait(false);
+                byte[] tail;
+                if (media.LengthBytes <= headLen)
+                {
+                    tail = head;
+                }
+                else
+                {
+                    var tailLen = (int)Math.Min(SectionReadBytes, media.LengthBytes);
+                    tail = await media.ReadRangeAsync(media.LengthBytes - tailLen, tailLen, token).ConfigureAwait(false);
+                }
                 if (tail != null)
                 {
                     var found = FindElementId(tail, Ebml.Cues);
@@ -255,8 +264,11 @@ namespace Ru7100.Core.Playback.Matroska
         {
             if (media == null || cue == null || cue.ClusterFileOffset < 0 || cue.ClusterFileOffset >= media.LengthBytes)
                 return false;
-            var len = (int)Math.Min(ClusterReadBytes, media.LengthBytes - cue.ClusterFileOffset);
-            return media.IsRangeCached(cue.ClusterFileOffset, len);
+            var offset = cue.RelativePosition > 64 * 1024
+                ? Math.Min(media.LengthBytes - 1, cue.ClusterFileOffset + cue.RelativePosition)
+                : cue.ClusterFileOffset;
+            var len = (int)Math.Min(ClusterReadInitialBytes, media.LengthBytes - offset);
+            return media.IsRangeCached(offset, len);
         }
 
         /// Reads the keyframe cluster for `cue` from `media` and wraps up to 4 video frames into a tiny
@@ -266,24 +278,60 @@ namespace Ru7100.Core.Playback.Matroska
             if (!Ready || media == null || cue == null || cue.ClusterFileOffset < 0 || cue.ClusterFileOffset >= media.LengthBytes)
                 return null;
 
-            var readLen = (int)Math.Min(ClusterReadBytes, media.LengthBytes - cue.ClusterFileOffset);
-            var chunk = await media.ReadRangeAsync(cue.ClusterFileOffset, readLen, token).ConfigureAwait(false);
-            if (chunk == null || chunk.Length < 16)
-                return null;
-
-            var frames = ExtractVideoFrames(chunk, cue.RelativePosition);
-            // High-bitrate 4K keyframes can occasionally exceed 512 KB for 4 frames; retry once with 1.5 MB.
-            if (frames.Count == 0 && readLen < ClusterReadLargeBytes && cue.ClusterFileOffset + readLen < media.LengthBytes)
+            // When CueRelativePosition places the keyframe far inside a large multi-keyframe Cluster (> 64 KB),
+            // read just the 16-byte Cluster header and jump straight to the keyframe's byte offset so we never
+            // read megabytes of earlier cluster payload or accidentally decode the cluster's first keyframe.
+            if (cue.RelativePosition > 64 * 1024)
             {
-                var larger = (int)Math.Min(ClusterReadLargeBytes, media.LengthBytes - cue.ClusterFileOffset);
-                chunk = await media.ReadRangeAsync(cue.ClusterFileOffset, larger, token).ConfigureAwait(false);
-                if (chunk != null && chunk.Length > readLen)
-                    frames = ExtractVideoFrames(chunk, cue.RelativePosition);
+                var hdrLen = (int)Math.Min(16, media.LengthBytes - cue.ClusterFileOffset);
+                var hdr = await media.ReadRangeAsync(cue.ClusterFileOffset, hdrLen, token).ConfigureAwait(false);
+                if (hdr != null && hdr.Length >= 5)
+                {
+                    var hp = 0;
+                    if (ReadElementHeader(hdr, ref hp, hdr.Length, out var cid, out var csz) && cid == Ebml.Cluster)
+                    {
+                        var blockOffset = cue.ClusterFileOffset + hp + cue.RelativePosition;
+                        var clusterLimit = csz > 0 ? Math.Min(media.LengthBytes, cue.ClusterFileOffset + hp + csz) : media.LengthBytes;
+                        if (blockOffset < clusterLimit)
+                        {
+                            var directFrames = await ReadAndExtractAsync(media, blockOffset, clusterLimit - blockOffset, expectClusterHeader: false, relativePosition: 0, token).ConfigureAwait(false);
+                            if (directFrames != null && directFrames.Count > 0)
+                                return AssembleMiniMkv(directFrames);
+                        }
+                    }
+                }
             }
-            if (frames.Count == 0)
+
+            var frames = await ReadAndExtractAsync(media, cue.ClusterFileOffset, media.LengthBytes - cue.ClusterFileOffset, expectClusterHeader: true, cue.RelativePosition, token).ConfigureAwait(false);
+            if (frames == null || frames.Count == 0)
                 return null;
 
             return AssembleMiniMkv(frames);
+        }
+
+        private async Task<List<VideoFrame>> ReadAndExtractAsync(IRandomAccessMedia media, long startOffset, long maxAvailable, bool expectClusterHeader, long relativePosition, CancellationToken token)
+        {
+            // Start with 192 KB (almost always fits in 1 torrent piece and holds 4 frames of 1080p video),
+            // widening only when needed for high-bitrate keyframes.
+            var readSizes = new[] { ClusterReadInitialBytes, ClusterReadBytes, ClusterReadLargeBytes };
+            var lastTried = 0;
+            foreach (var target in readSizes)
+            {
+                var readLen = (int)Math.Min(target, maxAvailable);
+                if (readLen <= lastTried || readLen < 16)
+                    break;
+                lastTried = readLen;
+                var chunk = await media.ReadRangeAsync(startOffset, readLen, token).ConfigureAwait(false);
+                if (chunk == null || chunk.Length < 16)
+                    return null;
+                var frames = ExtractVideoFrames(chunk, expectClusterHeader, relativePosition);
+                if (frames.Count > 0)
+                    return frames;
+                // If the media only had a partial piece ready (fewer bytes than requested), don't widen redundantly unless the piece boundary was short.
+                if (chunk.Length < readLen && readLen >= ClusterReadBytes)
+                    break;
+            }
+            return null;
         }
 
         private sealed class VideoFrame
@@ -293,24 +341,35 @@ namespace Ru7100.Core.Playback.Matroska
             public byte[] Data;   // raw frame bytes after the SimpleBlock/Block header (track + timecode + flags)
         }
 
-        /// Extracts the keyframe plus up to 3 following video frames from a Cluster byte buffer.
-        private List<VideoFrame> ExtractVideoFrames(byte[] clusterBuf, long relativePosition)
+        /// Extracts the keyframe plus up to 3 following video frames from a Cluster (or direct block) byte buffer.
+        private List<VideoFrame> ExtractVideoFrames(byte[] clusterBuf, bool expectClusterHeader, long relativePosition)
         {
             var frames = new List<VideoFrame>(TargetVideoFrames);
-            var pos = 0;
-            if (!ReadElementHeader(clusterBuf, ref pos, clusterBuf.Length, out var id, out var size) || id != Ebml.Cluster)
-                return frames;
-
-            var clusterDataStart = pos;
-            var clusterEnd = size > 0 ? (int)Math.Min(clusterBuf.Length, clusterDataStart + size) : clusterBuf.Length;
-            var scan = clusterDataStart;
-            if (relativePosition > 0 && clusterDataStart + relativePosition < clusterEnd)
-                scan = (int)(clusterDataStart + relativePosition);
+            int scan;
+            int clusterEnd;
+            if (expectClusterHeader)
+            {
+                var pos = 0;
+                if (!ReadElementHeader(clusterBuf, ref pos, clusterBuf.Length, out var id, out var size) || id != Ebml.Cluster)
+                    return frames;
+                var clusterDataStart = pos;
+                clusterEnd = size > 0 ? (int)Math.Min(clusterBuf.Length, clusterDataStart + size) : clusterBuf.Length;
+                scan = clusterDataStart;
+                if (relativePosition > 0 && clusterDataStart + relativePosition < clusterEnd)
+                    scan = (int)(clusterDataStart + relativePosition);
+            }
+            else
+            {
+                scan = 0;
+                clusterEnd = clusterBuf.Length;
+            }
 
             var foundStart = false;
             while (scan < clusterEnd && frames.Count < TargetVideoFrames)
             {
                 if (!ReadElementHeader(clusterBuf, ref scan, clusterEnd, out var childId, out var childSize))
+                    break;
+                if (Ebml.IsSegmentChild(childId))
                     break;
                 if (childSize < 0 || scan + childSize > clusterEnd)
                     break;   // truncated trailing block at end of our read window
@@ -469,7 +528,7 @@ namespace Ru7100.Core.Playback.Matroska
                             break;
                         if (cid == IdSeekId && csz >= 1 && csz <= 4)
                             seekId = Ebml.IdValue(buf, sp, (int)csz);
-                        else if (cid == IdSeekPosition && csz >= 1 && csz <= 8)
+                        else if (cid == IdSeekPosition && csz >= 0 && csz <= 8)
                             seekPos = (long)Ebml.UInt(buf, sp, (int)csz);
                         sp += (int)csz;
                     }
@@ -604,7 +663,7 @@ namespace Ru7100.Core.Playback.Matroska
                         if (!ReadElementHeader(buf, ref cp, elemEnd, out var cid, out var csz) || csz < 0 || cp + csz > elemEnd)
                             break;
                         var cEnd = cp + (int)csz;
-                        if (cid == IdCueTime && csz > 0)
+                        if (cid == IdCueTime && csz >= 0)
                             cueTime = (long)Ebml.UInt(buf, cp, (int)csz);
                         else if (cid == IdCueTrackPositions)
                         {
@@ -616,8 +675,8 @@ namespace Ru7100.Core.Playback.Matroska
                                 if (!ReadElementHeader(buf, ref tp, cEnd, out var tid, out var tsz) || tsz < 0 || tp + tsz > cEnd)
                                     break;
                                 if (tid == IdCueTrack && tsz > 0) track = (int)Ebml.UInt(buf, tp, (int)tsz);
-                                else if (tid == IdCueClusterPosition && tsz > 0) clusterPos = (long)Ebml.UInt(buf, tp, (int)tsz);
-                                else if (tid == IdCueRelativePosition && tsz > 0) relPos = (long)Ebml.UInt(buf, tp, (int)tsz);
+                                else if (tid == IdCueClusterPosition && tsz >= 0) clusterPos = (long)Ebml.UInt(buf, tp, (int)tsz);
+                                else if (tid == IdCueRelativePosition && tsz >= 0) relPos = (long)Ebml.UInt(buf, tp, (int)tsz);
                                 tp += (int)tsz;
                             }
                             if (clusterPos >= 0)
@@ -709,9 +768,9 @@ namespace Ru7100.Core.Playback.Matroska
                 if (!ReadElementHeader(buf, ref p, end, out var id, out var sz) || sz < 0 || p + sz > end)
                     break;
                 var elemEnd = p + (int)sz;
-                if (id == IdChapterTimeStart && sz > 0)
+                if (id == IdChapterTimeStart && sz >= 0)
                     startMs = (long)(Ebml.UInt(buf, p, (int)sz) / 1_000_000UL);
-                else if (id == IdChapterTimeEnd && sz > 0)
+                else if (id == IdChapterTimeEnd && sz >= 0)
                     endMs = (long)(Ebml.UInt(buf, p, (int)sz) / 1_000_000UL);
                 else if (id == IdChapterFlagHidden && sz > 0)
                     hidden = Ebml.UInt(buf, p, (int)sz) != 0;
