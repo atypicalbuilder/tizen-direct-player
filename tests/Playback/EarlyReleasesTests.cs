@@ -4,6 +4,8 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Ru7100.Core;
+using Ru7100.Core.Account;
+using Ru7100.Core.Api;
 using Ru7100.Core.Playback;
 using Ru7100.Core.Ui;
 using Xunit;
@@ -118,6 +120,87 @@ namespace Ru7100.Tests.Playback
                 throw new InvalidOperationException("add-on down");
             public Task<IReadOnlyList<SubtitleCandidate>> GetSubtitlesAsync(MediaType type, string videoId, StreamCandidate source, CancellationToken token) =>
                 throw new InvalidOperationException("add-on down");
+        }
+
+        private sealed class SingleCatalog : ICatalog
+        {
+            private readonly MetaDetail meta;
+            public SingleCatalog(MetaDetail meta) { this.meta = meta; }
+            public Task<IReadOnlyList<MetaSummary>> SearchAsync(string query, MediaType? type, int limit, CancellationToken token) =>
+                Task.FromResult<IReadOnlyList<MetaSummary>>(Array.Empty<MetaSummary>());
+            public Task<IReadOnlyList<MetaSummary>> GetCatalogAsync(string addonId, string catalogId, MediaType type, int skip, CancellationToken token) =>
+                Task.FromResult<IReadOnlyList<MetaSummary>>(Array.Empty<MetaSummary>());
+            public Task<MetaDetail> GetMetaAsync(MediaType type, string id, CancellationToken token) =>
+                Task.FromResult(meta);
+        }
+
+        private sealed class SingleLibrary : ILibrary
+        {
+            private readonly LibraryEntry entry;
+            private readonly HashSet<string> watched;
+            public SingleLibrary(LibraryEntry entry, params string[] watchedIds)
+            {
+                this.entry = entry;
+                watched = new HashSet<string>(watchedIds, StringComparer.Ordinal);
+            }
+            public Task<IReadOnlyList<LibraryEntry>> GetAllAsync(CancellationToken token) =>
+                Task.FromResult<IReadOnlyList<LibraryEntry>>(new[] { entry });
+            public Task<LibraryEntry> GetAsync(string id, CancellationToken token) => Task.FromResult(entry);
+            public Task AddAsync(MetaDetail meta, CancellationToken token) => Task.CompletedTask;
+            public Task RemoveAsync(string id, CancellationToken token) => Task.CompletedTask;
+            public Task SetNotificationsAsync(string id, bool enabled, CancellationToken token) => Task.CompletedTask;
+            public Task MarkWatchedAsync(MetaDetail meta, string videoId, bool watchedFlag, CancellationToken token) => Task.CompletedTask;
+            public bool IsWatched(LibraryEntry e, MetaDetail meta, string videoId) => watched.Contains(videoId);
+            public VideoInfo NextVideo(LibraryEntry e, MetaDetail meta) => null;
+        }
+
+        [Fact]
+        public async Task Home_and_library_new_episodes_pick_up_early_releases_and_update_library_rules()
+        {
+            try
+            {
+                var show = Show();
+                var e9Date = show.Videos.Single(v => v.Episode == 9).Released.Value;
+                var entry = new LibraryEntry
+                {
+                    Id = show.Summary.Id, Type = MediaType.Series, Name = show.Summary.Name,
+                    Created = e9Date.AddDays(-30), Modified = Now.AddDays(-1),
+                    State = new LibraryState { LastWatched = e9Date, VideoId = "tt9900001:1:9" },
+                };
+                var catalog = new SingleCatalog(show);
+                var library = new SingleLibrary(entry, Enumerable.Range(1, 9).Select(i => "tt9900001:1:" + i).ToArray());
+
+                // Without sources having E10 yet, Home reports E10 as Upcoming (dated 5 days ahead).
+                var emptySources = new Sources();
+                var upcomingOnly = await HomeViewModel.CheckShowsAsync(catalog, library, new[] { entry }, Now, CancellationToken.None, emptySources);
+                var row0 = Assert.Single(upcomingOnly);
+                Assert.Null(row0.Fresh);
+                Assert.Equal("tt9900001:1:10", row0.Upcoming.Id);
+
+                // Reset throttle window as if 30+ minutes elapsed and E10 now has streams on source add-ons.
+                EarlyReleases.Clear();
+                var liveSources = new Sources("tt9900001:1:10");
+                var checks = await HomeViewModel.CheckShowsAsync(catalog, library, new[] { entry }, Now, CancellationToken.None, liveSources);
+                var row1 = Assert.Single(checks);
+                Assert.NotNull(row1.Fresh);
+                Assert.Equal("tt9900001:1:10", row1.Fresh.First.Id);
+                Assert.Equal(1, row1.Fresh.Count);
+                Assert.Null(row1.Upcoming);
+
+                // LibraryRules.ReleasedVideos now includes E10 too.
+                Assert.Contains(LibraryRules.ReleasedVideos(show, Now), v => v.Id == "tt9900001:1:10");
+
+                // LibraryCommands.NewEpisodesAsync also finds E10 even starting from a clean EarlyReleases cache.
+                EarlyReleases.Clear();
+                var apiSources = new Sources("tt9900001:1:10");
+                var commands = new LibraryCommands(catalog, library, apiSources, null, () => Now);
+                var apiResult = await commands.NewEpisodesAsync(null, sinceLastCheck: false, acknowledge: false, CancellationToken.None);
+                var ep = Assert.Single(apiResult.Episodes);
+                Assert.Equal("tt9900001:1:10", ep.Video.Id);
+                Assert.True(EarlyReleases.IsOut("tt9900001:1:10"));
+                Assert.DoesNotContain("tt9900001:1:12", apiSources.Asked);
+            }
+            finally { EarlyReleases.Clear(); }
         }
     }
 

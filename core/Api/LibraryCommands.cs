@@ -171,10 +171,19 @@ namespace Ru7100.Core.Api
                 if (meta == null) return;
                 var baseline = entry.State?.LastWatched ?? entry.Created;
                 var anime = IsAnime(meta);
-                foreach (var video in meta.Videos ?? Array.Empty<VideoInfo>())
+                var futureCutoff = now + Ru7100.Core.Playback.EarlyReleases.Window;
+                var ordered = (meta.Videos ?? Array.Empty<VideoInfo>())
+                    .OrderBy(v => v.Season).ThenBy(v => v.Episode).ThenBy(v => v.Released ?? DateTimeOffset.MinValue);
+                var earlyChecked = 0;
+                foreach (var video in ordered)
                 {
                     lock (found) if (found.Count >= NewEpisodeLimit) return;
-                    if (video.Released != null && video.Released > now) continue;            // not released yet
+                    var isFuture = video.Released != null && !Ru7100.Core.Playback.EarlyReleases.IsReleased(video, now);
+                    if (isFuture)
+                    {
+                        if (video.Season <= 0 || video.Released.Value > futureCutoff || earlyChecked >= Ru7100.Core.Playback.EarlyReleases.MaxPerCheck)
+                            continue;
+                    }
                     if (video.Released != null && video.Released <= baseline) continue;
                     if (library.IsWatched(entry, meta, video.Id)) continue;
                     if (sinceLastCheck) lock (announced) if (announced[video.Id] != null) continue;
@@ -185,8 +194,18 @@ namespace Ru7100.Core.Api
                             new SourceOptions { Episodic = true, IsAnime = anime }, token).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException) { throw; }
-                    catch (Exception) { continue; }
-                    if (ranked == null || ranked.Count == 0) continue;
+                    catch (Exception)
+                    {
+                        if (isFuture) earlyChecked = Ru7100.Core.Playback.EarlyReleases.MaxPerCheck;
+                        continue;
+                    }
+                    if (isFuture) earlyChecked++;
+                    if (ranked == null || ranked.Count == 0)
+                    {
+                        if (isFuture) earlyChecked = Ru7100.Core.Playback.EarlyReleases.MaxPerCheck;
+                        continue;
+                    }
+                    if (isFuture) Ru7100.Core.Playback.EarlyReleases.MarkOut(video.Id);
                     lock (found)
                     {
                         if (found.Count >= NewEpisodeLimit) return;

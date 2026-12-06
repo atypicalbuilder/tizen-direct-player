@@ -23,10 +23,10 @@ namespace Ru7100.Core.Account
                 .ToList();
         }
 
-        /// Released means !released || released <= now.
+        /// Released means !released || released <= now || found out early by source add-ons (EarlyReleases).
         public static IReadOnlyList<VideoInfo> ReleasedVideos(MetaDetail meta, DateTimeOffset now)
         {
-            return SortVideos(meta?.Videos).Where(v => !v.Released.HasValue || v.Released.Value <= now).ToList();
+            return SortVideos(meta?.Videos).Where(v => Ru7100.Core.Playback.EarlyReleases.IsReleased(v, now)).ToList();
         }
 
         public static VideoInfo FindVideo(MetaDetail meta, string videoId)

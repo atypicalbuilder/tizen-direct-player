@@ -953,8 +953,9 @@ namespace Ru7100.Core.Ui
                 return;
             var library = Services.Library;
             var catalog = Services.Catalog;
+            var sources = Services.Sources;
             newEpisodesPending = true;
-            Load(token => CheckShowsAsync(catalog, library, live, now, token), found =>
+            Load(token => CheckShowsAsync(catalog, library, live, now, token, sources), found =>
             {
                 newEpisodesPending = false;
                 // A show whose check failed this time (Cinemeta timed out) keeps what the last check found, so it does
@@ -1041,14 +1042,14 @@ namespace Ru7100.Core.Ui
         /// Parity C8/C9 without the stream-viability check: series with notifications on whose released,
         /// unwatched episodes came out after lastWatched (or the library add date), newest first; then shows with
         /// an episode coming within a week ("Next episode · Fri").
-        public static async Task<IReadOnlyList<Tile>> FindNewEpisodesAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token) =>
-            NewEpisodeTiles(await CheckShowsAsync(catalog, library, entries, now, token).ConfigureAwait(false));
+        public static async Task<IReadOnlyList<Tile>> FindNewEpisodesAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token, ISourceResolver sources = null) =>
+            NewEpisodeTiles(await CheckShowsAsync(catalog, library, entries, now, token, sources).ConfigureAwait(false));
 
         /// Checks the most recently active series (notifications on; library titles and Stremio's temp continue-watching
         /// items) for released, unwatched episodes that came out after lastWatched (or the library add date), and for an
         /// episode due within a week. Ordered by LastActive: by lastWatched (an episode's release date) a show watched
         /// today but released years ago fell behind the limit and was never checked. A failed check comes back as Failed.
-        public static async Task<IReadOnlyList<ShowCheck>> CheckShowsAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token)
+        public static async Task<IReadOnlyList<ShowCheck>> CheckShowsAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token, ISourceResolver sources = null)
         {
             var candidates = (entries ?? Array.Empty<LibraryEntry>())
                 .Where(e => e?.Id != null && e.Type == MediaType.Series && InContinueScope(e) && !(e.State?.NoNotif ?? false))
@@ -1062,8 +1063,19 @@ namespace Ru7100.Core.Ui
                     try
                     {
                         var meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false);
+                        var videos = meta?.Videos ?? Array.Empty<VideoInfo>();
                         var baseline = entry.State?.LastWatched ?? entry.Created;
-                        var fresh = meta.Videos.Where(v => v.Season > 0 && v.Released != null && v.Released > baseline && v.Released <= now && !library.IsWatched(entry, meta, v.Id)).ToList();
+                        List<VideoInfo> FindFresh() =>
+                            videos.Where(v => v.Season > 0 && v.Released != null && v.Released > baseline && UiFormat.IsReleased(v, now) && !library.IsWatched(entry, meta, v.Id)).ToList();
+                        var fresh = FindFresh();
+                        // When a show's next episode is dated in the near future (e.g. Cinemeta several days behind the
+                        // air date), ask source add-ons once per EarlyReleases.RecheckAfter so Home sees it as soon as
+                        // streams drop.
+                        if (fresh.Count == 0 && sources != null && meta != null && Ru7100.Core.Playback.EarlyReleases.Candidates(meta, now).Count > 0)
+                        {
+                            if (await Ru7100.Core.Playback.EarlyReleases.CheckAsync(sources, meta, now, token).ConfigureAwait(false))
+                                fresh = FindFresh();
+                        }
                         if (fresh.Count > 0)
                             return new ShowCheck
                             {
@@ -1075,7 +1087,7 @@ namespace Ru7100.Core.Ui
                                     Count = fresh.Count
                                 }
                             };
-                        var next = meta.Videos.Where(v => v.Season > 0 && v.Released != null && v.Released > now && v.Released <= now.AddDays(7)).OrderBy(v => v.Released).FirstOrDefault();
+                        var next = videos.Where(v => v.Season > 0 && v.Released != null && !UiFormat.IsReleased(v, now) && v.Released <= now.AddDays(7)).OrderBy(v => v.Released).FirstOrDefault();
                         return next != null ? new ShowCheck { Entry = entry, Upcoming = next } : null;
                     }
                     catch (Exception) when (!token.IsCancellationRequested)

@@ -318,6 +318,8 @@ namespace Ru7100.Tests.App
             using (var rig = new Rig())
             {
                 await rig.Api("playback.play", new { query = Followed, season = 1, episode = 3, confirmed = true });
+                await rig.App.Session.PendingSubtitleWork;
+                await ManualClock.Settle();
                 rig.Player.DurationMs = 2_400_000;
                 rig.Player.PositionMs = 10_000;
                 await rig.App.Session.TickAsync();
