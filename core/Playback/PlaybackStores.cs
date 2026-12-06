@@ -62,7 +62,7 @@ namespace Ru7100.Core.Playback
 
         public async Task<TrackPreference> GetAsync(string metaId, CancellationToken token)
         {
-            await EnsureLoadedAsync(token).ConfigureAwait(false);
+            var cache = await EnsureLoadedAsync(token).ConfigureAwait(false);
             lock (cache)
                 return metaId != null && cache.TryGetValue(metaId, out var value) ? value : null;
         }
@@ -71,8 +71,7 @@ namespace Ru7100.Core.Playback
         {
             if (string.IsNullOrEmpty(metaId))
                 return;
-            await EnsureLoadedAsync(token).ConfigureAwait(false);
-            string text;
+            var cache = await EnsureLoadedAsync(token).ConfigureAwait(false);
             lock (cache)
             {
                 if (!cache.TryGetValue(metaId, out var value))
@@ -82,11 +81,8 @@ namespace Ru7100.Core.Playback
                 if (subtitleLanguage != null)
                     value.SubtitleLanguage = subtitleLanguage;
                 value.UpdatedAt = clock.UtcNow;
-                text = JsonStore.Serialize(cache);
             }
-            await gate.WaitAsync(token).ConfigureAwait(false);
-            try { if (store != null) await store.WriteAsync(PlaybackKeys.TrackPreferences, text, token).ConfigureAwait(false); }
-            finally { gate.Release(); }
+            await WriteAsync(cache, token).ConfigureAwait(false);
         }
 
         /// Remembers a subtitle speed fix for a show and the release of the file it was learned on.
@@ -94,8 +90,7 @@ namespace Ru7100.Core.Playback
         {
             if (string.IsNullOrEmpty(metaId) || string.IsNullOrEmpty(releaseKey) || timing == null && !forget)
                 return;
-            await EnsureLoadedAsync(token).ConfigureAwait(false);
-            string text;
+            var cache = await EnsureLoadedAsync(token).ConfigureAwait(false);
             lock (cache)
             {
                 if (!cache.TryGetValue(metaId, out var value))
@@ -107,21 +102,37 @@ namespace Ru7100.Core.Playback
                 else
                     value.SubtitleTimings[releaseKey] = timing;
                 value.UpdatedAt = clock.UtcNow;
-                text = JsonStore.Serialize(cache);
             }
+            await WriteAsync(cache, token).ConfigureAwait(false);
+        }
+
+        /// Serialized inside the write gate, so writes reach the store in the order of their snapshots: two updates
+        /// that serialized first and queued second could otherwise land the older snapshot last.
+        private async Task WriteAsync(Dictionary<string, TrackPreference> cache, CancellationToken token)
+        {
             await gate.WaitAsync(token).ConfigureAwait(false);
-            try { if (store != null) await store.WriteAsync(PlaybackKeys.TrackPreferences, text, token).ConfigureAwait(false); }
+            try
+            {
+                string text;
+                lock (cache)
+                    text = JsonStore.Serialize(cache);
+                if (store != null)
+                    await store.WriteAsync(PlaybackKeys.TrackPreferences, text, token).ConfigureAwait(false);
+            }
             finally { gate.Release(); }
         }
 
-        private async Task EnsureLoadedAsync(CancellationToken token)
+        /// One dictionary for every caller: concurrent first reads publish the first one loaded, and later callers lock
+        /// and update that same instance.
+        private async Task<Dictionary<string, TrackPreference>> EnsureLoadedAsync(CancellationToken token)
         {
-            if (cache != null)
-                return;
+            var current = Volatile.Read(ref cache);
+            if (current != null)
+                return current;
             var loaded = await JsonStore.ReadAsync<Dictionary<string, TrackPreference>>(store, PlaybackKeys.TrackPreferences, token)
                 .ConfigureAwait(false);
-            if (cache == null)
-                cache = loaded ?? new Dictionary<string, TrackPreference>(StringComparer.Ordinal);
+            var fresh = loaded ?? new Dictionary<string, TrackPreference>(StringComparer.Ordinal);
+            return Interlocked.CompareExchange(ref cache, fresh, null) ?? fresh;
         }
     }
 }

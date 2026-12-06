@@ -274,15 +274,26 @@ export function createServer(getClient) {
   return server;
 }
 
-let clientPromise;
-function defaultClient() {
-  clientPromise ??= loadApiConfig().then(config => {
-    if (!config) throw new ApiError('not_configured', 'Set RU7100_API_KEY_FILE (or RU7100_API_KEY_ID and RU7100_API_KEY_SECRET) to an agent API key for the TV app.', 0);
-    return createApiClient(config);
-  });
-  clientPromise.catch(() => { clientPromise = undefined; });
-  return clientPromise;
+/**
+ * Wraps load() so every call shares one client promise. A rejected load is forgotten so the next call retries;
+ * the reset handler is attached once per load, not on every call.
+ */
+export function cachedClient(load) {
+  let pending;
+  return () => {
+    if (!pending) {
+      const current = load();
+      pending = current;
+      current.catch(() => { if (pending === current) pending = undefined; });
+    }
+    return pending;
+  };
 }
+
+const defaultClient = cachedClient(() => loadApiConfig().then(config => {
+  if (!config) throw new ApiError('not_configured', 'Set RU7100_API_KEY_FILE (or RU7100_API_KEY_ID and RU7100_API_KEY_SECRET) to an agent API key for the TV app.', 0);
+  return createApiClient(config);
+}));
 
 if (isMain(import.meta.url)) {
   await createServer(defaultClient).connect(new StdioServerTransport());

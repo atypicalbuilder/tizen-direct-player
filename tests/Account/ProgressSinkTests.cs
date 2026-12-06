@@ -242,6 +242,47 @@ namespace Ru7100.Core.Tests.Account
         }
 
         [Fact]
+        public async Task SeekingBackStillSavesProgressEveryMinute()
+        {
+            var meta = Metas.Movie("tt9", "Nine");
+            var sink = new StremioProgressSink(Library(), () => clock);
+            await sink.PlaybackStartedAsync(meta, null, 0, CancellationToken.None);
+            await sink.ProgressAsync(meta, null, 1_200_000, 6_000_000, CancellationToken.None);   // saved at 20:00
+            Assert.Equal(1_200_000, (long)server.Items["tt9"]["state"]["timeOffset"]);
+            // The viewer seeks back to 5:00 and watches on: the save follows instead of waiting to pass 21:00 again.
+            await sink.ProgressAsync(meta, null, 300_000, 6_000_000, CancellationToken.None);
+            Assert.Equal(300_000, (long)server.Items["tt9"]["state"]["timeOffset"]);
+            await sink.ProgressAsync(meta, null, 330_000, 6_000_000, CancellationToken.None);   // < 60 s on: throttled
+            Assert.Equal(300_000, (long)server.Items["tt9"]["state"]["timeOffset"]);
+            await sink.ProgressAsync(meta, null, 360_000, 6_000_000, CancellationToken.None);
+            Assert.Equal(360_000, (long)server.Items["tt9"]["state"]["timeOffset"]);
+        }
+
+        [Fact]
+        public async Task TraktHeartbeatsContinueAfterSeekingBack()
+        {
+            var f = new TraktFixture();
+            var trakt = new TraktProgressSink(new TraktClient(f.Handler, f.Store, () => clock, "https://trakt.test"), f.Store, () => clock);
+            var meta = Metas.Movie("tt9", "Nine");
+            await trakt.PlaybackStartedAsync(meta, null, 0, CancellationToken.None);
+            await trakt.ProgressAsync(meta, null, 1_200_000, 6_000_000, CancellationToken.None);   // start at 20 %
+            await trakt.ProgressAsync(meta, null, 300_000, 6_000_000, CancellationToken.None);     // seek back: 5 %
+            Assert.Equal(new[] { "start", "start", "start" }, f.Actions);
+            Assert.Equal(5.0, (double)f.Scrobbles[2]["progress"]);
+        }
+
+        [Fact]
+        public async Task TraktEpisodeCacheDoesNotGrowPastItsLimit()
+        {
+            var f = new TraktFixture();
+            var client = new TraktClient(f.Handler, f.Store, () => clock, "https://trakt.test");
+            for (var e = 1; e <= TraktClient.EpisodeCacheLimit + 10; e++)
+                await client.ScrobbleAsync("start", new TraktScrobbleTarget { Type = MediaType.Series, ImdbId = "tt1", Title = "Show", Season = 1, Episode = e }, 0, CancellationToken.None);
+            Assert.True(client.CachedEpisodes <= TraktClient.EpisodeCacheLimit);
+            Assert.True(client.CachedEpisodes > 0);
+        }
+
+        [Fact]
         public void TraktPayloadMatchesOriginal()
         {
             var movie = TraktClient.BuildScrobblePayload(new TraktScrobbleTarget { Type = MediaType.Movie, ImdbId = "tt9", Title = "Nine" }, 33.33333, null, clock);

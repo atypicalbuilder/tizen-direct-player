@@ -68,6 +68,7 @@ namespace Ru7100.TvUi
         private readonly UiAnimator animator = new UiAnimator();
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Action exitApp;
+        private readonly Window window;
         private IntPtr timer;
         private int builtVersion = -1;
         private long lastShellTick;
@@ -83,12 +84,17 @@ namespace Ru7100.TvUi
         {
             Shell = new TvShell(services);
             this.exitApp = exitApp;
+            this.window = window;
+            Elementary.IsMirrored = false;
+            window.IsAutoMirroredMode = false;
+            window.IsMirroredMode = false;
             // Without a real trailer player the trailer view would only slide the rows away and show a sound hint
             // over still art, so trailers are off unless one is passed.
             TvUiDevFlags.Load(System.IO.Path.GetDirectoryName(posterCacheDirectory.TrimEnd('/')) ?? posterCacheDirectory);
             TrailersSupported = trailers != null;
             services.TrailerPlayback = TrailersSupported;
-            posters = new PosterCache(posterCacheDirectory, webp: false, migrateInBackground: true) { OnError = TvUiDiagnostics.DownloadFailed };
+            posters = PosterCache.ForTv(posterCacheDirectory);
+            posters.OnError = TvUiDiagnostics.DownloadFailed;
             painter = new ElmFramePainter(window, posters, trailers);
             // Fewer pictures reach the toolkit per frame while keys arrive or something glides (decodes land in renders).
             painter.Navigating = () => animator.IsAnimating || clock.ElapsedMilliseconds - lastKeyAt < RestBeforeBigFetchMs;
@@ -97,39 +103,44 @@ namespace Ru7100.TvUi
             {
                 // The video started or stopped showing, or a crossfade stepped: repaint the current frame (queued,
                 // never inside the paint that hid it) so the painter updates the hole for the video plane.
-                video.VideoChanged += () => EcoreMainloop.PostAndWakeUp(() =>
+                videoChanged = () => EcoreMainloop.PostAndWakeUp(() =>
                 {
+                    if (disposed) return;   // posted by the trailer's fade-out during shutdown
                     forcePaint = true;
                     Repaint();
                 });
+                video.VideoChanged += videoChanged;
             }
             services.LaunchTrace = line => Ru7100Probe.Program.Trace(line);
             services.FetchOffUiThread = true;
             try
             {
-                window.RenderPost += (_, __) =>
+                renderPost = (_, __) =>
                 {
                     Perf.Rendered();
                     if (!firstRenderTraced) { firstRenderTraced = true; Ru7100Probe.Program.Trace("ui: first render"); }
                     if (firstFramePainted && !introFrameRendered) { introFrameRendered = true; Ru7100Probe.Program.Trace("ui: first ui frame on screen"); }
                 };
+                window.RenderPost += renderPost;
             }
             catch (Exception error) { Ru7100Probe.Program.Trace("ui: no render-post event: " + error.Message); }
             Ru7100Probe.Program.Trace("ui: poster cache at " + posterCacheDirectory + " (migrated " + posters.Migrated + ", purged " + posters.Purged + " legacy files), elm scale " + Elementary.GetScale());
             // Rounded corners and smooth gradients as small generated images (ElmSharp has neither). The folder
             // name carries the generator version, so a new build never reuses files written by an older encoder.
-            AssetDirectory = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(posterCacheDirectory.TrimEnd('/')) ?? posterCacheDirectory, "ui-assets-v" + UiAssets.Version);
+            AssetDirectory = UiAssets.DirectoryIn(System.IO.Path.GetDirectoryName(posterCacheDirectory.TrimEnd('/')) ?? posterCacheDirectory);
             assets = new UiAssets(AssetDirectory);
             SeedShippedAssets(AssetDirectory);
             // Shape, glyph and shadow images are generated off the UI thread at launch, so the first focus ring,
             // pop-out card or sheet never renders a PNG in the middle of navigation.
             var warm = assets;
-            System.Threading.Tasks.Task.Run(() => { try { warm.Prewarm(); } catch (Exception) { /* generated on demand instead */ } });
+            var prewarm = System.Threading.Tasks.Task.Run(() => { try { warm.Prewarm(); } catch (Exception) { /* generated on demand instead */ } });
             // The launch intro starts (with its sound) only once the logo parts exist, so its first frame is the first
             // thing you see and hear together; Prewarm makes them first.
             // ...and only after the first frame has actually reached the screen (the first render after Start takes
             // ~0.5 s on the TV): the timeline and sound then start with the picture, not before it.
-            services.LaunchIntroReady = () => introFrameRendered && UiGlyphs.Names.Where(UiGlyphs.IsLogo).All(warm.HasGlyph);
+            // The glow too (882 × 882, not shipped): it is drawn from the first beat. A prewarm that finished without it
+            // (a failed write) lets the intro start anyway, and LaunchIntro.GiveUpMs still bounds the wait.
+            services.LaunchIntroReady = () => introFrameRendered && (warm.IntroAssetsReady || prewarm.IsCompleted);
             // The logo flies into Home once the art Home is showing has been decoded (Home itself needs its first row,
             // HomeViewModel.ReadyForReveal), so the flight has the frames to itself without waiting for every row.
             // Strict: Home has been painted under the cover (more than the intro's ~10 nodes), its images are decoded,
@@ -308,6 +319,8 @@ namespace Ru7100.TvUi
 
         public void Repaint()
         {
+            if (disposed)
+                return;   // anything posted to the main loop before Dispose (image hand-over, dispatcher work)
             if (!firstFrameTraced)
             {
                 firstFrameTraced = true;
@@ -503,8 +516,20 @@ namespace Ru7100.TvUi
                 return report;
             });
 
+        private bool disposed;
+        private Action videoChanged;
+        private EventHandler renderPost;
+
         public void Dispose()
         {
+            if (disposed)
+                return;
+            disposed = true;
+            if (videoChanged != null && Trailers is Ru7100Probe.Trailer.TizenTrailerPlayer video)
+                video.VideoChanged -= videoChanged;
+            if (renderPost != null)
+                window.RenderPost -= renderPost;
+            EcoreDispatcher.Hold = null;
             if (timer != IntPtr.Zero)
                 EcoreMainloop.RemoveTimer(timer);
             timer = IntPtr.Zero;

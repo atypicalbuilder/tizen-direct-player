@@ -103,7 +103,10 @@ namespace Ru7100.Core.App
             if (platform.Progress != null)
                 Progress = platform.Progress;
             else if (StremioLibrary != null)
-                Progress = new CompositeProgressSink(new StremioProgressSink(StremioLibrary, now), new TraktProgressSink(new TraktClient(platform.Http, Store, now), Store, now));
+            {
+                Trakt = new TraktProgressSink(new TraktClient(platform.Http, Store, now), Store, now);
+                Progress = new CompositeProgressSink(new StremioProgressSink(StremioLibrary, now), Trakt);
+            }
 
             // ---- recommendations and feedback ----
             Recommendations = new KeyValueRecommendationsStore(Store, now);
@@ -161,7 +164,8 @@ namespace Ru7100.Core.App
                 if (Http == null) owned.Add(discoveryHttp);
                 DiscoveryEngine = new Ru7100.Core.Discovery.DiscoveryEngine(new Ru7100.Core.Discovery.CinemetaDiscoveryCatalog(discoveryHttp), Store, Recommendations,
                     Ru7100.Core.Discovery.AppDiscoveryInputs.Create(Recommendations, platform.DiscoveryReadsLibrary ? Library : null, Store, Sources, Addons), now, null, Log);
-                DiscoveryEngine.Busy = () => Session.GetStatus().Active;
+                // Busy from the moment a play is resolving or starting (and through recovery), not only once it plays.
+                DiscoveryEngine.Busy = () => PlaybackMapping.IsSessionActive(Session.GetStatus(), now());
                 DiscoveryEngine.Sources.Add(Ru7100.Core.Discovery.AddonCatalogSource.KitsuAnime(discoveryHttp));
                 DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.TvMazeShowUpdates(discoveryHttp));
                 DiscoveryEngine.Sources.Add(new Ru7100.Core.Discovery.TmdbSource(token => Ru7100.Core.Discovery.DiscoveryApiKeys.LoadAsync(Store, token), platform.Http));
@@ -181,6 +185,7 @@ namespace Ru7100.Core.App
                 Store = Store,
                 Recommendations = Recommendations,
                 Clock = now,
+                RecommendationsChanged = () => Ui.NotifyRecommendationsChanged(),
             });
             // Preview (trailer) settings: read with no arguments, change with autoplay and/or sound.
             Router.Register(new ApiCommand("ui.previews", new[] { ApiScopes.Playback }, new[] { "autoplay", "sound" },
@@ -237,6 +242,8 @@ namespace Ru7100.Core.App
         public StremioLibrary StremioLibrary { get; }
         public FeedbackLibrary Library { get; }
         public IProgressSink Progress { get; }
+        /// Trakt scrobbles (null when the host passes its own progress sink).
+        public TraktProgressSink Trakt { get; }
         public KeyValueRecommendationsStore Recommendations { get; }
         public FeedbackRecorder Feedback { get; }
         /// The TV's own recommendation engine and its schedule; null with fake catalogs (tests) or when disabled.
@@ -271,6 +278,8 @@ namespace Ru7100.Core.App
                     await Step("library", () => StremioLibrary.InitializeAsync(token)).ConfigureAwait(false);
                     _ = Step("library sync", () => StremioLibrary.FlushAsync(CancellationToken.None));
                 }
+                // Scrobbles queued while offline (a session's final "stop" above all) go out now, not at the next play.
+                if (Trakt != null) _ = Step("trakt sync", () => Trakt.FlushAsync(CancellationToken.None));
             }
             await Task.WhenAll(
                 Step("settings", () => Settings.LoadAsync(token)),

@@ -21,9 +21,15 @@ namespace Ru7100.Core.Discovery
         private readonly Dictionary<string, Candidate> pool;
         private readonly Func<string, string, CancellationToken, Task<TitleFacts>> factsFor;
 
+        private readonly Func<bool> busy;
+        private readonly TimeSpan busyPoll;
+
         internal DiscoveryContext(TasteProfile profile, DiscoverySettings settings, DateTimeOffset now, Dictionary<string, Candidate> pool,
-            Func<string, string, CancellationToken, Task<TitleFacts>> factsFor, IKeyValueStore store, bool hasLibrary)
+            Func<string, string, CancellationToken, Task<TitleFacts>> factsFor, IKeyValueStore store, bool hasLibrary,
+            Func<bool> busy = null, TimeSpan busyPoll = default(TimeSpan))
         {
+            this.busy = busy;
+            this.busyPoll = busyPoll > TimeSpan.Zero ? busyPoll : TimeSpan.FromSeconds(2);
             Profile = profile;
             Settings = settings;
             Now = now;
@@ -54,8 +60,18 @@ namespace Ru7100.Core.Discovery
             }
         }
 
-        /// Cinemeta facts for an IMDb id (cached two weeks), or null.
-        public Task<TitleFacts> FactsAsync(string type, string id, CancellationToken token) => factsFor(type, id, token);
+        /// Cinemeta facts for an IMDb id (cached two weeks), or null. Waits while playback starts or runs.
+        public async Task<TitleFacts> FactsAsync(string type, string id, CancellationToken token)
+        {
+            await WaitIfBusyAsync(token).ConfigureAwait(false);
+            return await factsFor(type, id, token).ConfigureAwait(false);
+        }
+
+        /// Sources call this before each request: a refresh never competes with a playback start for the network.
+        public async Task WaitIfBusyAsync(CancellationToken token)
+        {
+            while (busy != null && busy()) await Task.Delay(busyPoll, token).ConfigureAwait(false);
+        }
 
         /// Share of the viewer's positive taste that is anime (0..1).
         public double AnimeShare()
@@ -137,6 +153,7 @@ namespace Ru7100.Core.Discovery
             foreach (var catalog in catalogs)
             {
                 JObject json;
+                await ctx.WaitIfBusyAsync(token).ConfigureAwait(false);
                 try { json = await http.GetJsonAsync(catalog.BaseUrl.TrimEnd('/') + "/catalog/" + Uri.EscapeDataString(catalog.Type) + "/" + Uri.EscapeDataString(catalog.Id) + ".json", token).ConfigureAwait(false); }
                 catch (Exception e) when (!token.IsCancellationRequested) { ctx.Errors.Add(Name + "/" + catalog.Id + ": " + e.Message); continue; }
                 var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -166,11 +183,14 @@ namespace Ru7100.Core.Discovery
         public const string BaseUrl = "https://api.tvmaze.com";
         private readonly AddonHttp http;
         private readonly string baseUrl;
+        private readonly Func<TimeSpan, CancellationToken, Task> delay;
+        private readonly Queue<DateTime> calls = new Queue<DateTime>();   // recent request times (monotonic UTC)
 
-        public TvMazeShowUpdates(AddonHttp http, string baseUrl = BaseUrl)
+        public TvMazeShowUpdates(AddonHttp http, string baseUrl = BaseUrl, Func<TimeSpan, CancellationToken, Task> delay = null)
         {
             this.http = http ?? throw new ArgumentNullException(nameof(http));
             this.baseUrl = baseUrl.TrimEnd('/');
+            this.delay = delay ?? Task.Delay;
         }
 
         public string Name => "tvmaze";
@@ -178,6 +198,14 @@ namespace Ru7100.Core.Discovery
         public int AheadDays { get; set; } = 60;
         public int OutDays { get; set; } = 60;
         public static readonly TimeSpan Fresh = TimeSpan.FromHours(12);
+        /// A show TVmaze does not know is asked about again after this long.
+        public static readonly TimeSpan MissFresh = TimeSpan.FromDays(7);
+        /// Entries for shows the viewer no longer follows are kept this long, and at most MaxCached entries in all.
+        public static readonly TimeSpan KeepUnfollowed = TimeSpan.FromDays(30);
+        public int MaxCached { get; set; } = 200;
+        /// TVmaze allows about 20 calls per 10 s; requests are spaced to stay under this.
+        public int MaxCallsPerWindow { get; set; } = 18;
+        public static readonly TimeSpan CallWindow = TimeSpan.FromSeconds(10);
 
         public sealed class Episode
         {
@@ -206,25 +234,39 @@ namespace Ru7100.Core.Discovery
             var cache = await StoreJson.ReadAsync<Dictionary<string, ShowInfo>>(ctx.Store, DiscoveryKeys.TvMaze, token).ConfigureAwait(false)
                 ?? new Dictionary<string, ShowInfo>(StringComparer.Ordinal);
             var failures = 0;
-            foreach (var show in shows)   // one at a time: TVmaze allows about 20 calls per 10 s
+            var changed = false;
+            foreach (var show in shows)   // one at a time, spaced under TVmaze's rate limit
             {
-                if (cache.TryGetValue(show.Id, out var known) && ctx.Now - known.At < Fresh) continue;
+                if (cache.TryGetValue(show.Id, out var known) && ctx.Now - known.At < (known.TvMazeId > 0 ? Fresh : MissFresh)) continue;
                 try
                 {
-                    var info = await FetchAsync(show.Id, known?.TvMazeId ?? 0, ctx.Now, token).ConfigureAwait(false);
-                    if (info != null) cache[show.Id] = info;
+                    await ctx.WaitIfBusyAsync(token).ConfigureAwait(false);
+                    var info = await FetchAsync(show.Id, known != null && known.TvMazeId > 0 ? known.TvMazeId : 0, ctx.Now, token).ConfigureAwait(false);
+                    cache[show.Id] = info ?? Miss(ctx.Now);   // a show TVmaze does not have is remembered, not asked every run
+                    changed = true;
+                }
+                catch (AddonRequestException e) when (e.StatusCode == 404 && !token.IsCancellationRequested)
+                {
+                    cache[show.Id] = Miss(ctx.Now);
+                    changed = true;
+                }
+                catch (AddonRequestException e) when (e.StatusCode == 429 && !token.IsCancellationRequested)
+                {
+                    failures++;
+                    break;   // rate limited even after retries: the rest waits for the next run
                 }
                 catch (Exception) when (!token.IsCancellationRequested) { failures++; }
             }
             if (failures > 0) ctx.Errors.Add("tvmaze: " + failures + " lookups failed");
-            await StoreJson.WriteAsync(ctx.Store, DiscoveryKeys.TvMaze, cache, token).ConfigureAwait(false);
+            changed |= Prune(cache, new HashSet<string>(shows.Select(x => x.Id), StringComparer.Ordinal), ctx.Now);
+            if (changed) await StoreJson.WriteAsync(ctx.Store, DiscoveryKeys.TvMaze, cache, token).ConfigureAwait(false);
 
             var today = ctx.Now.UtcDateTime.Date;
             var outNow = new List<(DateTime Date, RecommendationItem Item)>();
             var coming = new List<(DateTime Date, RecommendationItem Item)>();
             foreach (var show in shows)
             {
-                if (!cache.TryGetValue(show.Id, out var info)) continue;
+                if (!cache.TryGetValue(show.Id, out var info) || info.TvMazeId <= 0) continue;
                 var facts = ctx.Profile.Meta[show.Id];
                 var seen = show.LastSeason;
                 var prev = info.Previous;
@@ -259,15 +301,44 @@ namespace Ru7100.Core.Discovery
             Id = facts.Id, Type = TitleTypes.Series, Name = facts.Name, Poster = facts.Poster, Reason = reason.Text, ReasonKey = reason.Key, ReasonArgs = reason.Args, Score = 1,
         };
 
+        private static ShowInfo Miss(DateTimeOffset now) => new ShowInfo { TvMazeId = -1, At = now };
+
+        /// Drops entries for shows no longer followed once they are old, then the oldest beyond MaxCached.
+        private bool Prune(Dictionary<string, ShowInfo> cache, HashSet<string> followed, DateTimeOffset now)
+        {
+            var drop = cache.Where(p => !followed.Contains(p.Key) && (p.Value == null || now - p.Value.At > KeepUnfollowed)).Select(p => p.Key).ToList();
+            var excess = cache.Count - drop.Count - Math.Max(MaxCached, followed.Count);
+            if (excess > 0)
+                drop.AddRange(cache.Where(p => !followed.Contains(p.Key) && !drop.Contains(p.Key)).OrderBy(p => p.Value.At).Take(excess).Select(p => p.Key));
+            foreach (var key in drop) cache.Remove(key);
+            return drop.Count > 0;
+        }
+
+        /// Waits as needed so no more than MaxCallsPerWindow requests go out in any CallWindow.
+        private async Task<JObject> GetAsync(string url, CancellationToken token)
+        {
+            var max = Math.Max(1, MaxCallsPerWindow);
+            var at = DateTime.UtcNow;
+            while (calls.Count > 0 && at - calls.Peek() >= CallWindow) calls.Dequeue();
+            if (calls.Count >= max)
+            {
+                var wait = calls.Peek() + CallWindow - at;
+                if (wait > TimeSpan.Zero) await delay(wait, token).ConfigureAwait(false);
+                calls.Dequeue();
+            }
+            calls.Enqueue(DateTime.UtcNow);
+            return await http.GetJsonAsync(url, token).ConfigureAwait(false);
+        }
+
         private async Task<ShowInfo> FetchAsync(string imdbId, int tvMazeId, DateTimeOffset now, CancellationToken token)
         {
             if (tvMazeId <= 0)
             {
-                var found = await http.GetJsonAsync(baseUrl + "/lookup/shows?imdb=" + Uri.EscapeDataString(imdbId), token).ConfigureAwait(false);
+                var found = await GetAsync(baseUrl + "/lookup/shows?imdb=" + Uri.EscapeDataString(imdbId), token).ConfigureAwait(false);
                 tvMazeId = (int?)found?["id"] ?? 0;
                 if (tvMazeId <= 0) return null;
             }
-            var show = await http.GetJsonAsync(baseUrl + "/shows/" + tvMazeId.ToString(CultureInfo.InvariantCulture) + "?embed[]=nextepisode&embed[]=previousepisode", token).ConfigureAwait(false);
+            var show = await GetAsync(baseUrl + "/shows/" + tvMazeId.ToString(CultureInfo.InvariantCulture) + "?embed[]=nextepisode&embed[]=previousepisode", token).ConfigureAwait(false);
             if (show == null) return null;
             return new ShowInfo
             {
@@ -309,6 +380,8 @@ namespace Ru7100.Core.Discovery
         public int Seeds { get; set; } = 6;
         public int PerSeed { get; set; } = 12;
         public int MaxIdLookups { get; set; } = 120;
+        /// TMDB-to-IMDb ids kept in the store; past this the ones this run did not use go, oldest first.
+        public int MaxCachedIds { get; set; } = 2000;
 
         public async Task CollectAsync(DiscoveryContext ctx, CancellationToken token)
         {
@@ -317,11 +390,14 @@ namespace Ru7100.Core.Discovery
             var ids = await StoreJson.ReadAsync<Dictionary<string, string>>(ctx.Store, DiscoveryKeys.TmdbIds, token).ConfigureAwait(false)
                 ?? new Dictionary<string, string>(StringComparer.Ordinal);   // "tv:1396" -> "tt0903747", "" when TMDB has none
             var lookups = 0;
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            var changed = false;
             using (var client = handler == null ? new HttpClient() : new HttpClient(handler, disposeHandler: false))
             {
                 client.Timeout = TimeSpan.FromSeconds(20);
                 async Task<JObject> Get(string path, string query = null)
                 {
+                    await ctx.WaitIfBusyAsync(token).ConfigureAwait(false);
                     var url = api + "/" + path + "?" + (query != null ? query + "&" : "") + (string.IsNullOrWhiteSpace(k.TmdbApiKey) ? "" : "api_key=" + Uri.EscapeDataString(k.TmdbApiKey.Trim()));
                     using (var request = new HttpRequestMessage(HttpMethod.Get, url.TrimEnd('&', '?')))
                     {
@@ -337,12 +413,14 @@ namespace Ru7100.Core.Discovery
                 async Task<string> ImdbFor(string kind, string tmdbId)
                 {
                     var key = kind + ":" + tmdbId;
+                    used.Add(key);
                     if (ids.TryGetValue(key, out var known)) return known.Length > 0 ? known : null;
                     if (lookups >= MaxIdLookups) return null;
                     lookups++;
                     var external = await Get(kind + "/" + tmdbId + "/external_ids").ConfigureAwait(false);
                     var imdb = (string)external["imdb_id"];
                     ids[key] = CinemetaFacts.IsImdbId(imdb) ? imdb : "";
+                    changed = true;
                     return ids[key].Length > 0 ? imdb : null;
                 }
 
@@ -373,7 +451,9 @@ namespace Ru7100.Core.Discovery
                         var hit = (found[kind == "tv" ? "tv_results" : "movie_results"] as JArray)?.FirstOrDefault();
                         var tmdbId = (string)hit?["id"];
                         if (tmdbId == null) continue;
-                        ids[kind + ":" + tmdbId] = seed.Id;
+                        var seedKey = kind + ":" + tmdbId;
+                        used.Add(seedKey);
+                        if (!ids.TryGetValue(seedKey, out var mapped) || mapped != seed.Id) { ids[seedKey] = seed.Id; changed = true; }
                         var related = await Get(kind + "/" + tmdbId + "/recommendations").ConfigureAwait(false);
                         var results = new JArray((related["results"] as JArray ?? new JArray()).Take(PerSeed));
                         await AddResults(results, kind, "tmdb:related", (c, rank) => c.LinkSeed(seed.Id, Math.Max(0.5, 0.95 - rank * 0.03))).ConfigureAwait(false);
@@ -381,7 +461,14 @@ namespace Ru7100.Core.Discovery
                 }
                 catch (Exception e) when (!token.IsCancellationRequested) { ctx.Errors.Add("tmdb: " + e.Message); }
             }
-            await StoreJson.WriteAsync(ctx.Store, DiscoveryKeys.TmdbIds, ids, token).ConfigureAwait(false);
+            var excess = ids.Count - Math.Max(MaxCachedIds, used.Count);
+            if (excess > 0)
+            {
+                // Stored in insertion order: the oldest entries this run did not touch go first.
+                foreach (var key in ids.Keys.Where(k => !used.Contains(k)).Take(excess).ToList()) ids.Remove(key);
+                changed = true;
+            }
+            if (changed) await StoreJson.WriteAsync(ctx.Store, DiscoveryKeys.TmdbIds, ids, token).ConfigureAwait(false);
         }
     }
 }

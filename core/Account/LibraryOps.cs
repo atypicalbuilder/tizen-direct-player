@@ -117,11 +117,12 @@ namespace Ru7100.Core.Account
             string type = (string)snapshot["type"];
             if (existing == null && type == null) return null;   // id-only change for an item we cannot create
             // Newer wins: a write made before the title last changed (on another device, or later on this TV) must not
-            // rewind its position when it is replayed. A position-only write is dropped; an older watched mark or
-            // completion still adds the mark but leaves the position (and "up next") as it is.
+            // undo that change when it is replayed. Position saves, library adds and removes, notification switches and
+            // unwatch marks are dropped; an older watched mark or completion still adds the mark but leaves the position
+            // (and "up next") and whether the title is in the library as they are.
             long existingMs = existing != null ? IsoTime.EpochMs(existing["_mtime"]) : 0;
             bool stale = existing != null && existingMs > at.ToUnixTimeMilliseconds();
-            if (stale && (kind == Started || kind == Progress))
+            if (stale && !AddsAMark(op))
                 return null;
             // _mtime never moves back: an older add or watched mark leaves the newer time, so a later replayed
             // position still compares against it.
@@ -130,6 +131,7 @@ namespace Ru7100.Core.Account
             {
                 var state = LibraryRules.State(item);
                 var position = stale ? PositionFields.ToDictionary(f => f, f => state[f]?.DeepClone()) : null;
+                var membership = stale ? MembershipFields.ToDictionary(f => f, f => existing[f]?.DeepClone()) : null;
                 switch (kind)
                 {
                     case Add:
@@ -162,11 +164,25 @@ namespace Ru7100.Core.Account
                 if (position != null)
                     foreach (var field in position)
                         if (field.Value != null) state[field.Key] = field.Value; else state.Remove(field.Key);
+                if (membership != null)
+                    foreach (var field in membership)
+                        if (field.Value != null) item[field.Key] = field.Value; else item.Remove(field.Key);
             }, stamp);   // when the change happened, not when it synced, so the newer-wins check holds
+        }
+
+        /// Writes that still apply to a newer copy of the title: marking an episode or movie watched (or completing it).
+        static bool AddsAMark(JObject op)
+        {
+            var kind = (string)op["kind"];
+            if (kind == Completed) return true;
+            return kind == Watched && op["watched"]?.Type == JTokenType.Boolean && (bool)op["watched"];
         }
 
         /// The parts of a library item's state that say where the viewer is (Stremio's names).
         static readonly string[] PositionFields = { "video_id", "timeOffset", "timeWatched", "overallTimeWatched", "duration" };
+
+        /// Whether the title is in the library (Upsert would otherwise put a title removed later back).
+        static readonly string[] MembershipFields = { "removed", "temp" };
 
         /// Consecutive progress saves for the same title and video collapse into the newest one.
         public static bool CanReplace(JObject previous, JObject next)

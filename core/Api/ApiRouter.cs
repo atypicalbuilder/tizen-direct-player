@@ -20,6 +20,8 @@ namespace Ru7100.Core.Api
         public IKeyValueStore Store { get; set; }          // new-episode alerts
         public IRecommendationsStore Recommendations { get; set; }
         public Func<DateTimeOffset> Clock { get; set; }
+        /// Called after recommendations.set stores a new feed, so the TV's rows show it at once.
+        public Action RecommendationsChanged { get; set; }
     }
 
     public sealed class ApiResponse
@@ -310,11 +312,18 @@ namespace Ru7100.Core.Api
             });
             Add("account.link_complete", AdminOnly, new[] { "code" }, async (a, t) =>
             {
-                var code = a.OptionalString("code") ?? PendingCode()
-                    ?? throw ApiException.Missing("code", "No pending Stremio link code. Call account link_begin first.");
-                if (await Account.CompleteLinkAsync(code, t).ConfigureAwait(false))
+                // No code and none begun here: the account's own pending link (begun on the TV's sign-in screen, or
+                // before a restart) is used.
+                var code = a.OptionalString("code") ?? PendingCode();
+                bool linked;
+                try { linked = await Account.CompleteLinkAsync(code, t).ConfigureAwait(false); }
+                catch (InvalidOperationException) when (code == null)
                 {
-                    lock (linkLock) if (pendingLinkCode == code) pendingLinkCode = null;
+                    throw ApiException.Missing("code", "No pending Stremio link code. Call account link_begin first.");
+                }
+                if (linked)
+                {
+                    lock (linkLock) if (code == null || pendingLinkCode == code) pendingLinkCode = null;
                     return new { authenticated = true };
                 }
                 return new { authenticated = false, pending = true, code, message = "Approve the device link, then try again. Start a new link if it expired." };
@@ -335,6 +344,7 @@ namespace Ru7100.Core.Api
                 if (source != null && source.Length > 120) throw ApiException.Invalid("source may be at most 120 characters");
                 var expected = ReadSequence(a, "expectedVersion");
                 var stored = await RecommendationStore.ReplaceAsync(new RecommendationSnapshot { GeneratedAt = generatedAt, Source = source, Rows = rows }, expected, t).ConfigureAwait(false);
+                try { services.RecommendationsChanged?.Invoke(); } catch (Exception) { }   // the feed is stored; a UI hiccup does not fail the push
                 return new
                 {
                     ok = true,
@@ -347,7 +357,15 @@ namespace Ru7100.Core.Api
             Add("recommendations.get", RecommendationsOnly, None, async (a, t) =>
                 await RecommendationStore.GetAsync(t).ConfigureAwait(false));
             Add("recommendations.feedback.list", RecommendationsOnly, new[] { "afterSequence", "limit" }, async (a, t) =>
-                await RecommendationStore.ListFeedbackAsync(ReadSequence(a, "afterSequence"), a.OptionalInt("limit", 1, 1000) ?? 200, t).ConfigureAwait(false));
+            {
+                var after = ReadSequence(a, "afterSequence");
+                var limit = a.OptionalInt("limit", 1, 1000) ?? 200;
+                var page = await RecommendationStore.ListFeedbackAsync(after, limit, t).ConfigureAwait(false);
+                // The store keeps acknowledged events for the TV's own discovery; a reader never gets them again.
+                if (after.HasValue && after.Value < page.AckedSequence)
+                    page = await RecommendationStore.ListFeedbackAsync(page.AckedSequence, limit, t).ConfigureAwait(false);
+                return page;
+            });
             Add("recommendations.feedback.ack", RecommendationsOnly, new[] { "sequence" }, async (a, t) =>
             {
                 var sequence = ReadSequence(a, "sequence") ?? throw ApiException.Missing("sequence");

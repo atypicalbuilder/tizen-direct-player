@@ -28,6 +28,8 @@ namespace Ru7100.Core.Trailers
     {
         private const string Endpoint = "https://graphql.imdb.com/";
         private static readonly TimeSpan CacheFor = TimeSpan.FromMinutes(20);   // playback URLs carry an expiry
+        /// Every focused title adds an entry; a TV left browsing for days must not keep them all.
+        internal const int MaxCached = 64;
         private readonly HttpClient http;
         private readonly Func<DateTime> utcNow;
         private readonly Dictionary<string, (DateTime at, ImdbTrailer trailer)> cache = new Dictionary<string, (DateTime, ImdbTrailer)>();
@@ -59,10 +61,25 @@ namespace Ru7100.Core.Trailers
                     response.EnsureSuccessStatusCode();
                     var trailer = Pick(titleId, JObject.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false)));
                     lock (cache)
-                        cache[titleId] = (utcNow(), trailer);
+                    {
+                        var now = utcNow();
+                        cache[titleId] = (now, trailer);
+                        if (cache.Count > MaxCached)
+                            Prune(now);
+                    }
                     return trailer;
                 }
             }
+        }
+
+        /// Must hold the cache. Drops expired entries, then the oldest, down to MaxCached.
+        private void Prune(DateTime now)
+        {
+            foreach (var expired in cache.Where(p => now - p.Value.at >= CacheFor).Select(p => p.Key).ToList())
+                cache.Remove(expired);
+            if (cache.Count > MaxCached)
+                foreach (var oldest in cache.OrderBy(p => p.Value.at).Take(cache.Count - MaxCached).Select(p => p.Key).ToList())
+                    cache.Remove(oldest);
         }
 
         /// Prefers videos typed as trailers (then any), 45-200 s long, with the highest MP4 definition; HLS when no MP4.

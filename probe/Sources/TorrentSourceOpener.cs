@@ -345,7 +345,12 @@ namespace Ru7100Probe
             lock (prefetchLeases)
                 if (prefetchLeases.TryGetValue(hash, out prefetched))
                     prefetchLeases.Remove(hash);
-            prefetched?.TakeOver();   // this open holds its own lease now, and drives the torrent from here
+            // This open holds its own lease now, and drives the torrent from here. A prefetch of another file of the same
+            // torrent (a season pack's next episode) is let go instead: it undoes its own edges and priorities.
+            if (prefetched != null && prefetched.FileIndex == candidate.FileIndex)
+                prefetched.TakeOver();
+            else
+                prefetched?.End();
             var reporting = CancellationTokenSource.CreateLinkedTokenSource(token);
             try
             {
@@ -385,6 +390,9 @@ namespace Ru7100Probe
                     // MonoTorrent allows one live stream per torrent: the newest open takes it over (a season pack's
                     // next episode, or a re-open of the same hash). The previous holder's server stops serving.
                     entry.ActiveOwner?.Preempt();
+                    // The buffer-full cap is lifted only by the previous stream's monitor on its way out (and nowhere when
+                    // that update failed): the prebuffer below must never wait at 1 KB/s behind it.
+                    await LiftThrottleAsync(manager, entry.ThrottleGate, Log).ConfigureAwait(false);
                     Stream stream = null;
                     TorrentMediaServer server;
                     OpenedTorrent opened = null;
@@ -437,6 +445,22 @@ namespace Ru7100Probe
             }
         }
 
+        /// Removes a buffer-full download cap (OpenedTorrent.SetThrottleAsync) left on a torrent no stream drives any more.
+        internal static async Task LiftThrottleAsync(TorrentManager manager, SemaphoreSlim throttleGate, Action<string> log)
+        {
+            await throttleGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                if (manager.Settings.MaximumDownloadRate != 1024)
+                    return;
+                var builder = new TorrentSettingsBuilder(manager.Settings) { MaximumDownloadRate = 0 };
+                await manager.UpdateSettingsAsync(builder.ToSettings()).ConfigureAwait(false);
+                log?.Invoke("buffer-full cap left from the previous stream lifted");
+            }
+            catch (Exception error) { log?.Invoke("throttle: " + error.Message); }
+            finally { throttleGate.Release(); }
+        }
+
         /// Waits for magnet metadata within MetadataBudget; gives up early on a dead swarm (DeadSwarmAfter).
         private async Task WaitForMetadataAsync(TorrentManager manager, string hash, CancellationToken token)
         {
@@ -483,6 +507,9 @@ namespace Ru7100Probe
 
         private sealed class PrefetchLease
         {
+            public PrefetchLease(int? fileIndex) => FileIndex = fileIndex;
+            /// The candidate's file index: a season pack holds several episodes under one hash.
+            public readonly int? FileIndex;
             private readonly CancellationTokenSource ended = new CancellationTokenSource();
             /// Ends when the prefetch is let go of, replaced, expired or taken over.
             public CancellationToken Ended => ended.Token;
@@ -504,7 +531,8 @@ namespace Ru7100Probe
             if (string.IsNullOrEmpty(hash))
                 return false;
             lock (prefetchLeases)
-                return prefetchLeases.TryGetValue(hash, out var lease) && lease.Ready && !lease.Ended.IsCancellationRequested;
+                return prefetchLeases.TryGetValue(hash, out var lease) && lease.FileIndex == candidate.FileIndex && lease.Ready
+                    && !lease.Ended.IsCancellationRequested;
         }
 
         /// Fetches what the next start needs before it is asked for: the torrent's metadata, then the head
@@ -523,13 +551,18 @@ namespace Ru7100Probe
             var hash = candidate.InfoHash.Trim().ToLowerInvariant();
             var timer = System.Diagnostics.Stopwatch.StartNew();
             ReleasePrefetches(except: hash);
-            PrefetchLease lease;
+            PrefetchLease lease, stale = null;
             lock (prefetchLeases)
             {
-                if (prefetchLeases.ContainsKey(hash))
-                    return "already prefetched";
-                prefetchLeases[hash] = lease = new PrefetchLease();
+                if (prefetchLeases.TryGetValue(hash, out var existing))
+                {
+                    if (existing.FileIndex == candidate.FileIndex)
+                        return "already prefetched";
+                    stale = existing;   // another episode of the same pack: this one replaces it
+                }
+                prefetchLeases[hash] = lease = new PrefetchLease(candidate.FileIndex);
             }
+            stale?.End();
             Entry entry;
             try { entry = await AcquireAsync(hash, candidate.Trackers, token).ConfigureAwait(false); }
             catch
@@ -1151,6 +1184,9 @@ namespace Ru7100Probe
             }
         }
 
+        /// Tests: runs between choosing an idle torrent and releasing its cache.
+        internal Action<string> BeforeReclaim { get; set; }
+
         /// Frees the cache memory of idle (unleased, paused or stopped) torrents, oldest first, while all caches together
         /// hold more than AggregateCacheBytes. Their pieces are forgotten (downloaded again if re-opened); the torrents
         /// stay registered for their linger. Also called on low memory.
@@ -1174,10 +1210,21 @@ namespace Ru7100Probe
                 {
                     if (total - freed <= budget)
                         break;
-                    var bytes = entry.Cache.AllocatedBytes;
-                    if (bytes == 0)
-                        continue;
-                    entry.Cache.Release();
+                    BeforeReclaim?.Invoke(entry.Hash);
+                    long bytes;
+                    // Checked again and released under the entry's lock: AcquireAsync takes its lease under the same lock
+                    // and then restarts the torrent, so a lease taken since the selection above keeps its cache (its new
+                    // stream's pieces would otherwise be dropped from under it).
+                    lock (entry)
+                    {
+                        if (entry.Leases > 0 || entry.Removing || entry.Opening > 0
+                            || !(entry.Manager.State == TorrentState.Paused || entry.Manager.State == TorrentState.Stopped))
+                            continue;
+                        bytes = entry.Cache.AllocatedBytes;
+                        if (bytes == 0)
+                            continue;
+                        entry.Cache.Release();
+                    }
                     freed += bytes;
                     Log($"cache memory: released {bytes / (1024 * 1024)} MB of idle {entry.Hash} ({why}); caches now {(total - freed) / (1024 * 1024)} MB");
                 }
@@ -1251,10 +1298,15 @@ namespace Ru7100Probe
         private void Closed(OpenedTorrent opened)
         {
             var entry = opened.Entry;
-            // The last opened source to close is the one that was played (race losers close as soon as the race ends).
-            var previous = Interlocked.Exchange(ref keptHash, entry.Hash);
-            if (previous != null && previous != entry.Hash && !disposed)
-                _ = DropKeptAsync(previous);
+            // The last source the player read from is the one that was played. Race losers, late winners the race
+            // discards and sources the session never committed close without serving a range: they must not take the
+            // kept slot, or their linger pauses them (RAM cache and peers held) instead of stopping them.
+            if (opened.Served)
+            {
+                var previous = Interlocked.Exchange(ref keptHash, entry.Hash);
+                if (previous != null && previous != entry.Hash && !disposed)
+                    _ = DropKeptAsync(previous);
+            }
             lock (entry)
             {
                 if (entry.ActiveOwner == opened)
@@ -1649,6 +1701,9 @@ namespace Ru7100Probe
             private readonly Stream stream;
             private int closed;
             private int stopped;
+            private int served;
+            /// The player requested a range: this source was played, not just opened.
+            public bool Served => Volatile.Read(ref served) == 1;
 
             private readonly CancellationTokenSource monitor = new CancellationTokenSource();
             private bool Throttled => Entry.DownloadPaused;
@@ -1771,6 +1826,7 @@ namespace Ru7100Probe
             /// range starts on a piece that is not there.
             public void OnRange(long position, bool cached)
             {
+                Volatile.Write(ref served, 1);
                 var cache = Entry.Cache;
                 if (cache != null)
                     cache.ReadPosition = File.OffsetInTorrent + position;

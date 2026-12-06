@@ -59,7 +59,7 @@ namespace Ru7100.Core.Account.Trakt
                 Track(meta, video, positionMs, durationMs);
                 bool resumed = paused;
                 paused = false;
-                if (!resumed && positionMs - lastSentMs < StartResendIntervalMs) return Task.CompletedTask;
+                if (!resumed && Math.Abs(positionMs - lastSentMs) < StartResendIntervalMs) return Task.CompletedTask;   // a seek back re-sends too
                 lastSentMs = positionMs;
                 progress = Percent();
             }

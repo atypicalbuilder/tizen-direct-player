@@ -405,7 +405,9 @@ namespace Ru7100.Core.Ui
                 }
                 Animate(f, start, UiEnter.Fade, 200);
             }
-            else if (rows.Count <= 1)
+            // Under the menu (or a service page's header) until the first row arrives. The menu row always exists, so
+            // this used to hang off its absence and never showed.
+            if (shelves.Count == 0 && vm.Intro == null && vm.LoadingRows)
                 Line(f, "home:loading", M, 200, CW, Tr.T("common.loading", "Loading…"), UiScale.Heading, UiTheme.TextDim);
 
             // The popped card goes on top of everything (the billboard band and menu are drawn after the rows). Its row
@@ -1295,6 +1297,14 @@ namespace Ru7100.Core.Ui
             if (vm.ShowAddon && !string.IsNullOrEmpty(entry.AddonName)) chips.Add(entry.AddonName);
             const int bestW = 196;
             var chipsRight = RightEdge - 24 - (isBest ? bestW + 16 : 0);
+            // An unfocused unplayable row says why in place of its chips (the row is one line tall: a second line
+            // drew over the badge, size, health dots and chips). Focused, it gets its own line below.
+            var reasonInline = !entry.Playable && !focused;
+            if (reasonInline)
+            {
+                Line(f, key + ":reject", x, y + (lineH - UiScale.LineH(UiScale.Hint)) / 2, chipsRight - x, "Can't play on this TV: " + entry.RejectReason, UiScale.Hint, UiTheme.Bad);
+                chips.Clear();
+            }
             for (var i = 0; i < chips.Count; i++)
             {
                 var w = 28 + UiScale.TextW(chips[i], UiScale.Hint);
@@ -1309,13 +1319,12 @@ namespace Ru7100.Core.Ui
                 LineIn(f, key + ":best", RightEdge - 24 - bestW, y, lineH, bestW, Tr.T("sources.best-match", "Best match"), UiScale.Hint, UiTheme.TextOnAccent, true, UiAlign.Center);
             }
 
-            if (focused || !entry.Playable)
+            if (focused)
             {
                 var file = UiFormat.MiddleEllipsis(c.Filename ?? SourceFacts.FirstLine(c.Title), 96);
                 var lineY = y + lineH - 14;
-                var hintH = UiScale.LineH(UiScale.Hint);
                 if (!entry.Playable)
-                    Line(f, key + ":reject", M + 24, focused ? lineY : y + lineH - hintH - 2, CW - 48, focused ? Tr.F("sources.reject-file", "Can't play on this TV: {0}   ·   {1}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason), file) : Tr.F("sources.reject", "Can't play on this TV: {0}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason)), UiScale.Hint, UiTheme.Bad);
+                    Line(f, key + ":reject", M + 24, lineY, CW - 48, Tr.F("sources.reject-file", "Can't play on this TV: {0}   ·   {1}", Ru7100.Core.Addons.StreamRanking.RejectLabel(entry.RejectReason), file), UiScale.Hint, UiTheme.Bad);
                 else
                     Line(f, key + ":file", M + 24, lineY, CW - 48, UiFormat.Facts(isBest ? Tr.F("sources.why", "Why: {0}", SourcePickerViewModel.WhyBest(entry, vm.IsAnime)) : null, facts.ReleaseType, file).Replace("  ·  ", " · "), UiScale.Hint, dim);
             }

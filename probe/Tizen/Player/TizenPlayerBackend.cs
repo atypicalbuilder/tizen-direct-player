@@ -34,6 +34,9 @@ namespace Ru7100Probe
         private IReadOnlyList<CoreTrackInfo> audioTracks = Array.Empty<CoreTrackInfo>();
         private IReadOnlyList<CoreTrackInfo> subtitleTracks = Array.Empty<CoreTrackInfo>();
         private int? selectedSubtitle;
+        /// Read from the native player once per open and kept on SelectAudio: the live and player screens poll it
+        /// several times per frame, and each native read is a P/Invoke.
+        private int? selectedAudio;
         private int subtitleOffsetMs;
         private int? videoFps;
 
@@ -69,17 +72,20 @@ namespace Ru7100Probe
         {
             get
             {
+                // The monitor reads this off the main loop while ReleasePlayer clears the field: read it once.
+                TizenPlayer current;
                 lock (gate)
                 {
                     if (overrideState.HasValue)
                         return overrideState.Value;
-                    if (player == null)
+                    current = player;
+                    if (current == null)
                         return CorePlayerState.Idle;
                 }
                 try
                 {
                     using (BlockingCalls.Enter("player state"))
-                    switch (player.State)
+                    switch (current.State)
                     {
                         case TizenPlayerState.Idle: return CorePlayerState.Idle;
                         case TizenPlayerState.Preparing: return CorePlayerState.Preparing;
@@ -117,17 +123,16 @@ namespace Ru7100Probe
         public IReadOnlyList<CoreTrackInfo> AudioTracks => audioTracks;
         public IReadOnlyList<CoreTrackInfo> EmbeddedSubtitleTracks => subtitleTracks;
 
-        public int? SelectedAudio
+        public int? SelectedAudio => audioTracks.Count == 0 ? null : selectedAudio;
+
+        private static int? ReadSelectedAudio(TizenPlayer current)
         {
-            get
+            try
             {
-                try
-                {
-                    using (BlockingCalls.Enter("player audio track"))
-                        return audioTracks.Count == 0 ? (int?)null : player?.AudioTrackInfo.Selected;
-                }
-                catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException || error is ObjectDisposedException) { return null; }
+                using (BlockingCalls.Enter("player audio track"))
+                    return current.AudioTrackInfo.Selected;
             }
+            catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException || error is ObjectDisposedException) { return null; }
         }
 
         public Task OpenAsync(string url, long startMs, CancellationToken token)
@@ -155,6 +160,7 @@ namespace Ru7100Probe
                     audioTracks = Array.Empty<CoreTrackInfo>();
                     subtitleTracks = Array.Empty<CoreTrackInfo>();
                     selectedSubtitle = null;
+                    selectedAudio = null;
                 }
                 RaiseState();
                 try
@@ -172,7 +178,7 @@ namespace Ru7100Probe
                     {
                         try
                         {
-                            await created.PrepareAsync().ConfigureAwait(true);
+                            await AwaitOrCancel(created.PrepareAsync(), token).ConfigureAwait(true);
                             break;
                         }
                         catch (InvalidOperationException error) when (attempt < 2 && !token.IsCancellationRequested && player == created)
@@ -195,10 +201,21 @@ namespace Ru7100Probe
                     try { var fps = created.StreamInfo.GetVideoProperties().Fps; videoFps = fps > 0 ? (int?)fps : null; Log("video fps " + fps); }
                     catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { videoFps = null; Log("video fps: " + error.Message); }
                     audioTracks = ReadTracks(created.AudioTrackInfo);
+                    selectedAudio = audioTracks.Count == 0 ? null : ReadSelectedAudio(created);
                     subtitleTracks = ReadTracks(created.SubtitleTrackInfo);
                     ApplyDisplay(created);
                     if (startMs > 0 && (durationMs <= 0 || startMs < durationMs - 1000))
-                        await created.SetPlayPositionAsync((int)Math.Min(int.MaxValue, startMs), false).ConfigureAwait(true);
+                    {
+                        await AwaitOrCancel(created.SetPlayPositionAsync((int)Math.Min(int.MaxValue, startMs), false), token).ConfigureAwait(true);
+                        // A Stop or a newer open ran on the main loop during the seek: their state stands, not ours.
+                        if (token.IsCancellationRequested || player != created)
+                        {
+                            if (player == created)
+                                ReleasePlayer();
+                            token.ThrowIfCancellationRequested();
+                            throw new OperationCanceledException("A newer source replaced this one.");
+                        }
+                    }
                     lock (gate)
                         overrideState = null;
                     RaiseState();
@@ -210,6 +227,25 @@ namespace Ru7100Probe
                     throw;
                 }
             });
+        }
+
+        /// Awaits a native operation on the main loop, or stops waiting when the token is cancelled: a prepare or seek of
+        /// a dead URL has no deadline of its own. The abandoned task's fault is observed; the caller releases the player.
+        private static async Task AwaitOrCancel(Task task, CancellationToken token)
+        {
+            if (token.CanBeCanceled && !task.IsCompleted)
+            {
+                var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (token.Register(() => cancelled.TrySetResult(true)))
+                {
+                    if (await Task.WhenAny(task, cancelled.Task).ConfigureAwait(true) != task)
+                    {
+                        _ = task.ContinueWith(t => { var _ = t.Exception; }, TaskScheduler.Default);
+                        throw new OperationCanceledException(token);
+                    }
+                }
+            }
+            await task.ConfigureAwait(true);
         }
 
         public void Play() => OnMain(() =>
@@ -308,7 +344,11 @@ namespace Ru7100Probe
             var current = player;
             if (current == null || index < 0 || index >= audioTracks.Count)
                 return;
-            try { current.AudioTrackInfo.Selected = index; }
+            try
+            {
+                current.AudioTrackInfo.Selected = index;
+                selectedAudio = index;
+            }
             catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { Log("audio: " + error.Message); }
         });
 
@@ -316,15 +356,14 @@ namespace Ru7100Probe
         {
             lock (gate)
                 selectedSubtitle = index;
+            // The previous track's cue never gets its own clear once that track is deselected.
+            SubtitleCue?.Invoke(this, Ru7100.Core.Playback.SubtitleCue.Clear);
             var current = player;
             if (current == null || !index.HasValue || index.Value < 0 || index.Value >= subtitleTracks.Count)
-            {
-                // Tizen has no "subtitles off": cues of an unselected track are simply not forwarded.
-                SubtitleCue?.Invoke(this, Ru7100.Core.Playback.SubtitleCue.Clear);
-                return;
-            }
+                return;   // Tizen has no "subtitles off": cues of an unselected track are simply not forwarded.
             try { current.SubtitleTrackInfo.Selected = index.Value; }
             catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { Log("subtitle: " + error.Message); }
+            ApplySubtitleOffset(current);   // the viewer's offset holds for the newly selected track too
         });
 
         public void SetEmbeddedSubtitleOffset(int offsetMs) => OnMain(() =>
@@ -458,14 +497,17 @@ namespace Ru7100Probe
         private void OnSubtitle(object sender, SubtitleUpdatedEventArgs args)
         {
             // Runs on a player-internal thread.
-            if (sender != player || !selectedSubtitle.HasValue)
-                return;
+            lock (gate)
+                if (sender != player || !selectedSubtitle.HasValue)
+                    return;
             long duration;
             try { duration = Convert.ToInt64(args.Duration, CultureInfo.InvariantCulture); }
             catch (Exception) { duration = 0; }
             SubtitleCue?.Invoke(this, new SubtitleCue
             {
-                Text = args.Text ?? "", StartMs = PositionMs, DurationMs = duration, Embedded = true,
+                // Same cleaning as external files: markup and ASS tags, entities, and a stray CR or control character the
+                // text engine would otherwise draw as a replacement box at the end of the line.
+                Text = Ru7100.Core.Playback.SubtitleText.CleanCue(args.Text), StartMs = PositionMs, DurationMs = duration, Embedded = true,
             });
         }
 

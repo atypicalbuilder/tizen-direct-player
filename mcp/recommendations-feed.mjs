@@ -57,12 +57,31 @@ function reasonFor(item) {
 function card(item, reason = reasonFor(item)) {
   const value = { id: item.id, type: item.type, name: clip(item.name, 200), reason };
   if (Number.isFinite(item.score)) value.score = item.score;
-  if (typeof item.poster === 'string' && /^https?:\/\//.test(item.poster)) value.poster = item.poster;
+  const poster = posterOf(item.poster);
+  if (poster) value.poster = poster;
   return value;
 }
 
+/** The poster URL when the TV accepts it (absolute http(s), at most TV.url characters), else undefined. */
+function posterOf(value) {
+  if (typeof value !== 'string' || value.length > TV.url || !/^https?:\/\//i.test(value)) return undefined;
+  try {
+    return ['http:', 'https:'].includes(new URL(value).protocol) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A row id the TV accepts (RecommendationValidator: ^[a-z0-9][a-z0-9_-]{0,39}$), or '' when nothing usable is left. */
+export function rowSlug(value) {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+/, '').slice(0, 40).replace(/[-_]+$/, '');
+}
+
+// TV item ids (RecommendationValidator.Imdb).
+const IMDB_ID = /^tt\d{5,10}$/;
+
 function usable(item) {
-  return /^tt\d{5,10}$/.test(item?.id || '') && (item.type === 'movie' || item.type === 'series') && String(item.name || '').trim();
+  return IMDB_ID.test(item?.id || '') && (item.type === 'movie' || item.type === 'series') && String(item.name || '').trim();
 }
 
 /**
@@ -71,7 +90,8 @@ function usable(item) {
  * and up to two "Because you watched X" rows from recentlyWatched by shared genres.
  */
 export function buildRows(snapshot, { now = new Date() } = {}) {
-  const items = (snapshot.items || []).filter(usable);
+  const seen = new Set();
+  const items = (snapshot.items || []).filter(item => usable(item) && !seen.has(item.id) && seen.add(item.id));   // the TV rejects a row with a repeated id
   if (!items.length) throw new Error('The recommendation snapshot has no usable items.');
   const rows = [{ id: 'for-you', title: 'For You', items: items.slice(0, LIMITS.forYou).map(item => card(item)) }];
 
@@ -88,7 +108,7 @@ export function buildRows(snapshot, { now = new Date() } = {}) {
       .sort((a, b) => b.shared.length - a.shared.length || a.rank - b.rank)
       .slice(0, LIMITS.becauseItems);
     if (related.length < LIMITS.becauseMinimum) continue;
-    const slug = `because-${String(watched.id || watched.name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`.slice(0, 40).replace(/-$/, '');
+    const slug = rowSlug(`because-${String(watched.id || watched.name).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`);
     if (rows.some(row => row.id === slug)) continue;
     rows.push({
       id: slug,
@@ -106,22 +126,29 @@ const TV = { rows: 20, itemsPerRow: 50, items: 300, title: 80, name: 200, reason
 export function feedRows(snapshot) {
   const rows = [];
   let total = 0;
+  const rowIds = new Set();
   for (const row of snapshot.rows) {
     if (rows.length >= TV.rows || total >= TV.items) break;
+    // The TV rejects the whole push for one bad row, so rows it would refuse are left out here.
+    const id = rowSlug(row?.id);
+    const title = clip(row?.title, TV.title);
+    if (!id || rowIds.has(id) || !title) continue;
     const ids = new Set();
     const items = [];
     for (const item of row.items || []) {
       if (items.length >= TV.itemsPerRow || total + items.length >= TV.items) break;
-      if (!/^tt\d+$/.test(item.id || '') || !['movie', 'series'].includes(item.type) || ids.has(item.id)) continue;
+      if (!IMDB_ID.test(item?.id || '') || !['movie', 'series'].includes(item.type) || ids.has(item.id)) continue;
       ids.add(item.id);
-      const value = { id: item.id, type: item.type, name: clip(item.name || item.id, TV.name), reason: clip(item.reason || '', TV.reason) };
-      if (typeof item.poster === 'string' && /^https?:\/\//.test(item.poster) && item.poster.length <= TV.url) value.poster = item.poster;
+      const value = { id: item.id, type: item.type, name: clip(item.name, TV.name) || item.id, reason: clip(item.reason || '', TV.reason) };
+      const poster = posterOf(item.poster);
+      if (poster) value.poster = poster;
       if (typeof item.score === 'number' && Number.isFinite(item.score)) value.score = item.score;
       items.push(value);
     }
     if (!items.length) continue;
+    rowIds.add(id);
     total += items.length;
-    rows.push({ id: String(row.id).slice(0, 64), title: clip(row.title, TV.title), items });
+    rows.push({ id, title, items });
   }
   if (!rows.length) throw new Error('The recommendation feed has no usable rows.');
   return rows;

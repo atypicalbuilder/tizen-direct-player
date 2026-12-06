@@ -25,6 +25,8 @@ namespace Ru7100.Core.Ui
         /// How long the intro waits for the saved UI language (a build with language packs): a right-to-left choice
         /// applied mid-intro would mirror the logo in the middle of its beats. After this it starts regardless.
         public const long LanguageWaitMs = 1500;
+        /// The glow's spread: one radial shadow image (shadow-0-440.png) that the intro needs from its first beat.
+        public const int GlowSpread = 440;
 
         /// The intro lockup is the menu wordmark at this scale (a 132 px mark).
         public const double Scale = 3.3;
@@ -104,8 +106,7 @@ namespace Ru7100.Core.Ui
                 return;   // waiting for the logo: the plain ink page, like the launcher's splash
 
             // Glow: a soft round amber light behind the mark (one radial shadow image).
-            const int glowSpread = 440;
-            var glow = f.Shadow("intro:glow", UiFrame.Width / 2, UiFrame.Height / 2, 0, 0, 0, glowSpread, 0, UiTheme.Accent);
+            var glow = f.Shadow("intro:glow", UiFrame.Width / 2, UiFrame.Height / 2, 0, 0, 0, GlowSpread, 0, UiTheme.Accent);
             glow.Enter = UiEnter.None;
             glow.Opacity = handoff ? 0 : t >= GlowMs ? (t >= WordMs + 400 ? 0.22 : 0.34) : 0;
             glow.MoveMs = handoff ? 300 : t >= WordMs + 400 ? 550 : 500;   // settles by ~2 s, before Home's first paint

@@ -99,8 +99,11 @@ namespace Ru7100.Core.Ui
                 Begin(track, x, y, w, h, opacity, now, duration);
             }
 
-            // Nodes that left the frame fade out (or vanish), keeping their place in the stacking order.
-            var merged = new List<string>(newOrder);
+            // Nodes that left the frame fade out (or vanish), keeping their place in the stacking order: each goes
+            // just before the next node that followed it and is still on screen (in the new order), or at the end.
+            // Linear: one pass from the back finds each one's survivor, one pass builds the order (it used to search
+            // the merged list for every later key, cubic when a whole row or screen left at once).
+            List<string> leaving = null;
             for (var i = 0; i < previousOrder.Count; i++)
             {
                 var key = previousOrder[i];
@@ -116,18 +119,49 @@ namespace Ru7100.Core.Ui
                     track.Exiting = true;
                     Begin(track, track.X, track.Y, track.W, track.H, track.Opacity, now, track.Target.ExitMs);
                 }
-                // Insert before the next surviving node that followed it.
-                var at = merged.Count;
-                for (var j = i + 1; j < previousOrder.Count; j++)
+                (leaving ?? (leaving = new List<string>())).Add(key);
+            }
+            List<string> merged;
+            if (leaving == null)
+                merged = newOrder;
+            else
+            {
+                var stays = new HashSet<string>(leaving);
+                // Survivor that follows each leaving key in the previous order (null: none, it goes last).
+                var before = new Dictionary<string, List<string>>();
+                List<string> last = null;
+                var anchors = new string[previousOrder.Count];
+                string next = null;
+                for (var i = previousOrder.Count - 1; i >= 0; i--)
                 {
-                    var index = merged.IndexOf(previousOrder[j]);
-                    if (index >= 0 && seen.Contains(previousOrder[j]))
+                    anchors[i] = next;
+                    if (seen.Contains(previousOrder[i]))
+                        next = previousOrder[i];
+                }
+                for (var i = 0; i < previousOrder.Count; i++)
+                {
+                    var key = previousOrder[i];
+                    if (!stays.Contains(key))
+                        continue;
+                    var anchor = anchors[i];
+                    if (anchor == null)
+                        (last ?? (last = new List<string>())).Add(key);
+                    else
                     {
-                        at = index;
-                        break;
+                        if (!before.TryGetValue(anchor, out var group))
+                            before[anchor] = group = new List<string>();
+                        group.Add(key);
                     }
                 }
-                merged.Insert(at, key);
+                merged = new List<string>(newOrder.Count + leaving.Count);
+                foreach (var key in newOrder)
+                {
+                    if (before.TryGetValue(key, out var group))
+                        merged.AddRange(group);
+                    merged.Add(key);
+                }
+                if (last != null)
+                    merged.AddRange(last);
             }
             order = merged;
         }
@@ -186,10 +220,12 @@ namespace Ru7100.Core.Ui
                 node.Opacity = Math.Round(Math.Max(0, Math.Min(1, track.Opacity)), 3);
                 frame.Nodes.Add(node);
             }
-            foreach (var key in gone)
+            if (gone.Count > 0)
             {
-                tracks.Remove(key);
-                order.Remove(key);
+                var done = new HashSet<string>(gone);
+                foreach (var key in gone)
+                    tracks.Remove(key);
+                order.RemoveAll(done.Contains);   // one pass, not one search per finished node
             }
             IsAnimating = animating;
             return frame;

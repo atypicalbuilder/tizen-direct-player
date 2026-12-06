@@ -30,6 +30,9 @@ namespace Ru7100.Core.Playback
         /// Two sync points must be this far apart in the episode, and differ by this much, to reveal a speed.
         public const long TwoPointMinSpanMs = 4 * 60 * 1000;
         public const int TwoPointMinDriftMs = 1500;
+        /// A sync point this close to the anchor replaces it (the viewer correcting a first guess); one further away
+        /// but short of TwoPointMinSpanMs leaves the anchor in place.
+        public const long AnchorCorrectionMs = 60 * 1000;
         /// One offset counts only this far into the episode (where a speed change has drifted ~20 s), and only when
         /// the shift it leaves is within max(5 s, 30 % of the drift that speed predicts there).
         public const long OnePointMinPositionMs = 8 * 60 * 1000;
@@ -89,6 +92,35 @@ namespace Ru7100.Core.Playback
                     try { await preferences.UpdateSubtitleTimingAsync(metaId, releaseKey, null, lifetime.Token, forget: true).ConfigureAwait(false); }
                     catch (Exception error) { Log("subtitles: forget timing: " + error.Message); }
                 });
+        }
+
+        /// The viewer's offset belongs to one subtitle on one video: another subtitle or the next video starts at 0.
+        /// Unlike SetSubtitleOffset(0) this is no sync point, and unlike ResetSubtitleTiming it keeps a speed fix
+        /// remembered for the release. Embedded cues get the same offset through the backend.
+        private void ResetViewerOffset()
+        {
+            subtitleOffsetMs = 0;
+            pump.OffsetMs = 0;
+            try { subtitlePlayer?.SetEmbeddedSubtitleOffset(0); }
+            catch (InvalidOperationException) { }
+            lock (syncGate)
+            {
+                pendingPoint = default;
+                settledPoint = default;
+            }
+        }
+
+        private static bool SameSubtitle(SubtitleDecision a, SubtitleDecision b)
+        {
+            var kind = a?.Kind ?? SubtitleKind.None;
+            if (kind != (b?.Kind ?? SubtitleKind.None))
+                return false;
+            switch (kind)
+            {
+                case SubtitleKind.Embedded: return a.EmbeddedIndex == b.EmbeddedIndex;
+                case SubtitleKind.External: return a.External?.Url == b.External?.Url;
+                default: return true;
+            }
         }
 
         private void ResetSubtitleSync()
@@ -156,6 +188,7 @@ namespace Ru7100.Core.Playback
                         {
                             switchTo = new SubtitleDecision { Kind = SubtitleKind.External, External = best, Language = current.Language, Reason = "release_match" };
                             session.Subtitle = switchTo;
+                            ResetViewerOffset();   // an offset set for the replaced file does not fit this one
                             Log($"subtitles: switched to one made for this release ({best.Release})");
                         }
                     }
@@ -371,8 +404,12 @@ namespace Ru7100.Core.Playback
         private void SettleLocked(OffsetPoint point)
         {
             var previous = settledPoint;
-            settledPoint = point;
-            if (!previous.Set || Math.Abs(point.PositionMs - previous.PositionMs) < TwoPointMinSpanMs
+            var span = previous.Set ? Math.Abs(point.PositionMs - previous.PositionMs) : 0;
+            // The anchor stays while the viewer keeps nudging a drifting subtitle every few minutes, so the points
+            // can grow far enough apart to reveal the speed; a re-adjustment moments later corrects the anchor itself.
+            if (!previous.Set || span >= TwoPointMinSpanMs || span < AnchorCorrectionMs)
+                settledPoint = point;
+            if (!previous.Set || span < TwoPointMinSpanMs
                 || Math.Abs(point.OffsetMs - previous.OffsetMs) < TwoPointMinDriftMs)
             {
                 TryOnePointLocked(point);
@@ -451,6 +488,8 @@ namespace Ru7100.Core.Playback
             subtitleOffsetMs = 0;
             pump.OffsetMs = 0;
             pump.Timing = timing;
+            try { subtitlePlayer?.SetEmbeddedSubtitleOffset(0); }   // the backend keeps its own copy for embedded cues
+            catch (InvalidOperationException) { }
             Log($"subtitles: {evidence} reveal a speed change ({timing.SpeedName ?? timing.Scale.ToString("0.#####")}); fixed and remembered");
             var metaId = active?.MetaId;
             var releaseKey = ReleaseInfo.Parse(activeCandidate?.Filename).Key;

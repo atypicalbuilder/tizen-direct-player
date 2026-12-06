@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -100,7 +101,8 @@ namespace Ru7100.Core.Playback
         /// UTF-8 when valid, otherwise Latin-1.
         public static string DecodeText(byte[] body)
         {
-            try { return new UTF8Encoding(false, true).GetString(body).TrimStart('﻿'); }
+            body = body ?? Array.Empty<byte>();
+            try { return new UTF8Encoding(false, true).GetString(body).TrimStart('\uFEFF'); }
             catch (DecoderFallbackException) { }
             return Encoding.GetEncoding("ISO-8859-1").GetString(body);
         }
@@ -111,80 +113,231 @@ namespace Ru7100.Core.Playback
     /// SRT / WebVTT cue list for external subtitles.
     public sealed class SubtitleText
     {
+        // "-->" with or without spaces; 1-3 fraction digits ("00:00:01,5" is 1.5 s).
         private static readonly Regex Timing = new Regex(
-            @"^(?<start>(?:\d+:)?\d{1,2}:\d{2}[,.]\d{3})\s+-->\s+(?<end>(?:\d+:)?\d{1,2}:\d{2}[,.]\d{3})(?:\s|$)");
+            @"^(?<start>(?:\d+:)?\d{1,2}:\d{2}[,.]\d{1,3})\s*-->\s*(?<end>(?:\d+:)?\d{1,2}:\d{2}[,.]\d{1,3})(?:\s|$)");
         private static readonly Regex Tags = new Regex(@"<[^>]+>|\{\\[^}]*\}");
-        private readonly SubtitleCue[] cues;
         private static readonly Regex TagBlock = new Regex(@"\{\\[^}]*(?:\}|$)");   // a block cut short runs to the end
         private static readonly Regex Drawing = new Regex(@"\\p([0-9]+)");
         private static readonly Regex Html = new Regex(@"<[^>]+>");
+        /// CRLF, CR CR LF (files converted twice) and bare CR are all one line break.
+        private static readonly Regex Newlines = new Regex(@"\r*\n|\r");
+        /// Overlaps shorter than this are timing-tool slop: the earlier cue ends where the next starts. Longer ones are
+        /// real (two speakers, a sign over dialogue) and both cues show, stacked.
+        public const long StackOverlapMs = 1000;
 
-        /// Plain lines from one cue's raw text, as the TV's player hands it over: an embedded ASS track keeps its
-        /// styling codes ({\fs12\c&H…}, sometimes cut off before the closing brace), \N and \h, vector drawings
-        /// ({\p1}…{\p0}) and CRLF line ends. The subtitle layer draws text only, so all of that goes; a carriage
-        /// return left in would show as a box or "?" on the TV.
-        public static string CleanCue(string raw)
+        private readonly long[] starts;
+        // Display segments: what is on screen from segmentStart[i] until segmentEnd[i]. A segment showing one cue
+        // reuses that cue's object, so the pump (which compares references) emits once per change, not per tick.
+        private readonly long[] segmentStart;
+        private readonly long[] segmentEnd;
+        private readonly SubtitleCue[] segmentCue;
+
+        public SubtitleText(string content)
         {
-            if (string.IsNullOrEmpty(raw))
+            var normalized = Newlines.Replace((content ?? "").TrimStart('\uFEFF'), "\n");
+            var parsed = new List<SubtitleCue>();
+            var text = new List<string>();
+            long start = 0, end = 0;
+            var open = false;
+            void Close()
+            {
+                if (open)
+                {
+                    var cleaned = CleanCue(string.Join("\n", text));
+                    if (cleaned.Length > 0)
+                        parsed.Add(new SubtitleCue { StartMs = start, DurationMs = end - start, Text = cleaned });
+                }
+                open = false;
+                text.Clear();
+            }
+            foreach (var raw in normalized.Split('\n'))
+            {
+                var line = raw.Trim();
+                var match = line.IndexOf("-->", StringComparison.Ordinal) >= 0 ? Timing.Match(line) : Match.Empty;
+                if (match.Success)
+                {
+                    // Files without blank lines between cues: the number right above a timing line is its index, not text.
+                    if (open && text.Count > 0 && IsIndex(text[text.Count - 1]))
+                        text.RemoveAt(text.Count - 1);
+                    Close();
+                    if (TryTimestamp(match.Groups["start"].Value, out var s) && TryTimestamp(match.Groups["end"].Value, out var e) && s < e)
+                    {
+                        open = true;
+                        start = s;
+                        end = e;
+                    }
+                    continue;
+                }
+                if (line.Length == 0)
+                    Close();
+                else if (open)
+                    text.Add(raw);
+            }
+            Close();
+            SubtitleRtl.NormalizeLegacyPunctuation(parsed);
+            var cues = parsed.OrderBy(cue => cue.StartMs).ToArray();
+            starts = cues.Select(cue => cue.StartMs).ToArray();
+            Segments(cues, out segmentStart, out segmentEnd, out segmentCue);
+        }
+
+        public int Count => starts.Length;
+
+        /// Cue start times in order (for alignment).
+        public IReadOnlyList<long> Starts => starts;
+
+        /// What is on screen at a media position (overlapping cues stacked into one), or null.
+        public SubtitleCue At(long positionMs)
+        {
+            int low = 0, high = segmentStart.Length - 1, found = -1;
+            while (low <= high)
+            {
+                var mid = (low + high) / 2;
+                if (segmentStart[mid] <= positionMs) { found = mid; low = mid + 1; }
+                else high = mid - 1;
+            }
+            return found >= 0 && positionMs < segmentEnd[found] ? segmentCue[found] : null;
+        }
+
+        /// Cleans one cue for the subtitle layer (external files and the player's embedded cues alike): markup and
+        /// ASS override tags removed, ASS line breaks (\N) and hard spaces (\h) applied, HTML entities decoded, and
+        /// characters the TV's text engine would draw as a replacement box removed (control characters, a stray CR,
+        /// zero-width space, BOM, bidi isolates). The bidi marks EFL treats as invisible (U+200E/U+200F, U+202A-202E)
+        /// stay: they carry the file's own direction. Lines are trimmed and empty ones dropped.
+        public static string CleanCue(string text)
+        {
+            if (string.IsNullOrEmpty(text))
                 return "";
-            var text = raw.Replace("\r\n", "\n").Replace('\r', '\n');
-            var kept = new StringBuilder(text.Length);
+            // Strip ASS override blocks (including truncated ones at end-of-cue) and vector drawings ({\p1}…{\p0}).
+            var stripped = new StringBuilder(text.Length);
             var drawing = false;
             var at = 0;
             foreach (Match block in TagBlock.Matches(text))
             {
                 if (!drawing)
-                    kept.Append(text, at, block.Index - at);
+                    stripped.Append(text, at, block.Index - at);
                 var modes = Drawing.Matches(block.Value);
                 if (modes.Count > 0)
                     drawing = modes[modes.Count - 1].Groups[1].Value.TrimStart('0').Length > 0;
                 at = block.Index + block.Length;
             }
             if (!drawing)
-                kept.Append(text, at, text.Length - at);
-            var plain = Html.Replace(kept.ToString(), "").Replace("\\N", "\n").Replace("\\n", "\n").Replace("\\h", " ");
-            return string.Join("\n", plain.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0));
+                stripped.Append(text, at, text.Length - at);
+            var s = Html.Replace(stripped.ToString(), "");
+            if (s.IndexOf('\\') >= 0)
+                s = s.Replace("\\N", "\n").Replace("\\n", "\n").Replace("\\h", " ");
+            if (s.IndexOf('&') >= 0)
+                s = WebUtility.HtmlDecode(s);   // after the tags: "&lt;3" stays text
+            var b = new StringBuilder(s.Length);
+            for (var i = 0; i < s.Length; i++)
+            {
+                var c = s[i];
+                switch (c)
+                {
+                    case '\r':
+                        if (i + 1 < s.Length && s[i + 1] == '\n')
+                            continue;
+                        b.Append('\n');
+                        continue;
+                    case '\n':
+                    case '\u2028':
+                    case '\u2029':
+                        b.Append('\n');
+                        continue;
+                    case '\t':
+                    case '\u00A0':
+                        b.Append(' ');
+                        continue;
+                    case '\u200B':   // zero-width space
+                    case '\u2060':   // word joiner
+                    case '\uFEFF':   // BOM / zero-width no-break space
+                    case '\u061C':   // Arabic letter mark
+                    case '\u2066':   // bidi isolates (not invisible to EFL 1.20)
+                    case '\u2067':
+                    case '\u2068':
+                    case '\u2069':
+                    case '\uFFFE':
+                    case '\uFFFF':
+                    case '\u007F':
+                        continue;
+                }
+                if (c < ' ')
+                    continue;   // other C0 control characters
+                b.Append(c);
+            }
+            var lines = b.ToString().Split('\n');
+            var kept = new List<string>(lines.Length);
+            foreach (var line in lines)
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length > 0)
+                    kept.Add(trimmed);
+            }
+            return string.Join("\n", kept);
         }
 
-        public SubtitleText(string content)
+        private static bool IsIndex(string line)
         {
-            var normalized = (content ?? "").TrimStart('﻿').Replace("\r\n", "\n").Replace('\r', '\n');
-            var parsed = new List<SubtitleCue>();
-            foreach (var entry in Regex.Split(normalized, "\n[ \t]*\n"))
-            {
-                var lines = entry.Split('\n');
-                var index = Array.FindIndex(lines, line => Timing.IsMatch(line.Trim()));
-                if (index < 0 || index == lines.Length - 1)
-                    continue;
-                var match = Timing.Match(lines[index].Trim());
-                if (!TryTimestamp(match.Groups["start"].Value, out var start) || !TryTimestamp(match.Groups["end"].Value, out var end) || start >= end)
-                    continue;
-                var text = Tags.Replace(string.Join("\n", lines.Skip(index + 1)), "").Trim();
-                if (text.Length > 0)
-                    parsed.Add(new SubtitleCue { StartMs = start, DurationMs = end - start, Text = text });
-            }
-            cues = parsed.OrderBy(cue => cue.StartMs).ToArray();
+            var t = line.Trim();
+            if (t.Length == 0)
+                return false;
+            foreach (var c in t)
+                if (c < '0' || c > '9')
+                    return false;
+            return true;
         }
 
-        public int Count => cues.Length;
-
-        /// Cue start times in order (for alignment).
-        public IReadOnlyList<long> Starts => cues.Select(cue => cue.StartMs).ToArray();
-
-        /// The cue visible at a media position, or null.
-        public SubtitleCue At(long positionMs)
+        private static void Segments(SubtitleCue[] cues, out long[] starts, out long[] ends, out SubtitleCue[] shown)
         {
-            int low = 0, high = cues.Length - 1, found = -1;
-            while (low <= high)
+            // Where each cue stops showing: at its end, or where the next one starts after a small overlap.
+            var until = new long[cues.Length];
+            for (var i = 0; i < cues.Length; i++)
             {
-                var mid = (low + high) / 2;
-                if (cues[mid].StartMs <= positionMs) { found = mid; low = mid + 1; }
-                else high = mid - 1;
+                until[i] = cues[i].StartMs + cues[i].DurationMs;
+                var j = i + 1;
+                while (j < cues.Length && cues[j].StartMs == cues[i].StartMs)
+                    j++;   // cues starting together stack; the hand-over is to the first that starts later
+                if (j < cues.Length)
+                {
+                    var next = cues[j].StartMs;
+                    if (next < until[i] && until[i] - next < StackOverlapMs)
+                        until[i] = next;
+                }
             }
-            for (var i = found; i >= 0 && i > found - 4; i--)
-                if (positionMs < cues[i].StartMs + cues[i].DurationMs)
-                    return cues[i];
-            return null;
+            var points = cues.Select(c => c.StartMs).Concat(until).Distinct().OrderBy(p => p).ToArray();
+            var s = new List<long>();
+            var e = new List<long>();
+            var c2 = new List<SubtitleCue>();
+            var active = new List<int>();
+            var nextCue = 0;
+            for (var k = 0; k + 1 < points.Length; k++)
+            {
+                var at = points[k];
+                active.RemoveAll(i => until[i] <= at);
+                while (nextCue < cues.Length && cues[nextCue].StartMs <= at)
+                {
+                    if (until[nextCue] > at)
+                        active.Add(nextCue);
+                    nextCue++;
+                }
+                if (active.Count == 0)
+                    continue;
+                var to = points[k + 1];
+                // One cue reuses its own object; a stack is a new cue (duplicate entries of the same line show once).
+                var texts = active.Select(i => cues[i].Text).Distinct().ToList();
+                var cue = texts.Count == 1 ? cues[active[0]] : new SubtitleCue { StartMs = at, DurationMs = to - at, Text = string.Join("\n", texts) };
+                if (c2.Count > 0 && ReferenceEquals(c2[c2.Count - 1], cue) && e[e.Count - 1] == at)
+                {
+                    e[e.Count - 1] = to;
+                    continue;
+                }
+                s.Add(at);
+                e.Add(to);
+                c2.Add(cue);
+            }
+            starts = s.ToArray();
+            ends = e.ToArray();
+            shown = c2.ToArray();
         }
 
         private static bool TryTimestamp(string value, out long milliseconds)

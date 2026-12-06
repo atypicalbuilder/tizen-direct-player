@@ -82,8 +82,44 @@ namespace Ru7100.Core.Ui
 
         private long focusChangedMs;
         private string lastFocusKey;
-        private readonly Dictionary<string, HomeRow> rows = new Dictionary<string, HomeRow>();
-        private readonly List<string> order = new List<string>(FixedOrder);
+        private readonly RowTable rows = new RowTable();
+        private readonly RowOrder order = new RowOrder(FixedOrder);
+
+        /// Home's row keys in display order. Every change moves Version, so Rows is rebuilt only after one (it used to
+        /// be rebuilt, with LINQ, several times per FocusedTile read: every tick and every layout).
+        private sealed class RowOrder : System.Collections.ObjectModel.Collection<string>
+        {
+            public RowOrder(IEnumerable<string> keys) : base(new List<string>(keys)) { }
+            public int Version { get; private set; }
+            protected override void InsertItem(int index, string item) { base.InsertItem(index, item); Version++; }
+            protected override void SetItem(int index, string item) { base.SetItem(index, item); Version++; }
+            protected override void RemoveItem(int index) { base.RemoveItem(index); Version++; }
+            protected override void ClearItems() { base.ClearItems(); Version++; }
+        }
+
+        /// The rows by key; every change moves Version (see RowOrder).
+        private sealed class RowTable
+        {
+            private readonly Dictionary<string, HomeRow> map = new Dictionary<string, HomeRow>();
+            public int Version { get; private set; }
+            public bool TryGetValue(string key, out HomeRow row) => map.TryGetValue(key, out row);
+            public bool ContainsKey(string key) => map.ContainsKey(key);
+            public HomeRow this[string key]
+            {
+                get => map[key];
+                set { map[key] = value; Version++; }
+            }
+            public bool Remove(string key)
+            {
+                if (!map.Remove(key))
+                    return false;
+                Version++;
+                return true;
+            }
+        }
+
+        private IReadOnlyList<HomeRow> rowsCache;
+        private int rowsCacheOrder = -1, rowsCacheTable = -1;
         private readonly Dictionary<string, int> columns = new Dictionary<string, int> { ["menu"] = 1 };   // Up, OK is still Search
         private string focusedKey = "continue";
         private IReadOnlyList<LibraryEntry> libraryEntries = Array.Empty<LibraryEntry>();
@@ -121,6 +157,9 @@ namespace Ru7100.Core.Ui
         /// Home has something to show behind the intro: its first content row and a billboard title.
         public bool ReadyForReveal => Rows.Any(r => !r.IsMenu);
 
+        /// No title row yet while rows are still on their way (a Home whose sources all came back empty is not loading).
+        public bool LoadingRows => (PendingLoads > 0 || pendingFirstLoad != null) && !ReadyForReveal;
+
         /// Starts the intro (and its sound, together) once the painter can draw the logo; until then it holds the ink page.
         private void StartIntroIfReady(long nowMs)
         {
@@ -153,7 +192,8 @@ namespace Ru7100.Core.Ui
             order.Add("menu");
             order.Add("svc:popular");
             order.Add("svc:new");
-            order.AddRange(ServiceRows.Genres.Select(g => "svc:genre:" + g));
+            foreach (var genre in ServiceRows.Genres)
+                order.Add("svc:genre:" + genre);
             focusedKey = "svc:popular";
             columns["menu"] = 0;   // Up from the rows lands on the Home chip
         }
@@ -162,7 +202,12 @@ namespace Ru7100.Core.Ui
         {
             get
             {
-                var list = order.Where(k => rows.ContainsKey(k) && (rows[k].IsMenu || rows[k].Items.Count > 0)).Select(k => rows[k]).ToList();
+                if (rowsCache != null && rowsCacheOrder == order.Version && rowsCacheTable == rows.Version)
+                    return rowsCache;
+                var list = new List<HomeRow>(order.Count);
+                foreach (var k in order)
+                    if (rows.TryGetValue(k, out var row) && (row.IsMenu || row.Items.Count > 0))
+                        list.Add(row);
                 // The Services row is never the first row, so Home always opens on a title (AGENTS.md, 2026-11-20).
                 var first = list.FindIndex(r => !r.IsMenu);
                 if (first >= 0 && list[first].Key == "services" && first + 1 < list.Count)
@@ -171,7 +216,10 @@ namespace Ru7100.Core.Ui
                     list.RemoveAt(first);
                     list.Insert(first + 1, services);
                 }
-                return list;
+                rowsCache = list.AsReadOnly();   // replaced, never changed: a caller may still hold the old one
+                rowsCacheOrder = order.Version;
+                rowsCacheTable = rows.Version;
+                return rowsCache;
             }
         }
 
@@ -180,12 +228,21 @@ namespace Ru7100.Core.Ui
             get
             {
                 var visible = Rows;
-                var index = visible.ToList().FindIndex(r => r.Key == focusedKey);
-                return index >= 0 ? index : Math.Min(1, visible.Count - 1);
+                for (var i = 0; i < visible.Count; i++)
+                    if (visible[i].Key == focusedKey)
+                        return i;
+                return Math.Min(1, visible.Count - 1);
             }
         }
 
-        public HomeRow FocusedRow => Rows.Count == 0 ? null : Rows[FocusedRowIndex];
+        public HomeRow FocusedRow
+        {
+            get
+            {
+                var visible = Rows;
+                return visible.Count == 0 ? null : visible[FocusedRowIndex];
+            }
+        }
         public int FocusedColumn(HomeRow row) => row != null && columns.TryGetValue(row.Key, out var c) ? Math.Min(c, Math.Max(0, row.Items.Count - 1)) : 0;
         /// Title shown in the billboard (background art, title, facts, description).
         public Tile HeroTile { get; private set; }
@@ -235,7 +292,14 @@ namespace Ru7100.Core.Ui
         private bool cardTrailerPlayed;  // played to its end for this title: the card keeps the still art
         private int cardEndSeen;
 
-        public Tile FocusedTile => FocusedRow == null || FocusedRow.Items.Count == 0 ? null : FocusedRow.Items[FocusedColumn(FocusedRow)];
+        public Tile FocusedTile
+        {
+            get
+            {
+                var row = FocusedRow;
+                return row == null || row.Items.Count == 0 ? null : row.Items[FocusedColumn(row)];
+            }
+        }
 
         protected internal override void OnPushed()
         {
@@ -997,7 +1061,10 @@ namespace Ru7100.Core.Ui
                 poppedAtMs = nowMs;
                 Changed();
             }
-            if (CardTrailerTitleId != null && Services.TrailerEndCount != cardEndSeen && Services.EndedTrailerId == CardTrailerVideoId)
+            // The player reports the end by the YouTube id it played; an IMDb-only trailer has none, so its end comes as
+            // the title id (or null): either one ends this card's trailer.
+            var ended = Services.EndedTrailerId;
+            if (CardTrailerTitleId != null && Services.TrailerEndCount != cardEndSeen && (ended == CardTrailerVideoId || ended != null && ended == CardTrailerTitleId))
             {
                 CardTrailerTitleId = null;   // played once: the card keeps the still art until focus moves
                 CardTrailerVideoId = null;

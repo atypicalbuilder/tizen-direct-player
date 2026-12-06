@@ -162,6 +162,16 @@ namespace Ru7100.Core.Ui
             Language = o.Language
         };
 
+        /// The menu entry's label already starts with the language ("Hebrew · matches your file", "Hebrew 2"); it is
+        /// prefixed with the language only when it does not.
+        internal static string ChoiceLabel(SubtitleOption o)
+        {
+            var name = UiFormat.LanguageName(o.Language);
+            var label = string.IsNullOrEmpty(o.Label) || o.Label == name ? name
+                : o.Label.StartsWith(name, StringComparison.OrdinalIgnoreCase) ? o.Label : name + " · " + o.Label;
+            return label + (o.External ? " (add-on)" : "");
+        }
+
         private void OpenTracksPanel()
         {
             Panel = PlayerPanel.Tracks;
@@ -251,18 +261,19 @@ namespace Ru7100.Core.Ui
                     else SubtitleIndex = Math.Max(0, SubtitleIndex - 1);
                     break;
                 case RemoteKey.Down:
-                    if (TracksColumn == 0) AudioIndex = Math.Min(audio.Count - 1, AudioIndex + 1);
-                    else SubtitleIndex = Math.Min(subs.Count - 1, SubtitleIndex + 1);
+                    // Never below 0: a stream with no audio tracks leaves the audio column empty.
+                    if (TracksColumn == 0) AudioIndex = Math.Max(0, Math.Min(audio.Count - 1, AudioIndex + 1));
+                    else SubtitleIndex = Math.Max(0, Math.Min(subs.Count - 1, SubtitleIndex + 1));
                     break;
                 case RemoteKey.Select:
                     var showId = CurrentMeta?.Summary?.Id;
-                    if (TracksColumn == 0 && AudioIndex < audio.Count)
+                    if (TracksColumn == 0 && AudioIndex >= 0 && AudioIndex < audio.Count)
                     {
                         var choice = audio[AudioIndex];
                         Services.Player.SelectAudio(choice.AudioIndex);
                         Settings.RememberTracks(showId, choice.Language, null);
                     }
-                    else if (TracksColumn == 1 && SubtitleIndex < subs.Count)
+                    else if (TracksColumn == 1 && SubtitleIndex >= 0 && SubtitleIndex < subs.Count)
                     {
                         var choice = subs[SubtitleIndex];
                         if (choice.IsSettings)
@@ -319,13 +330,11 @@ namespace Ru7100.Core.Ui
                                 Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video)));
                                 return;
                             }
-                            CloseOverlay();
-                            Shell.RunDetached(token => Services.Player.PlayAsync(request, token));
+                            Switch(request);
                         }, _ => Shell.ShowToast(Tr.F("details.not-out", "{0} is not out yet", UiFormat.EpisodeColon(video))));
                         break;
                     }
-                    CloseOverlay();
-                    Shell.RunDetached(token => Services.Player.PlayAsync(request, token));
+                    Switch(request);
                     break;
             }
             return true;

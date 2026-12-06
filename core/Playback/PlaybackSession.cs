@@ -545,9 +545,15 @@ namespace Ru7100.Core.Playback
         }
 
         /// Applies a subtitle choice from the user and remembers its language for the show.
-        public async Task SelectSubtitleAsync(SubtitleDecision choice, CancellationToken token)
+        public Task SelectSubtitleAsync(SubtitleDecision choice, CancellationToken token) => SelectSubtitleAsync(choice, "user", token);
+
+        /// reason "user": the viewer's pick, remembered for the show and never replaced automatically. Another reason
+        /// (the UI applying a saved language preference, "preference") is not remembered again and may still be swapped
+        /// for a subtitle made for this release in the same language.
+        public async Task SelectSubtitleAsync(SubtitleDecision choice, string reason, CancellationToken token)
         {
             choice = choice ?? new SubtitleDecision { Kind = SubtitleKind.None };
+            reason = reason ?? "user";
             string metaId = null;
             SessionRecord chosenFor = null;
             await WithSessionAsync(async session =>
@@ -559,7 +565,9 @@ namespace Ru7100.Core.Playback
                 }
                 if (choice.Kind == SubtitleKind.External && choice.Language == null)
                     choice.Language = TrackRules.Normalize(choice.External?.Language);
-                choice.Reason = "user";
+                choice.Reason = reason;
+                if (!SameSubtitle(session.Subtitle, choice))
+                    ResetViewerOffset();   // the offset was set for the other subtitle
                 session.Subtitle = choice;
                 metaId = session.MetaId;
                 chosenFor = session;
@@ -569,7 +577,7 @@ namespace Ru7100.Core.Playback
             // The download and parse run off the session gate, so a slow subtitle server never holds Stop or recovery.
             await LoadExternalAsync(chosenFor, choice, token).ConfigureAwait(false);
             var remembered = choice.Kind == SubtitleKind.None ? "off" : choice.Language;
-            if (remembered != null)
+            if (remembered != null && reason == "user")
                 await preferences.UpdateAsync(metaId, null, remembered, token).ConfigureAwait(false);
         }
 
@@ -804,6 +812,7 @@ namespace Ru7100.Core.Playback
             var now = clock.UtcNow;
             var action = TickAction.None;
             string endReason = null;
+            StreamHealth observed = null;
 
             await gate.WaitAsync(token).ConfigureAwait(false);
             try
@@ -884,6 +893,7 @@ namespace Ru7100.Core.Playback
                     return;
                 }
                 await PersistAsync(token).ConfigureAwait(false);
+                observed = session.Health;
             }
             finally { gate.Release(); }
 
@@ -902,18 +912,47 @@ namespace Ru7100.Core.Playback
             }
             SampleTimeline(state, position);
             ConsiderNextPreload(session, state, position, duration);
-            await ObserveHealthAsync(session, state, position, now, rev, token).ConfigureAwait(false);
+            await ObserveHealthAsync(session, state, position, now, rev, observed, token).ConfigureAwait(false);
             RaiseStatus();
         }
 
+        /// Under the gate: Pause, Resume and Seek change the session (and clear its health) between the monitor's pass and
+        /// here, and the session record is serialized under the gate. <paramref name="observed"/> is the health the pass
+        /// saw; when something replaced it since, this pass's sample predates that change and is dropped.
         private async Task ObserveHealthAsync(SessionRecord session, PlayerState state, long position, DateTimeOffset now,
-            long rev, CancellationToken token)
+            long rev, StreamHealth observed, CancellationToken token)
         {
-            if (session.UserPaused)
+            var finish = false;
+            await gate.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                session.Health = null;
+                if (active != session || !IsCurrent(rev) || !ReferenceEquals(session.Health, observed))
+                    return;
+                if (session.UserPaused)
+                {
+                    session.Health = null;
+                    return;
+                }
+                if (!ObserveHealthLocked(session, state, position, now))
+                    return;
+                var nearEnd = session.DurationMs > 0 && session.DurationMs - position < 30000;
+                finish = nearEnd && session.MarkedWatched;
+            }
+            finally { gate.Release(); }
+            if (finish)
+            {
+                // A stall in the closing credits of a watched item: finish it (advance or end) instead of waiting forever
+                // or racing a new source for the last seconds.
+                Timeline("recovery", "stall near the end of a watched item: finishing it");
+                await FinishStalledItemAsync(session, rev, token).ConfigureAwait(false);
                 return;
             }
+            await ReplaceSourceAsync(session, false, rev, token).ConfigureAwait(false);
+        }
+
+        /// Must hold the gate. Updates the session's health; true when it calls for a replacement.
+        private bool ObserveHealthLocked(SessionRecord session, PlayerState state, long position, DateTimeOffset now)
+        {
             double? throughput = null;
             if (session.Health?.BadSince != null
                 && (session.LastThroughputSampleAt == null || now - session.LastThroughputSampleAt.Value >= options.ThroughputSampleInterval))
@@ -930,18 +969,7 @@ namespace Ru7100.Core.Playback
             var health = session.Health;
             if (health != null && health.Reason != "playing" && health.Reason != "inactive_or_seek" && health.Action != before)
                 Timeline("health", $"{health.Action} {health.Reason} pos={position} ahead={contiguous?.ToString() ?? "?"} bad={(health.BadSince.HasValue ? (now - health.BadSince.Value).TotalSeconds : 0):0}s");
-            if (health?.Action != "replace" || active != session || !IsCurrent(rev))
-                return;
-            var nearEnd = session.DurationMs > 0 && session.DurationMs - position < 30000;
-            if (nearEnd && session.MarkedWatched)
-            {
-                // A stall in the closing credits of a watched item: finish it (advance or end) instead of waiting forever
-                // or racing a new source for the last seconds.
-                Timeline("recovery", "stall near the end of a watched item: finishing it");
-                await FinishStalledItemAsync(session, rev, token).ConfigureAwait(false);
-                return;
-            }
-            await ReplaceSourceAsync(session, false, rev, token).ConfigureAwait(false);
+            return health?.Action == "replace";
         }
 
         /// One line per monitor pass for soak tests: playhead, player state, data ready at the playhead, engine rate.
@@ -984,51 +1012,77 @@ namespace Ru7100.Core.Playback
         /// so recovery always reaches an outcome instead of looping.
         private async Task ReplaceSourceAsync(SessionRecord session, bool starved, long rev, CancellationToken token)
         {
-            var now = clock.UtcNow;
-            var recovery = session.Recovery ?? (session.Recovery = new RecoveryState());
-            var exhausted = recovery.Switches + recovery.Failures >= options.MaxSwitches;
-            if (exhausted || (recovery.RetryAfter.HasValue && now < recovery.RetryAfter.Value))
+            RecoveryState recovery;
+            StartPlan plan = null;
+            var end = false;
+            // The bookkeeping runs under the gate: the monitor calls this off the gate, while Pause, Seek and the
+            // checkpoint (which serializes Recovery) hold it.
+            await gate.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                // Only a frozen playhead is given up on; repeated buffering that still moves keeps playing.
-                var frozenSince = session.Health?.LastProgressAt;
-                if (starved)
-                    await EndIfCurrentAsync(session, rev, "stream_failed").ConfigureAwait(false);
-                else if (frozenSince.HasValue && now - frozenSince.Value >= options.GiveUpAfter)
+                if (active != session || !IsCurrent(rev))
+                    return;
+                // A stall seen just before the viewer paused is no reason to switch sources under the paused picture.
+                if (!starved && session.UserPaused)
+                    return;
+                var now = clock.UtcNow;
+                recovery = session.Recovery ?? (session.Recovery = new RecoveryState());
+                var exhausted = recovery.Switches + recovery.Failures >= options.MaxSwitches;
+                if (exhausted || (recovery.RetryAfter.HasValue && now < recovery.RetryAfter.Value))
                 {
-                    Timeline("recovery", $"giving up: switches={recovery.Switches} failures={recovery.Failures} frozen for {(now - frozenSince.Value).TotalSeconds:0}s");
-                    await EndIfCurrentAsync(session, rev, "stream_failed").ConfigureAwait(false);
+                    // Only a frozen playhead is given up on; repeated buffering that still moves keeps playing.
+                    var frozenSince = session.Health?.LastProgressAt;
+                    if (starved)
+                        end = true;
+                    else if (frozenSince.HasValue && now - frozenSince.Value >= options.GiveUpAfter)
+                    {
+                        Timeline("recovery", $"giving up: switches={recovery.Switches} failures={recovery.Failures} frozen for {(now - frozenSince.Value).TotalSeconds:0}s");
+                        end = true;
+                    }
                 }
+                else
+                {
+                    recovery.RetryAfter = now + options.SwitchCooldown;
+                    if (session.SourceIdentity != null && !recovery.Attempted.Contains(session.SourceIdentity))
+                        recovery.Attempted.Add(session.SourceIdentity);
+                    Timeline("recovery", $"replace {(starved ? "starved" : "stalled")} source {session.SourceIdentity} at {session.LastPositionMs} "
+                        + $"(player={SafePlayer(() => player.PositionMs, -1L)} state={SafePlayer(() => player.State, PlayerState.Idle)} duration={session.DurationMs} "
+                        + $"switches={recovery.Switches} failures={recovery.Failures})");
+                    plan = new StartPlan
+                    {
+                        Meta = activeMeta, Video = activeVideo, Mode = session.Mode, ResumeMs = session.LastPositionMs, Quality = session.Quality,
+                        MaxSizeGb = session.MaxSizeGb, StopAfterCurrent = session.StopAfterCurrent, Reason = "stream_recovery",
+                        Recovery = new RecoveryState { Attempted = new List<string>(recovery.Attempted), Switches = recovery.Switches + 1, Failures = recovery.Failures, RetryAfter = recovery.RetryAfter },
+                        RecoveringSession = session, Starved = starved,
+                    };
+                }
+            }
+            finally { gate.Release(); }
+            if (plan == null)
+            {
+                if (end)
+                    await EndIfCurrentAsync(session, rev, "stream_failed").ConfigureAwait(false);
                 return;
             }
-            recovery.RetryAfter = now + options.SwitchCooldown;
-            if (session.SourceIdentity != null && !recovery.Attempted.Contains(session.SourceIdentity))
-                recovery.Attempted.Add(session.SourceIdentity);
-            Timeline("recovery", $"replace {(starved ? "starved" : "stalled")} source {session.SourceIdentity} at {session.LastPositionMs} "
-                + $"(player={SafePlayer(() => player.PositionMs, -1L)} state={SafePlayer(() => player.State, PlayerState.Idle)} duration={session.DurationMs} "
-                + $"switches={recovery.Switches} failures={recovery.Failures})");
-            var meta = activeMeta;
-            var video = activeVideo;
-            var plan = new StartPlan
-            {
-                Meta = meta, Video = video, Mode = session.Mode, ResumeMs = session.LastPositionMs, Quality = session.Quality,
-                MaxSizeGb = session.MaxSizeGb, StopAfterCurrent = session.StopAfterCurrent, Reason = "stream_recovery",
-                Recovery = new RecoveryState { Attempted = new List<string>(recovery.Attempted), Switches = recovery.Switches + 1, Failures = recovery.Failures, RetryAfter = recovery.RetryAfter },
-                RecoveringSession = session, Starved = starved,
-            };
             var result = await StartAsync(plan, rev, token).ConfigureAwait(false);
             if (result.Status == PlayStatus.Playing || result.Status == PlayStatus.Superseded)
                 return;
-            recovery.LastError = result.Error;
-            recovery.Failures++;
-            Timeline("recovery", "replacement failed: " + result.Error);
+            await gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                recovery.LastError = result.Error;
+                recovery.Failures++;
+                Timeline("recovery", "replacement failed: " + result.Error);
+                if (!starved && active == session)
+                {
+                    // StartAsync restored the session's own source (or ended it) when the attempt had replaced it.
+                    SetPhase(session.UserPaused ? "paused" : "playing", null);
+                    await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            finally { gate.Release(); }
             if (starved)
                 await EndIfCurrentAsync(session, rev, "stream_failed").ConfigureAwait(false);
-            else if (active == session)
-            {
-                // StartAsync restored the session's own source (or ended it) when the attempt had replaced it.
-                SetPhase(session.UserPaused ? "paused" : "playing", null);
-                await PersistAsync(CancellationToken.None).ConfigureAwait(false);
-            }
         }
 
         private async Task EndIfCurrentAsync(SessionRecord session, long rev, string reason)
@@ -1630,6 +1684,10 @@ namespace Ru7100.Core.Playback
                         externalSubtitles = Array.Empty<SubtitleCandidate>();
                         pump.SetSource((Func<long, SubtitleCue>)null);
                         ResetSubtitleSync();
+                        // The viewer's offset belongs to the video it was set on: kept through a recovery or reopen of
+                        // the same video, back to 0 for the next episode or another title.
+                        if ((previous ?? lastSession)?.VideoId != video.Id)
+                            ResetViewerOffset();
                         lastError = null;
                         if (previousSource != null && !ReferenceEquals(previousSource, opened))
                             SafeDispose(previousSource);
@@ -1708,8 +1766,8 @@ namespace Ru7100.Core.Playback
                 await gate.WaitAsync(lifetime.Token).ConfigureAwait(false);
                 try
                 {
-                    if (active != session || session.Subtitle?.Reason == "user")
-                        return;
+                    if (active != session || session.Subtitle?.Reason == "user" || session.Subtitle?.Reason == "preference")
+                        return;   // the viewer, or the UI applying their saved language, chose first
                     session.Subtitle = decision;
                     ApplyEmbeddedLocked(decision);
                     await PersistAsync(CancellationToken.None).ConfigureAwait(false);

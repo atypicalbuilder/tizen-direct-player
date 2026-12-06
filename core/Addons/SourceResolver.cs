@@ -19,6 +19,7 @@ namespace Ru7100.Core.Addons
         private readonly AddonHttp http;
         private readonly Func<DateTimeOffset> clock;
         private readonly Dictionary<string, Discovery> discoveries = new Dictionary<string, Discovery>(StringComparer.Ordinal);
+        private long discoveriesStarted;   // guarded by discoveries
         private readonly AsyncCache<IReadOnlyList<SubtitleCandidate>> subtitleCache;
 
         public SourceResolver(AddonRegistry registry, AddonHttp http = null, Func<DateTimeOffset> clock = null)
@@ -46,6 +47,18 @@ namespace Ru7100.Core.Addons
             var rankOptions = ToRankOptions(type, options, AnimeFor(options, meta, streams));
             rankOptions.EnglishOriginal = options.EnglishOriginal || SourceOptions.IsEnglishOriginal(meta);
             return StreamRanking.Rank(streams, rankOptions);
+        }
+
+        /// Whether the title has a source the TV accepts. True as soon as one is found; false only when every stream add-on
+        /// asked answered and none had one; null when an add-on failed or timed out (an outage, a 429) or none could be
+        /// asked, so a blip is never taken for "nothing to play" (discovery caches false for a day).
+        public async Task<bool?> CheckPlayableAsync(MediaType type, string videoId, SourceOptions options, CancellationToken token)
+        {
+            var discovery = GetOrStartDiscovery(type, videoId);
+            var ranked = await GetRankedAsync(type, videoId, options, token).ConfigureAwait(false);
+            if (ranked.Count > 0) return true;
+            await TaskUtil.WithCancellation(discovery.Completion, token).ConfigureAwait(false);
+            lock (discoveries) return discovery.Asked > 0 && discovery.Answered >= discovery.Asked ? false : (bool?)null;
         }
 
         /// F13: a still-untried candidate is healthy (band 2) and top tier (anime 5; general 7, or 6 when the viewer
@@ -114,11 +127,16 @@ namespace Ru7100.Core.Addons
                 var now = clock();
                 if (discoveries.TryGetValue(key, out discovery) && (discovery.Pending || discovery.ExpiresAt > now))
                     return discovery;
-                discovery = new Discovery();
+                discovery = new Discovery { Started = ++discoveriesStarted };
                 discoveries[key] = discovery;
-                var stale = discoveries.Where(pair => !pair.Value.Pending && (pair.Value.ExpiresAt <= now || discoveries.Count > DiscoveryLimit))
-                    .Select(pair => pair.Key).Where(k => k != key).ToList();
-                foreach (var old in stale) discoveries.Remove(old);
+                // Expired lookups go; past the limit the oldest finished ones go too (not every cached one).
+                foreach (var old in discoveries.Where(pair => !pair.Value.Pending && pair.Value.ExpiresAt <= now && pair.Key != key).Select(pair => pair.Key).ToList())
+                    discoveries.Remove(old);
+                var excess = discoveries.Count - DiscoveryLimit;
+                if (excess > 0)
+                    foreach (var old in discoveries.Where(pair => !pair.Value.Pending && pair.Key != key)
+                        .OrderBy(pair => pair.Value.Started).Take(excess).Select(pair => pair.Key).ToList())
+                        discoveries.Remove(old);
                 // RunDiscoveryAsync yields before doing any work, so starting it under the lock is cheap.
                 discovery.Completion = RunDiscoveryAsync(discovery, type, videoId);
             }
@@ -132,10 +150,10 @@ namespace Ru7100.Core.Addons
             {
                 try
                 {
-                    var addons = await TaskUtil.WithCancellation(registry.GetForResourceAsync("stream", type, CancellationToken.None), deadline.Token)
-                        .ConfigureAwait(false);
-                    await Task.WhenAll(addons.Where(addon => !AddonRegistry.IsLocalCastAddon(addon))
-                        .Select(addon => FetchAddonAsync(discovery, addon, type, videoId, deadline.Token))).ConfigureAwait(false);
+                    var addons = (await TaskUtil.WithCancellation(registry.GetForResourceAsync("stream", type, CancellationToken.None), deadline.Token)
+                        .ConfigureAwait(false)).Where(addon => !AddonRegistry.IsLocalCastAddon(addon)).ToList();
+                    lock (discoveries) discovery.Asked = addons.Count;
+                    await Task.WhenAll(addons.Select(addon => FetchAddonAsync(discovery, addon, type, videoId, deadline.Token))).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -163,7 +181,9 @@ namespace Ru7100.Core.Addons
             {
                 var url = AddonUrls.Resource(addon.TransportUrl, "stream", AddonTypes.ToStremio(type), videoId);
                 var payload = await http.GetJsonAsync(url, DiscoveryDeadline, deadline).ConfigureAwait(false);
-                discovery.Add(StreamRanking.ParseStreams(payload, addon));
+                var streams = StreamRanking.ParseStreams(payload, addon);
+                lock (discoveries) discovery.Answered++;
+                discovery.Add(streams);
             }
             catch (Exception)
             {
@@ -248,6 +268,10 @@ namespace Ru7100.Core.Addons
             public Task<IReadOnlyList<AddonStreamItem>> Completion;
             public bool Pending = true;
             public DateTimeOffset ExpiresAt = DateTimeOffset.MaxValue;
+            public long Started;   // start order, for evicting the oldest
+            // Guarded by the resolver's discoveries lock: stream add-ons asked, and how many answered in time.
+            public int Asked;
+            public int Answered;
 
             public int Count { get { lock (gate) return streams.Count; } }
 

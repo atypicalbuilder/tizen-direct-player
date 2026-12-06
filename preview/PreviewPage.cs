@@ -299,7 +299,7 @@ async function startTrailer(box, titleId, ytId, muted) {
   box.innerHTML = ''; box._v = null; box._yt = null; box._started = false; box._vid = ytId;
   let t = null;
   if (titleId) { try { t = await (await fetch('/trailer?title=' + encodeURIComponent(titleId))).json(); } catch (e) {} }
-  if (box._ident !== (titleId || '') + '|' + (ytId || '')) return;   // focus moved on while looking it up
+  if (box._ident !== (titleId || '') + '|' + (ytId || '') || !box.isConnected) return;   // focus moved on (or the node left) while looking it up
   if (t && t.url && !t.hls) {
     const v = document.createElement('video');
     v.src = t.url; v.autoplay = true; v.playsInline = true; v.preload = 'auto';
@@ -316,6 +316,13 @@ async function startTrailer(box, titleId, ytId, muted) {
   f.src = ytSrc(ytId, muted); box.appendChild(f); box._yt = f; box._muted = muted || !activated();
   f.onload = () => { try { f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'unloadModule', args: ['captions'] }), '*'); } catch (e) {} if (!box._wantMuted) ytCommand(f, 'unMute'); };
 }
+// A trailer node leaving the page: stop its video for good (a <video> made after the node left would play unseen).
+function stopTrailer(box) {
+  box._ident = null;
+  if (box._v) { try { box._v.pause(); box._v.removeAttribute('src'); box._v.load(); } catch (e) {} box._v = null; }
+  box._yt = null; box.innerHTML = '';
+}
+function dropNode(el) { if (el._kind === 3) stopTrailer(el); el.remove(); }
 function fadeVolume(v, target) { let x = 0; const id = setInterval(() => { x = Math.min(target, x + target / 15); v.volume = x; if (x >= target) clearInterval(id); }, 100); }
 function applyTrailerMute(box, muted) {
   if (box._v) { box._v.muted = muted; if (!muted && box._v.volume === 0) fadeVolume(box._v, 0.6); }
@@ -331,7 +338,7 @@ function paint(state) {
     seen.add(n.k);
     const kind = n.t || 0;
     let el = els.get(n.k);
-    if (el && el._kind !== kind) { el.remove(); el = null; }
+    if (el && el._kind !== kind) { dropNode(el); el = null; }
     if (!el) {
       el = document.createElement('div');
       el._kind = kind; el.dataset.key = n.k; el.style.position = 'absolute';
@@ -386,7 +393,7 @@ function paint(state) {
       el.innerHTML = !rich ? textHtml(n) : centred ? '<div style=width:100%>' + runsHtml(n) + '</div>' : runsHtml(n);
     }
   });
-  for (const [k, el] of els) if (!seen.has(k)) { el.remove(); els.delete(k); }
+  for (const [k, el] of els) if (!seen.has(k)) { dropNode(el); els.delete(k); }
 }
 
 // The trailer stays invisible (still art shows) until YouTube reports it is actually playing;

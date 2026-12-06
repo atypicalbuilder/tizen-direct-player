@@ -160,9 +160,11 @@ namespace Ru7100.Tests.Discovery
                 IReadOnlyList<TitleFacts> list = skip == 0 && Catalogs.TryGetValue(key, out var l) ? l : new List<TitleFacts>();
                 return Task.FromResult(list);
             }
+            public Action<string> OnFacts;
             public Task<TitleFacts> GetFactsAsync(string type, string id, CancellationToken token)
             {
                 MetaCalls++;
+                OnFacts?.Invoke(id);
                 return Task.FromResult(Meta.TryGetValue(id, out var f) && f.Type == type ? f : null);
             }
         }
@@ -225,6 +227,33 @@ namespace Ru7100.Tests.Discovery
             var calls = rig.Catalog.MetaCalls;
             await rig.Engine.RefreshAsync(CancellationToken.None);
             Assert.Equal(calls, rig.Catalog.MetaCalls);
+        }
+
+        /// Starts a playback (busy) just before asking for facts, the way a viewer pressing Play mid-refresh would.
+        private sealed class PlayPressedSource : IDiscoverySource
+        {
+            public volatile bool Busy;
+            public string Name => "probe";
+            public async Task CollectAsync(DiscoveryContext ctx, CancellationToken token)
+            {
+                Busy = true;
+                _ = Task.Run(async () => { await Task.Delay(200); Busy = false; });
+                await ctx.FactsAsync(TitleTypes.Series, "tt0000999", token);
+            }
+        }
+
+        [Fact]
+        public async Task SourcesWaitWhilePlaybackStarts()
+        {
+            var rig = Engine(new[] { Ev(1, "tt0000701", FeedbackKinds.ThumbsUp, 1) }, _ => true);
+            var probe = new PlayPressedSource();
+            rig.Engine.Sources.Add(probe);
+            rig.Engine.Busy = () => probe.Busy;
+            rig.Engine.BusyPoll = TimeSpan.FromMilliseconds(10);
+            bool? busyAtLookup = null;
+            rig.Catalog.OnFacts = id => { if (id == "tt0000999") busyAtLookup = probe.Busy; };
+            await rig.Engine.RefreshAsync(CancellationToken.None);
+            Assert.False(busyAtLookup);   // asked only once the start was over
         }
 
         [Fact]

@@ -12,6 +12,7 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createApiClient, signRequest } from '../api-client.mjs';
+import { toSetArgs } from '../recommendations-feed.mjs';
 
 const exec = promisify(execFile);
 const mcpDir = fileURLToPath(new URL('..', import.meta.url));
@@ -344,6 +345,23 @@ try {
     assert.equal((await fetch(`${url}/api`, { method: 'POST', headers, body })).status, 401);
     const tampered = { ...headers, 'X-Ru7100-Nonce': randomBytes(16).toString('hex') };
     assert.equal((await fetch(`${url}/api`, { method: 'POST', headers: tampered, body })).status, 401);
+  });
+
+  await step('a mac.feed snapshot with rows the TV would refuse is cleaned before publishing', async () => {
+    const messy = { rows: [
+      { id: 'Top Picks!', title: 'Top picks', items: [
+        { id: 'tt0000001', type: 'movie', name: 'Kept', poster: `https://img.example/${'a'.repeat(490)}.jpg` },
+        { id: 'tt1', type: 'movie', name: 'Short id' },
+      ] },
+      { id: 'top-picks', title: 'Same id after normalising', items: [{ id: 'tt0000002', type: 'movie', name: 'Dropped' }] },
+      { id: `because-tt0903747-${'x'.repeat(50)}`, title: 'Because you watched X', items: [{ id: 'tt0000003', type: 'series', name: 'Kept too' }] },
+    ] };
+    const before = (await direct('recs').command('recommendations.get')).version;
+    await direct('recs').command('recommendations.set', toSetArgs(messy));
+    const stored = await direct('recs').command('recommendations.get');
+    assert.equal(stored.version, before + 1);
+    assert.deepEqual(stored.rows.map(row => row.id), ['top-picks', `because-tt0903747-${'x'.repeat(22)}`]);
+    assert.deepEqual(stored.rows[0].items.map(item => [item.id, item.poster ?? null]), [['tt0000001', null]]);
   });
 
   console.log(`# ${passed} passed`);

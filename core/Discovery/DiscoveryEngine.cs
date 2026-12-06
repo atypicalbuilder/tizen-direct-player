@@ -64,6 +64,8 @@ namespace Ru7100.Core.Discovery
         public int CatalogPages { get; set; } = 2;
         /// True while playback starts or runs: the engine waits between requests so it never competes with a start.
         public Func<bool> Busy { get; set; }
+        /// How often a waiting refresh looks at Busy again.
+        public TimeSpan BusyPoll { get; set; } = TimeSpan.FromSeconds(2);
         /// Sources beside Cinemeta (catalog add-ons, TVmaze, TMDB), run in order after the Cinemeta lists.
         public IList<IDiscoverySource> Sources { get; } = new List<IDiscoverySource>();
 
@@ -114,7 +116,7 @@ namespace Ru7100.Core.Discovery
                 catch (Exception) when (!t.IsCancellationRequested) { return null; }
                 lock (facts) facts.Put(id, found, at);
                 return found;
-            }, store, inputs.Library != null);
+            }, store, inputs.Library != null, Busy, BusyPoll);
             foreach (var source in Sources)
             {
                 try { await source.CollectAsync(context, token).ConfigureAwait(false); }
@@ -312,7 +314,7 @@ namespace Ru7100.Core.Discovery
                     await gate.WaitAsync(token).ConfigureAwait(false);
                     try
                     {
-                        while (Busy != null && Busy()) await Task.Delay(2000, token).ConfigureAwait(false);
+                        while (Busy != null && Busy()) await Task.Delay(BusyPoll, token).ConfigureAwait(false);
                         await work(item).ConfigureAwait(false);
                     }
                     finally { gate.Release(); }

@@ -84,13 +84,13 @@ namespace Ru7100.Core.Api
     {
         public const string AlertsKey = "stremio-alerts";
         private const int NewEpisodeLimit = 20;
+        private const int MetaConcurrency = 4;
         private readonly ICatalog catalog;
         private readonly ILibrary library;
         private readonly ISourceResolver sources;
         private readonly IKeyValueStore store;
         private readonly TitleResolver titles;
         private readonly Func<DateTimeOffset> clock;
-        private readonly SemaphoreSlim alertsLock = new SemaphoreSlim(1, 1);
 
         public LibraryCommands(ICatalog catalog, ILibrary library, ISourceResolver sources, IKeyValueStore store, Func<DateTimeOffset> clock = null)
         {
@@ -109,37 +109,43 @@ namespace Ru7100.Core.Api
             var entries = (await library.GetAllAsync(token).ConfigureAwait(false) ?? Array.Empty<LibraryEntry>())
                 .Where(e => e != null && !e.Removed && Matches(e.Name, query))
                 .ToList();
-            var views = new List<LibraryItemView>();
-            foreach (var entry in entries)
+            // Series need their metadata for "up next": looked up a few at a time (not one after another), in order.
+            var views = new LibraryItemView[entries.Count];
+            using (var gate = new SemaphoreSlim(MetaConcurrency, MetaConcurrency))
             {
-                var state = entry.State ?? new LibraryState();
-                var view = new LibraryItemView
+                await Task.WhenAll(entries.Select(async (entry, index) =>
                 {
-                    Id = entry.Id,
-                    Name = entry.Name,
-                    Type = entry.Type,
-                    State = "library",
-                    CurrentVideoId = state.VideoId,
-                    Progress = state.DurationMs > 0 ? Math.Round((double)state.TimeOffsetMs / state.DurationMs * 1000) / 10 : 0,
-                    Notifications = !state.NoNotif,
-                };
-                if (entry.Type == MediaType.Series)
-                {
-                    try
+                    var state = entry.State ?? new LibraryState();
+                    var view = new LibraryItemView
                     {
-                        var meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false);
-                        var next = meta == null ? null : library.NextVideo(entry, meta);
-                        view.NextEpisode = next;
-                        view.State = state.TimeOffsetMs > 1000 ? "watching" : next != null ? "unwatched" : "caught_up";
+                        Id = entry.Id,
+                        Name = entry.Name,
+                        Type = entry.Type,
+                        State = "library",
+                        CurrentVideoId = state.VideoId,
+                        Progress = state.DurationMs > 0 ? Math.Round((double)state.TimeOffsetMs / state.DurationMs * 1000) / 10 : 0,
+                        Notifications = !state.NoNotif,
+                    };
+                    if (entry.Type == MediaType.Series)
+                    {
+                        await gate.WaitAsync(token).ConfigureAwait(false);
+                        try
+                        {
+                            var meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false);
+                            var next = meta == null ? null : library.NextVideo(entry, meta);
+                            view.NextEpisode = next;
+                            view.State = state.TimeOffsetMs > 1000 ? "watching" : next != null ? "unwatched" : "caught_up";
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception) { }
+                        finally { gate.Release(); }
                     }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception) { }
-                }
-                else if (state.TimeOffsetMs > 1000)
-                {
-                    view.State = "watching";
-                }
-                views.Add(view);
+                    else if (state.TimeOffsetMs > 1000)
+                    {
+                        view.State = "watching";
+                    }
+                    views[index] = view;
+                })).ConfigureAwait(false);
             }
             return views.Where(v => status == "all" || v.State == status).ToList();
         }
@@ -148,59 +154,60 @@ namespace Ru7100.Core.Api
         {
             if (sources == null) throw new ApiException("unavailable", "Stream discovery is not configured", 503);
             if ((sinceLastCheck || acknowledge) && store == null) throw new ApiException("unavailable", "Alert storage is not configured", 503);
-            var alerts = sinceLastCheck || acknowledge ? await ReadAlertsAsync(token).ConfigureAwait(false) : new JObject();
-            var announced = (JObject)alerts["announced"];
+            var announced = sinceLastCheck ? (JObject)(await Ru7100.Core.Account.StremioAlerts.ReadAsync(store, token).ConfigureAwait(false))["announced"] : new JObject();
+            var newlyAnnounced = new Dictionary<string, string>(StringComparer.Ordinal);
             var entries = (await library.GetAllAsync(token).ConfigureAwait(false) ?? Array.Empty<LibraryEntry>())
                 .Where(e => e != null && e.Type == MediaType.Series && !e.Removed && !e.Temp && !(e.State?.NoNotif ?? false) && Matches(e.Name, query))
                 .ToList();
             var found = new List<NewEpisode>();
-            var gate = new SemaphoreSlim(4, 4);
             var now = clock();
 
             async Task CheckAsync(LibraryEntry entry)
             {
-                await gate.WaitAsync(token).ConfigureAwait(false);
-                try
+                MetaDetail meta;
+                try { meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception) { return; }
+                if (meta == null) return;
+                var baseline = entry.State?.LastWatched ?? entry.Created;
+                var anime = IsAnime(meta);
+                foreach (var video in meta.Videos ?? Array.Empty<VideoInfo>())
                 {
-                    MetaDetail meta;
-                    try { meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false); }
-                    catch (OperationCanceledException) { throw; }
-                    catch (Exception) { return; }
-                    if (meta == null) return;
-                    var baseline = entry.State?.LastWatched ?? entry.Created;
-                    var anime = IsAnime(meta);
-                    foreach (var video in meta.Videos ?? Array.Empty<VideoInfo>())
+                    lock (found) if (found.Count >= NewEpisodeLimit) return;
+                    if (video.Released != null && video.Released > now) continue;            // not released yet
+                    if (video.Released != null && video.Released <= baseline) continue;
+                    if (library.IsWatched(entry, meta, video.Id)) continue;
+                    if (sinceLastCheck) lock (announced) if (announced[video.Id] != null) continue;
+                    IReadOnlyList<StreamCandidate> ranked;
+                    try
                     {
-                        lock (found) if (found.Count >= NewEpisodeLimit) return;
-                        if (video.Released != null && video.Released > now) continue;            // not released yet
-                        if (video.Released != null && video.Released <= baseline) continue;
-                        if (library.IsWatched(entry, meta, video.Id)) continue;
-                        if (sinceLastCheck) lock (announced) if (announced[video.Id] != null) continue;
-                        IReadOnlyList<StreamCandidate> ranked;
-                        try
-                        {
-                            ranked = await sources.GetRankedAsync(MediaType.Series, video.Id,
-                                new SourceOptions { Episodic = true, IsAnime = anime }, token).ConfigureAwait(false);
-                        }
-                        catch (OperationCanceledException) { throw; }
-                        catch (Exception) { continue; }
-                        if (ranked == null || ranked.Count == 0) continue;
-                        lock (found)
-                        {
-                            if (found.Count >= NewEpisodeLimit) return;
-                            found.Add(new NewEpisode { Series = meta.Summary.Name, SeriesId = meta.Summary.Id, Video = video, BestStream = ToChoice(ranked[0]) });
-                        }
-                        if (acknowledge) lock (announced) announced[video.Id] = now.ToString("o");
+                        ranked = await sources.GetRankedAsync(MediaType.Series, video.Id,
+                            new SourceOptions { Episodic = true, IsAnime = anime }, token).ConfigureAwait(false);
                     }
-                }
-                finally
-                {
-                    gate.Release();
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception) { continue; }
+                    if (ranked == null || ranked.Count == 0) continue;
+                    lock (found)
+                    {
+                        if (found.Count >= NewEpisodeLimit) return;
+                        found.Add(new NewEpisode { Series = meta.Summary.Name, SeriesId = meta.Summary.Id, Video = video, BestStream = ToChoice(ranked[0]) });
+                    }
+                    if (acknowledge) lock (newlyAnnounced) newlyAnnounced[video.Id] = now.ToString("o");
                 }
             }
 
-            await Task.WhenAll(entries.Select(CheckAsync)).ConfigureAwait(false);
-            if (acknowledge) await WriteAlertsAsync(alerts, token).ConfigureAwait(false);
+            using (var gate = new SemaphoreSlim(4, 4))
+            {
+                async Task GatedAsync(LibraryEntry entry)
+                {
+                    await gate.WaitAsync(token).ConfigureAwait(false);
+                    try { await CheckAsync(entry).ConfigureAwait(false); }
+                    finally { gate.Release(); }
+                }
+                await Task.WhenAll(entries.Select(GatedAsync)).ConfigureAwait(false);
+            }
+            if (acknowledge && newlyAnnounced.Count > 0)
+                await Ru7100.Core.Account.StremioAlerts.AnnounceAsync(store, newlyAnnounced, token).ConfigureAwait(false);
             var sorted = found.OrderByDescending(e => e.Video.Released ?? DateTimeOffset.MinValue).ToList();
             return new NewEpisodesResult { Count = sorted.Count, Episodes = sorted };
         }
@@ -277,26 +284,5 @@ namespace Ru7100.Core.Api
         private static bool Matches(string name, string query) =>
             string.IsNullOrEmpty(query) || (name ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
 
-        private async Task<JObject> ReadAlertsAsync(CancellationToken token)
-        {
-            JObject alerts = null;
-            try
-            {
-                var text = await store.ReadAsync(AlertsKey, token).ConfigureAwait(false);
-                if (!string.IsNullOrEmpty(text)) alerts = ApiJson.Parse(text) as JObject;
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception) { }
-            alerts = alerts ?? new JObject();
-            if (!(alerts["announced"] is JObject)) alerts["announced"] = new JObject();
-            return alerts;
-        }
-
-        private async Task WriteAlertsAsync(JObject alerts, CancellationToken token)
-        {
-            await alertsLock.WaitAsync(token).ConfigureAwait(false);
-            try { await store.WriteAsync(AlertsKey, alerts.ToString(Newtonsoft.Json.Formatting.None), token).ConfigureAwait(false); }
-            finally { alertsLock.Release(); }
-        }
     }
 }

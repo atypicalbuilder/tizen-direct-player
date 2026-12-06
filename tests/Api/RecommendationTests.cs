@@ -193,7 +193,7 @@ namespace Ru7100.Tests.Api
             Assert.Equal(JTokenType.Null, rest["events"][0]["videoId"].Type);
             Assert.False((bool)rest["hasMore"]);
 
-            // The cursor never moves back, and acknowledged events are gone.
+            // The cursor never moves back, and the Mac never reads acknowledged events again.
             Assert.Equal(2, (long)(await fixture.Ok("recommendations.feedback.ack", "{\"sequence\":1}", RecommendationsKey))["ackedSequence"]);
             Assert.Single((JArray)(await fixture.Ok("recommendations.feedback.list", "{\"afterSequence\":0}", RecommendationsKey))["events"]);
 
@@ -207,6 +207,39 @@ namespace Ru7100.Tests.Api
             Assert.Equal(400, (await fixture.Run("recommendations.feedback.ack", "{}", RecommendationsKey)).StatusCode);
             Assert.Equal(400, (await fixture.Run("recommendations.feedback.list", "{\"limit\":0}", RecommendationsKey)).StatusCode);
             Assert.Equal(403, (await fixture.Run("recommendations.feedback.ack", "{\"sequence\":3}", PlaybackKey)).StatusCode);
+        }
+
+        [Fact]
+        public async Task AcknowledgedFeedbackStillTeachesTheTvsOwnDiscovery()
+        {
+            var fixture = new ApiFixture();
+            await Record(fixture.Recommendations, FeedbackKinds.ThumbsUp, imdbId: "tt0903747");
+            await Record(fixture.Recommendations, FeedbackKinds.NotInterested, imdbId: "tt1727587");
+            await fixture.Ok("recommendations.feedback.ack", "{\"sequence\":2}", RecommendationsKey);
+
+            Assert.Empty((JArray)(await fixture.Ok("recommendations.feedback.list", null, RecommendationsKey))["events"]);
+            // The TV's discovery engine reads the whole history from the store (DiscoveryRefresher / AppDiscoveryInputs).
+            var all = await fixture.Recommendations.ListFeedbackAsync(0, int.MaxValue, CancellationToken.None);
+            Assert.Equal(new[] { FeedbackKinds.ThumbsUp, FeedbackKinds.NotInterested }, all.Events.Select(e => e.Kind));
+            Assert.False(all.Gap);
+        }
+
+        [Fact]
+        public async Task RetentionKeepsExplicitSignalsOverViewingNoise()
+        {
+            var store = new KeyValueRecommendationsStore(new InMemoryStore());
+            await Record(store, FeedbackKinds.ThumbsDown, imdbId: "tt0000001");
+            await Record(store, FeedbackKinds.NotInterested, imdbId: "tt0000002");
+            await Record(store, FeedbackKinds.ThumbsUp, imdbId: "tt0000003");
+            await Record(store, FeedbackKinds.Completed, imdbId: "tt0000004");
+            for (var i = 0; i < RecommendationLimits.MaxFeedbackKept + 50; i++)
+                await Record(store, FeedbackKinds.Progress, imdbId: "tt0903747", position: i, duration: 10_000);
+            var all = await store.ListFeedbackAsync(0, int.MaxValue, CancellationToken.None);
+            Assert.Equal(RecommendationLimits.MaxFeedbackKept, all.Events.Count);
+            Assert.Equal(new[] { FeedbackKinds.ThumbsDown, FeedbackKinds.NotInterested, FeedbackKinds.ThumbsUp, FeedbackKinds.Completed },
+                all.Events.Take(4).Select(e => e.Kind));
+            Assert.Equal(RecommendationLimits.MaxFeedbackKept + 54, all.Events.Last().Sequence);   // the newest viewing event stays
+            Assert.True((await store.ListFeedbackAsync(null, 10, CancellationToken.None)).Gap);   // unread viewing events were dropped
         }
 
         [Fact]

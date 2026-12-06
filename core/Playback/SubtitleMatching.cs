@@ -12,6 +12,8 @@ namespace Ru7100.Core.Playback
     {
         private static readonly Regex GroupPattern = new Regex(@"-(?<g>[A-Za-z0-9]+)(?:\[[^\]]*\])?$", RegexOptions.Compiled);
         private static readonly Regex ResolutionPattern = new Regex(@"(?<![0-9])(2160|1080|720|576|480)[pi](?![a-z])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        /// Language and hearing-impaired tags after the group, one or several ("-NTb.eng.HI").
+        private static readonly Regex SuffixPattern = new Regex(@"(?:[.\-_](?:HI|SDH|CC|Forced|eng|en))+$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex Extension = new Regex(@"\.(mkv|mp4|avi|m4v|ts|srt|sub|vtt|ass)$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         /// Words after the group that are not part of it (subtitle file names add them: "-SHORTBREHD-HI", "-MTB.Hi").
         private static readonly HashSet<string> NotGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -29,7 +31,7 @@ namespace Ru7100.Core.Playback
             if (string.IsNullOrWhiteSpace(name))
                 return info;
             var text = Extension.Replace(name.Trim(), "");
-            text = Regex.Replace(text, @"[.\-_](HI|SDH|CC|Forced|eng)$", "", RegexOptions.IgnoreCase);
+            text = SuffixPattern.Replace(text, "");
             var match = GroupPattern.Match(text);
             if (match.Success && !NotGroups.Contains(match.Groups["g"].Value))
                 info.Group = match.Groups["g"].Value;

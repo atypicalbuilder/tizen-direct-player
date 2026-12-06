@@ -92,9 +92,23 @@ namespace Ru7100.Tests.App
                 Assert.Equal("embedded:3", controls.Snapshot.SelectedSubtitleId);
                 Assert.Equal(3, h.Player.SelectedSubtitle);
 
+                // Embedded cues expire on the media clock: up while paused, gone once the position passes their end.
+                h.Player.PositionMs = 1000;
                 h.Player.RaiseCue(new SubtitleCue { Text = "Say my name.", StartMs = 1000, DurationMs = 2000, Embedded = true });
                 Assert.Equal("Say my name.", controls.Snapshot.SubtitleText);
                 await h.Clock.AdvanceAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal("Say my name.", controls.Snapshot.SubtitleText);
+                h.Player.PositionMs = 3500;
+                Assert.Null(controls.Snapshot.SubtitleText);
+                // A seek away drops a cue at once.
+                h.Player.PositionMs = 1000;
+                h.Player.RaiseCue(new SubtitleCue { Text = "Again.", StartMs = 1000, DurationMs = 2000, Embedded = true });
+                h.Player.PositionMs = 600_000;
+                Assert.Null(controls.Snapshot.SubtitleText);
+                // A cue without a duration does not stay forever.
+                h.Player.RaiseCue(new SubtitleCue { Text = "No end.", StartMs = 600_000, DurationMs = 0, Embedded = true });
+                Assert.Equal("No end.", controls.Snapshot.SubtitleText);
+                h.Player.PositionMs = 600_000 + SessionPlayerControls.EmbeddedCueMaxMs + 1;
                 Assert.Null(controls.Snapshot.SubtitleText);
 
                 controls.SelectSubtitle(null);

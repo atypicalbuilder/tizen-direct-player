@@ -35,6 +35,9 @@ namespace Ru7100.Core.Ui
         public static string Offset(int ms) =>
             (ms / 1000.0).ToString("+0.00;-0.00;0.00", CultureInfo.InvariantCulture) + " s";
 
+        /// True when the text's first strong character is Hebrew/Arabic, i.e. the paragraph reads right-to-left.
+        public static bool IsRtl(string text) => UiBidi.FirstStrong(text) < 0;
+
         /// Out: no date, a date that has passed, or found out early by the source add-ons (Playback.EarlyReleases).
         public static bool IsReleased(VideoInfo video, DateTimeOffset now) => Ru7100.Core.Playback.EarlyReleases.IsReleased(video, now);
 
@@ -292,6 +295,9 @@ namespace Ru7100.Core.Ui
             string.Join("  ·  ", parts.Where(p => !string.IsNullOrEmpty(p)).Select(p => Tr.Rtl ? UiBidi.Wrap(p, true) : p));
 
         public static IEnumerable<string> Lines(string text) =>
-            (text ?? "").Replace("\r\n", "\n").Split('\n').Where(l => l.Length > 0);
+            (text ?? "").Split(LineBreaks, StringSplitOptions.None).Where(l => l.Length > 0);
+
+        /// CRLF, LF or a bare CR (which the TV's text engine would otherwise draw as a replacement box).
+        private static readonly string[] LineBreaks = { "\r\n", "\n", "\r" };
     }
 }

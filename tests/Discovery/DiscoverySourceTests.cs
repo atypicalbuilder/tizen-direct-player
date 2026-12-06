@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Ru7100.Core;
 using Ru7100.Core.Addons;
 using Ru7100.Core.Api;
 using Ru7100.Core.Discovery;
@@ -195,6 +196,101 @@ namespace Ru7100.Tests.Discovery
             http.Seen.Clear();
             await source.CollectAsync(ctx, CancellationToken.None);
             Assert.DoesNotContain(http.Seen, u => u.Contains("external_ids"));
+        }
+
+        /// Counts writes per key.
+        private sealed class CountingStore : IKeyValueStore
+        {
+            public readonly Dictionary<string, string> Values = new Dictionary<string, string>();
+            public readonly Dictionary<string, int> Writes = new Dictionary<string, int>();
+            public Task<string> ReadAsync(string key, CancellationToken token) => Task.FromResult(Values.TryGetValue(key, out var v) ? v : null);
+            public Task WriteAsync(string key, string value, CancellationToken token)
+            {
+                Values[key] = value;
+                Writes[key] = (Writes.TryGetValue(key, out var n) ? n : 0) + 1;
+                return Task.CompletedTask;
+            }
+        }
+
+        private static NetflixSeedTitle Followed(string id, string name, int daysAgo, int lastSeason = 1) => new NetflixSeedTitle
+        {
+            Id = id, Type = "series", Name = name, Watched = true, LastSeason = lastSeason, LastAt = Now.AddDays(-daysAgo),
+            Signals = { new TasteSignal { Kind = "netflix_series_watched", Weight = 3, At = Now.AddDays(-daysAgo), Family = "netflix" } },
+        };
+
+        private static DiscoveryContext ShowsContext(IKeyValueStore store, int shows, DateTimeOffset? at = null)
+        {
+            var known = Enumerable.Range(0, shows).ToDictionary(i => "tt00030" + i.ToString("00"), i => Facts("tt00030" + i.ToString("00"), "Show " + i, "series", new[] { "Drama" }));
+            var seed = known.Values.Select((f, i) => Followed(f.Id, f.Name, 10 + i)).ToList();
+            var profile = new ProfileBuilder(new DiscoverySettings(), Now).AddNetflixSeed(seed).Finish();
+            profile.ComputeAffinities(id => known.TryGetValue(id, out var f) ? f : null);
+            return new DiscoveryContext(profile, new DiscoverySettings(), at ?? Now, new Dictionary<string, Candidate>(),
+                (type, id, token) => Task.FromResult(known.TryGetValue(id, out var f) ? f : null), store, hasLibrary: false);
+        }
+
+        [Fact]
+        public async Task TvMazeRemembersShowsItDoesNotKnowAndKeepsAnUnchangedCacheAsItIs()
+        {
+            var store = new CountingStore();
+            var http = new Routes();   // every lookup answers 404: TVmaze has none of these shows
+            await new TvMazeShowUpdates(new AddonHttp(http)).CollectAsync(ShowsContext(store, 3), CancellationToken.None);
+            Assert.Equal(3, http.Seen.Count);
+            Assert.Equal(1, store.Writes[DiscoveryKeys.TvMaze]);
+
+            // An hour later, and again the next day: the misses are remembered, nothing is asked and nothing rewritten.
+            http.Seen.Clear();
+            await new TvMazeShowUpdates(new AddonHttp(http)).CollectAsync(ShowsContext(store, 3, Now.AddHours(1)), CancellationToken.None);
+            await new TvMazeShowUpdates(new AddonHttp(http)).CollectAsync(ShowsContext(store, 3, Now.AddDays(1)), CancellationToken.None);
+            Assert.Empty(http.Seen);
+            Assert.Equal(1, store.Writes[DiscoveryKeys.TvMaze]);
+        }
+
+        [Fact]
+        public async Task TvMazeStaysUnderItsRateLimit()
+        {
+            var http = new Routes();
+            for (var i = 0; i < 12; i++)
+            {
+                http.Map.Add(("lookup/shows?imdb=tt00030" + i.ToString("00"), "{\"id\":" + (100 + i) + "}"));
+                http.Map.Add(("shows/" + (100 + i) + "?", @"{""status"":""Running"",""_embedded"":{}}"));
+            }
+            var waits = new List<TimeSpan>();
+            var source = new TvMazeShowUpdates(new AddonHttp(http), delay: (wait, token) => { waits.Add(wait); return Task.CompletedTask; }) { MaxCallsPerWindow = 5 };
+            await source.CollectAsync(ShowsContext(new CountingStore(), 12), CancellationToken.None);
+            Assert.Equal(24, http.Seen.Count);
+            Assert.True(waits.Count >= (24 - 5) / 5, "waits: " + waits.Count);   // at most 5 calls per 10 s window
+            Assert.All(waits, w => Assert.True(w > TimeSpan.Zero && w <= TimeSpan.FromSeconds(10)));
+        }
+
+        [Fact]
+        public async Task TvMazeForgetsShowsNoLongerFollowed()
+        {
+            var store = new CountingStore();
+            var old = new Dictionary<string, TvMazeShowUpdates.ShowInfo>();
+            for (var i = 0; i < 300; i++) old["tt09" + i.ToString("00000")] = new TvMazeShowUpdates.ShowInfo { TvMazeId = 5000 + i, At = Now.AddDays(-90) };
+            store.Values[DiscoveryKeys.TvMaze] = Newtonsoft.Json.JsonConvert.SerializeObject(old);
+            var http = new Routes();
+            await new TvMazeShowUpdates(new AddonHttp(http)).CollectAsync(ShowsContext(store, 2), CancellationToken.None);
+            var kept = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, TvMazeShowUpdates.ShowInfo>>(store.Values[DiscoveryKeys.TvMaze]);
+            Assert.True(kept.Count <= 2, "kept " + kept.Count);
+        }
+
+        [Fact]
+        public async Task TmdbIdMapStaysBounded()
+        {
+            var known = new Dictionary<string, TitleFacts> { ["tt0004002"] = Facts("tt0004002", "Related Film", "movie", new[] { "Thriller" }) };
+            var (ctx, _, store) = Context(Array.Empty<FeedbackEvent>(), known);
+            var ids = Enumerable.Range(0, 3000).ToDictionary(i => "movie:" + (900000 + i), i => "");
+            store.Values[DiscoveryKeys.TmdbIds] = Newtonsoft.Json.JsonConvert.SerializeObject(ids);
+            var http = new Routes();
+            http.Map.Add(("trending/movie/week", @"{""results"":[{""id"":102,""media_type"":""movie""}]}"));
+            http.Map.Add(("trending/tv/week", @"{""results"":[]}"));
+            http.Map.Add(("movie/102/external_ids", @"{""imdb_id"":""tt0004002""}"));
+            var source = new TmdbSource(_ => Task.FromResult(new DiscoveryApiKeys { TmdbReadToken = "t" }), http) { MaxCachedIds = 1000 };
+            await source.CollectAsync(ctx, CancellationToken.None);
+            var kept = Newtonsoft.Json.JsonConvert.DeserializeObject<Dictionary<string, string>>(store.Values[DiscoveryKeys.TmdbIds]);
+            Assert.Equal(1000, kept.Count);
+            Assert.Equal("tt0004002", kept["movie:102"]);   // what this run used stays
         }
     }
 }

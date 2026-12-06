@@ -114,7 +114,12 @@ namespace Ru7100Probe
         public TimeSpan SettleAfter { get; set; } = TimeSpan.FromSeconds(10);
         private long soughtAt = long.MinValue / 2;
         /// Milliseconds, for the rules above (tests replace it).
-        internal Func<long> Clock { get; set; } = () => System.Diagnostics.Stopwatch.GetTimestamp() * 1000 / System.Diagnostics.Stopwatch.Frequency;
+        internal Func<long> Clock { get; set; } = () => TimestampToMilliseconds(System.Diagnostics.Stopwatch.GetTimestamp(), System.Diagnostics.Stopwatch.Frequency);
+
+        /// Ticks to milliseconds without overflow: timestamp * 1000 wraps negative after ~106 days of uptime on a
+        /// nanosecond clock (Linux, so Tizen), which would freeze the hedge and bench timers.
+        internal static long TimestampToMilliseconds(long timestamp, long frequency) =>
+            timestamp / frequency * 1000 + timestamp % frequency * 1000 / frequency;
 
         /// With duplicates limited, a peer that holds blocks and sends nothing for this long while others deliver gives
         /// them back to the others and sits out for BenchFor (or until it delivers), instead of every block near the

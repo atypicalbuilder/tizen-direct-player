@@ -224,11 +224,13 @@ namespace Ru7100.Core.Net
         private async Task RunConnectionAsync(Socket socket)
         {
             Connection connection = null;
+            var counted = false;
             try
             {
                 socket.NoDelay = true;
                 connection = new Connection(this, socket);
                 connections[connection] = 0;   // the watchdog bounds every socket call from here on
+                counted = true;
                 if (Interlocked.Increment(ref stats.Open) > Options.MaxConnections)
                 {
                     Interlocked.Increment(ref stats.Rejected);
@@ -254,7 +256,10 @@ namespace Ru7100.Core.Net
                 }
                 else
                     SafeClose(socket);
-                Interlocked.Decrement(ref stats.Open);
+                // Only what was counted: a socket the peer reset before NoDelay drove Open below zero, and the
+                // MaxConnections check then admitted more than its limit.
+                if (counted)
+                    Interlocked.Decrement(ref stats.Open);
             }
         }
 

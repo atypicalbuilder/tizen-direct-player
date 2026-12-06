@@ -590,7 +590,8 @@ namespace Ru7100.Core.Ui
                 return;
             var style = vm.Settings.SubtitleStyle;
             var lines = UiFormat.Lines(text).ToList();
-            var lineH = (int)Math.Ceiling(style.Size * 1.35);
+            // The TV's line height (UiFormat.LineHeight): a box sized at 1.35 cut the last line of a long cue to "…".
+            var lineH = UiFormat.LineH(style.Size);
             // Estimate wrapping (about 0.52 em per glyph) so long cues grow upward instead of spilling off screen.
             // Sheets: the cue moves to the centre of the free area left of them (inside the safe margin), so a
             // change of track or style can be judged while the sheet is open.
@@ -606,11 +607,12 @@ namespace Ru7100.Core.Ui
             var perLine = Math.Max(10, (int)(width / (style.Size * 0.52)));
             var visualLines = lines.Sum(l => Math.Max(1, (UiBidi.VisibleLength(l) + perLine - 1) / perLine));
             var h = Math.Max(1, visualLines) * lineH + 16;
-            var y = UiFrame.Height - bottom - h;
-            var node = f.Text("subtitle", left, y, width, h, string.Join("\n", lines), style.Size, style.TextColor, style.Bold, UiAlign.Center, wrap: true);
+            var y = Math.Max(UiScale.SafeTop, UiFrame.Height - bottom - h);
+            var node = f.Text("subtitle", left, y, width, UiFrame.Height - bottom - y, string.Join("\n", lines), style.Size, style.TextColor, style.Bold, UiAlign.Center, wrap: true);
             node.Outline = style.Outline;
             node.Fill = style.BoxColor;
             node.TextDir = UiTextDir.PerLine;   // each cue line reads in its own direction
+            node.MoveMs = 0;   // a new cue of another height is placed at once, never glided (mid-glide boxes cut the text)
         }
 
         /// A styled (ASS) track as authored: each line where and how its script places it, in screen pixels, never

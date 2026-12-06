@@ -28,7 +28,7 @@ namespace Ru7100.TvUi
                 b.Append("<style=outline_soft_shadow outline_color=#000000FF shadow_color=#000000C0>");
             if (n.Fill != null)
                 b.Append("<backing=on backing_color=").Append(TextblockColor(n.Fill)).Append('>');
-            var lines = (n.Text ?? "").Replace("\r\n", "\n").Split('\n');
+            var lines = (n.Text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
             b.Append(string.Join("<br>", lines.Select(line => BidiLine(line ?? "", n))));
             if (n.Fill != null)
                 b.Append("</backing>");

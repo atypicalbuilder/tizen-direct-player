@@ -136,6 +136,31 @@ namespace Ru7100.Core.Tests.Account
         }
 
         [Fact]
+        public async Task AnAddonListFetchedBeforeSignOutIsNotKept()
+        {
+            using (var entered = new ManualResetEventSlim())
+            using (var held = new ManualResetEventSlim())
+            {
+                server.Override = r =>
+                {
+                    if (!r.Url.EndsWith("/addonCollectionGet")) return null;
+                    entered.Set();
+                    held.Wait(TimeSpan.FromSeconds(10));
+                    return FixtureHandler.Json(@"{""result"":{""addons"":[{""transportUrl"":""https://torrentio.strem.fun/x/manifest.json"",""manifest"":{""id"":""com.stremio.torrentio.addon"",""name"":""Torrentio"",""resources"":[""stream""],""types"":[""movie""]}}]}}");
+                };
+                store.Values[AccountKeys.StremioAuth] = "{\"authKey\":\"key-1\"}";
+                var account = Account();
+                var fetching = Task.Run(() => account.GetAddonCollectionAsync(CancellationToken.None));
+                Assert.True(entered.Wait(TimeSpan.FromSeconds(10)));
+                await account.SignOutAsync(CancellationToken.None);   // while the account's list is on the wire
+                held.Set();
+                await fetching;
+                // Signed out: the old account's add-ons are not served from the cache.
+                await Assert.ThrowsAsync<StremioNotSignedInException>(() => account.GetAddonCollectionAsync(CancellationToken.None));
+            }
+        }
+
+        [Fact]
         public async Task SignOutClearsKey()
         {
             store.Values[AccountKeys.StremioAuth] = "{\"authKey\":\"key-1\"}";

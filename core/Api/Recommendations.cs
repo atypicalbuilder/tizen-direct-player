@@ -93,9 +93,10 @@ namespace Ru7100.Core.Api
         Task<RecommendationSnapshot> ReplaceAsync(RecommendationSnapshot snapshot, long? expectedVersion, CancellationToken token);
         /// Called by the TV (player, UI). Validates, assigns Sequence (and At when unset), applies the retention cap.
         Task<FeedbackEvent> RecordFeedbackAsync(FeedbackEvent feedback, CancellationToken token);
-        /// Events after afterSequence, or after the stored ack cursor when afterSequence is null.
+        /// Events after afterSequence, or after the stored ack cursor when afterSequence is null. Acknowledged events
+        /// are kept (the TV's own discovery learns from the whole history), so afterSequence 0 returns every kept event.
         Task<FeedbackPage> ListFeedbackAsync(long? afterSequence, int limit, CancellationToken token);
-        /// Moves the ack cursor forward (never back) and drops acknowledged events. Returns the stored cursor.
+        /// Moves the ack cursor forward (never back). Returns the stored cursor.
         Task<long> AckFeedbackAsync(long sequence, CancellationToken token);
     }
 
@@ -111,7 +112,7 @@ namespace Ru7100.Core.Api
         public const int MaxKey = 80;                // titleKey / reasonKey (the TV's translation ids)
         public const int MaxArgs = 8;                // titleArgs / reasonArgs
         public const int MaxArg = 200;
-        public const int MaxFeedbackKept = 2000;     // unacknowledged events kept on the TV; oldest dropped first
+        public const int MaxFeedbackKept = 2000;     // events kept on the TV; superseded viewing events go first, explicit signals last
     }
 
     /// Strict validation of a recommendations.set payload. Throws ApiException (invalid_argument and friends).
@@ -297,8 +298,7 @@ namespace Ru7100.Core.Api
                     At = feedback.At == default(DateTimeOffset) ? clock() : feedback.At,
                 };
                 log.Events.Add(entry);
-                if (log.Events.Count > RecommendationLimits.MaxFeedbackKept)
-                    log.Events.RemoveRange(0, log.Events.Count - RecommendationLimits.MaxFeedbackKept);
+                Prune(log, RecommendationLimits.MaxFeedbackKept);
                 await WriteFeedbackAsync(log, token).ConfigureAwait(false);
                 return entry;
             }
@@ -322,7 +322,7 @@ namespace Ru7100.Core.Api
                 AckedSequence = log.AckedSequence,
                 LatestSequence = log.LatestSequence,
                 HasMore = pending.Count > page.Count,
-                Gap = after >= log.AckedSequence && after < log.LatestSequence && oldest > after + 1,
+                Gap = after >= log.AckedSequence && after < log.LatestSequence && (oldest > after + 1 || log.DroppedUnreadThrough > after),
             };
         }
 
@@ -336,8 +336,8 @@ namespace Ru7100.Core.Api
                     throw ApiException.Invalid("sequence " + sequence + " is newer than the latest event " + log.LatestSequence);
                 if (sequence > log.AckedSequence)
                 {
+                    // Only the cursor moves: the events stay for the TV's own discovery (it reads from sequence 0).
                     log.AckedSequence = sequence;
-                    log.Events.RemoveAll(e => e.Sequence <= sequence);
                     await WriteFeedbackAsync(log, token).ConfigureAwait(false);
                 }
                 return log.AckedSequence;
@@ -352,7 +352,40 @@ namespace Ru7100.Core.Api
         {
             public long LatestSequence { get; set; }
             public long AckedSequence { get; set; }
+            /// Highest sequence the retention cap dropped before it was acknowledged (reported as a gap).
+            public long DroppedUnreadThrough { get; set; }
             public List<FeedbackEvent> Events { get; set; } = new List<FeedbackEvent>();
+        }
+
+        /// Explicit choices the taste profile keeps for months; dropped only when nothing else is left to drop.
+        private static readonly HashSet<string> ExplicitKinds = new HashSet<string>(StringComparer.Ordinal)
+            { FeedbackKinds.ThumbsUp, FeedbackKinds.ThumbsDown, FeedbackKinds.NotInterested };
+        private static readonly HashSet<string> ViewingKinds = new HashSet<string>(StringComparer.Ordinal)
+            { FeedbackKinds.PlayStarted, FeedbackKinds.Progress };
+
+        /// Keeps at most max events. Dropped first: viewing samples (play_started, progress) with a newer event for the
+        /// same title; then the remaining viewing samples; then completions, abandons and library changes; explicit
+        /// thumbs and "not interested" last. Oldest first within each group.
+        private static void Prune(FeedbackLog log, int max)
+        {
+            var excess = log.Events.Count - max;
+            if (excess <= 0) return;
+            var latest = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (var i = 0; i < log.Events.Count; i++) latest[log.Events[i].ImdbId ?? ""] = i;
+            int Rank(FeedbackEvent e, int index) =>
+                ExplicitKinds.Contains(e.Kind) ? 3
+                : !ViewingKinds.Contains(e.Kind) ? 2
+                : latest[e.ImdbId ?? ""] == index ? 1 : 0;
+            var drop = new HashSet<int>(log.Events.Select((e, i) => (Rank: Rank(e, i), Index: i))
+                .OrderBy(x => x.Rank).ThenBy(x => x.Index).Take(excess).Select(x => x.Index));
+            var kept = new List<FeedbackEvent>(max);
+            for (var i = 0; i < log.Events.Count; i++)
+            {
+                var e = log.Events[i];
+                if (!drop.Contains(i)) kept.Add(e);
+                else if (e.Sequence > log.AckedSequence) log.DroppedUnreadThrough = Math.Max(log.DroppedUnreadThrough, e.Sequence);
+            }
+            log.Events = kept;
         }
 
         private async Task<RecommendationSnapshot> ReadSnapshotAsync(string key, CancellationToken token)

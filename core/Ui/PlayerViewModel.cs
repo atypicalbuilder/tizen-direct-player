@@ -64,11 +64,16 @@ namespace Ru7100.Core.Ui
         private long seekIndicatorUntilMs;
         private bool sawActive;
         private bool startReturned;
+        /// An episode chosen in the player (Episodes panel, Previous) is starting while the old one may still show as
+        /// active: until its start returns, the old session neither counts as this start nor ends it.
+        private bool switching;
+        private int startGeneration;
         private string preferenceVideoKey;
         private bool audioPreferenceApplied;
         private bool subtitlePreferenceApplied;
         private long preferenceStartedMs;
         private long lastPositionSeen = -1;
+        private string lastPositionVideoId;   // the video lastPositionSeen belongs to (a retry resumes only its own)
         private PlayerState lastStateSeen;
         private string lastCueSeen, lastStatusSeen, lastErrorSeen;
         private int lastStepSeen;
@@ -389,15 +394,37 @@ namespace Ru7100.Core.Ui
                 Start(request);
         }
 
-        private void Start(PlayRequest play)
+        private void Start(PlayRequest play, bool switchingEpisode = false)
         {
             Card = PlayerCard.None;
             sawActive = false;
             startedMs = NowMs;
             CloseOverlay();
             startReturned = false;
-            Run(token => Services.Player.PlayAsync(play, token), () => startReturned = true, error => ShowFailure(error.Message));
+            switching = switchingEpisode;
+            if (switchingEpisode)
+            {
+                // A failure card (and its Try again) is about the episode that was chosen, not the one it replaced.
+                lastMeta = play.Meta ?? lastMeta;
+                lastVideo = play.Video;
+            }
+            var generation = ++startGeneration;   // an older start that returns late changes nothing
+            Run(token => Services.Player.PlayAsync(play, token), () =>
+            {
+                if (generation != startGeneration) return;
+                startReturned = true;
+                switching = false;
+            }, error =>
+            {
+                if (generation != startGeneration) return;
+                switching = false;
+                ShowFailure(error.Message);
+            });
         }
+
+        /// Another episode of this show from inside the player: the same start as any other (start card and timer,
+        /// failure card with Try again), never a detached request that leaves the screen when it fails.
+        private void Switch(PlayRequest play) => Start(play, Snapshot.SessionActive);
 
         /// The start (or the stream) failed: stay here and say why, with a way forward under the thumb.
         private void ShowFailure(string raw)
@@ -466,10 +493,11 @@ namespace Ru7100.Core.Ui
                 return request;
             var video = CurrentVideo;
             var sameAsRequest = request != null && request.Video?.Id == video?.Id;
+            var seen = lastPositionVideoId == video?.Id ? lastPositionSeen : -1;
             return new PlayRequest
             {
                 Meta = meta, Video = video, Mode = lastBinge ? PlaybackMode.Binge : request?.Mode ?? PlaybackMode.Single,
-                ResumeMs = sameAsRequest ? Math.Max(request.ResumeMs, lastPositionSeen > 0 ? lastPositionSeen : 0) : Math.Max(0, lastPositionSeen),
+                ResumeMs = sameAsRequest ? Math.Max(request.ResumeMs, seen > 0 ? seen : 0) : Math.Max(0, seen),
                 Quality = request?.Quality
             };
         }
@@ -664,8 +692,7 @@ namespace Ru7100.Core.Ui
                 Restart();
                 return;
             }
-            var play = new PlayRequest { Meta = CurrentMeta, Video = previous, Mode = Snapshot.Binge ? PlaybackMode.Binge : PlaybackMode.Single };
-            Shell.RunDetached(token => Services.Player.PlayAsync(play, token));
+            Switch(new PlayRequest { Meta = CurrentMeta, Video = previous, Mode = Snapshot.Binge ? PlaybackMode.Binge : PlaybackMode.Single });
         }
 
         private void Restart()
@@ -984,10 +1011,13 @@ namespace Ru7100.Core.Ui
             var s = Snapshot;
             if (s.SessionActive)
             {
-                sawActive = true;
-                lastMeta = s.Meta ?? lastMeta;
-                lastVideo = s.Meta != null ? s.Video : lastVideo;
-                lastBinge = s.Binge;
+                if (!switching)
+                {
+                    sawActive = true;
+                    lastMeta = s.Meta ?? lastMeta;
+                    lastVideo = s.Meta != null ? s.Video : lastVideo;
+                    lastBinge = s.Binge;
+                }
             }
             else if (sawActive || startReturned && !string.IsNullOrEmpty(s.Error))
             {
@@ -1026,6 +1056,7 @@ namespace Ru7100.Core.Ui
                 if (lastStateSeen == PlayerState.Paused && s.State == PlayerState.Playing)
                     resumeFlashUntilMs = nowMs + ResumeFlashMs;
                 lastPositionSeen = s.PositionMs;
+                lastPositionVideoId = s.Video?.Id;
                 lastStateSeen = s.State;
                 changed = true;
             }
@@ -1077,7 +1108,7 @@ namespace Ru7100.Core.Ui
                 {
                     subtitlePreferenceApplied = true;
                     if (s.SelectedSubtitleId != null)
-                        controls.SelectSubtitle(null);
+                        SelectSubtitleForPreference(controls, null);
                     return;
                 }
                 var selected = s.Subtitles.FirstOrDefault(o => o.Id == s.SelectedSubtitleId);
@@ -1090,7 +1121,7 @@ namespace Ru7100.Core.Ui
                     .OrderBy(o => o.External ? 1 : 0).FirstOrDefault();
                 if (match != null)
                 {
-                    controls.SelectSubtitle(match.Id);
+                    SelectSubtitleForPreference(controls, match.Id);
                     subtitlePreferenceApplied = true;
                 }
                 else if (nowMs - preferenceStartedMs >= SubtitlePreferenceWindowMs)
@@ -1098,6 +1129,16 @@ namespace Ru7100.Core.Ui
                     subtitlePreferenceApplied = true;   // external subtitles had their chance to arrive
                 }
             }
+        }
+
+        /// The saved language applied for the viewer is not their own pick: the engine may still replace it with a
+        /// subtitle made for the playing release in the same language.
+        private static void SelectSubtitleForPreference(IPlayerControls controls, string subtitleId)
+        {
+            if (controls is IAutomaticSubtitleSelection automatic)
+                automatic.SelectSubtitleAutomatically(subtitleId);
+            else
+                controls.SelectSubtitle(subtitleId);
         }
 
         private static int Wrap(int value, int count) => count <= 0 ? 0 : ((value % count) + count) % count;

@@ -75,7 +75,7 @@ namespace Ru7100.Core.Account
                 var s = Current(meta, videoId);
                 s.LastPositionMs = positionMs;
                 if (durationMs > 0) s.DurationMs = durationMs;
-                if (positionMs - s.LastSavedMs < SaveIntervalMs) return Task.CompletedTask;
+                if (Math.Abs(positionMs - s.LastSavedMs) < SaveIntervalMs) return Task.CompletedTask;   // a seek back saves too
                 s.LastSavedMs = positionMs;
             }
             return SaveAsync(meta, videoId, positionMs, durationMs, token);

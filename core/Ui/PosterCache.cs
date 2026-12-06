@@ -95,6 +95,13 @@ namespace Ru7100.Core.Ui
             }
         }
 
+        /// The cache both TV hosts use (the app and the remote-UI dev client): no WebP (the RU7100 cannot decode it;
+        /// metahub art is asked for as JPEG) and the start-up index read on a worker, never on the main loop.
+        public static PosterCache ForTv(string directory) => new PosterCache(directory, webp: false, migrateInBackground: true);
+
+        /// Whether WebP files are kept (false on the TV).
+        public bool AcceptsWebP => webp;
+
         /// Whether the start-up index load has finished (diagnostics, tests).
         public bool IndexReady => ready.IsCompleted;
 

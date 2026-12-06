@@ -15,7 +15,7 @@ namespace Ru7100.Core.App
     /// The remote UI's player and queue (core/Ui IPlayerControls + IQueueControls) over the one PlaybackSession that
     /// the agent API also drives. Snapshot never blocks: it reads the engine's status (lock-free reads plus direct
     /// player properties) and the last subtitle cue. The void commands run in the background; failures are logged.
-    public sealed class SessionPlayerControls : IPlayerControls, IQueueControls, ICreditsControls, IPreloadControls, IDisposable
+    public sealed class SessionPlayerControls : IPlayerControls, IAutomaticSubtitleSelection, IQueueControls, ICreditsControls, IPreloadControls, IDisposable
     {
         private readonly PlaybackSession session;
         private readonly Func<DateTimeOffset> now;
@@ -23,7 +23,7 @@ namespace Ru7100.Core.App
         private readonly object gate = new object();
         private readonly StyledSubtitleView styled = new StyledSubtitleView();
         private string cueText;
-        private DateTimeOffset cueAt;
+        private long cueStartMs;
         private long cueDurationMs;
         private bool cueEmbedded;
         private string cueVideo;
@@ -91,7 +91,7 @@ namespace Ru7100.Core.App
                     var menu = PlaybackMapping.SubtitleMenu(status, session.ExternalSubtitles);
                     snapshot.Subtitles = menu.Select(e => new SubtitleOption { Id = e.Id, Label = e.Label, Language = e.Language, External = e.External }).ToList();
                     snapshot.SelectedSubtitleId = PlaybackMapping.SelectedSubtitleId(tracks?.Subtitle);
-                    snapshot.SubtitleText = snapshot.SelectedSubtitleId == null ? null : CurrentCue(current?.VideoId, at);
+                    snapshot.SubtitleText = snapshot.SelectedSubtitleId == null ? null : CurrentCue(current?.VideoId, snapshot.PositionMs);
                     var chosen = tracks?.Subtitle;
                     if (snapshot.SelectedSubtitleId != null && chosen?.Kind == SubtitleKind.Embedded && chosen.EmbeddedIndex.HasValue)
                     {
@@ -177,7 +177,11 @@ namespace Ru7100.Core.App
             Fire("audio", t => session.SelectAudioAsync(trackIndex, t));
         }
 
-        public void SelectSubtitle(string subtitleId)
+        public void SelectSubtitle(string subtitleId) => SelectSubtitle(subtitleId, "user");
+
+        public void SelectSubtitleAutomatically(string subtitleId) => SelectSubtitle(subtitleId, "preference");
+
+        private void SelectSubtitle(string subtitleId, string reason)
         {
             SubtitleDecision decision;
             if (subtitleId == null)
@@ -194,7 +198,7 @@ namespace Ru7100.Core.App
             }
             lock (gate)
                 cueText = null;
-            Fire("subtitle", t => session.SelectSubtitleAsync(decision, t));
+            Fire("subtitle", t => session.SelectSubtitleAsync(decision, reason, t));
         }
 
         public void ResetSubtitleTiming() => session.ResetSubtitleTiming();
@@ -388,26 +392,37 @@ namespace Ru7100.Core.App
             lock (gate)
             {
                 cueText = string.IsNullOrEmpty(cue?.Text) ? null : cue.Text;
-                cueAt = now();
+                cueStartMs = cue?.StartMs ?? 0;
                 cueDurationMs = cue?.DurationMs ?? 0;
                 cueEmbedded = cue?.Embedded ?? false;
                 cueVideo = session.CurrentVideo?.Id;
             }
         }
 
-        /// Embedded cues from the TV player may never get an explicit clear, so an embedded cue with a duration expires by
-        /// itself. External cues are cleared by the engine's cue pump (and must stay up while paused).
-        private string CurrentCue(string videoId, DateTimeOffset at)
+        /// Embedded cues from the TV player may never get an explicit clear, so an embedded cue expires by itself,
+        /// measured on the media clock (its StartMs is the player position it arrived at): it stays up while paused,
+        /// goes with a seek away, and one without a duration lasts at most EmbeddedCueMaxMs. External cues are cleared
+        /// by the engine's cue pump (and must stay up while paused).
+        private string CurrentCue(string videoId, long positionMs)
         {
             lock (gate)
             {
                 if (cueText == null || cueVideo != videoId)
                     return null;
-                if (cueEmbedded && cueDurationMs > 0 && (at - cueAt).TotalMilliseconds > cueDurationMs + 250)
-                    return null;
+                if (cueEmbedded)
+                {
+                    var lasts = cueDurationMs > 0 ? cueDurationMs + 250 : EmbeddedCueMaxMs;
+                    if (positionMs < cueStartMs - EmbeddedCueEarlyMs || positionMs > cueStartMs + lasts)
+                        return null;
+                }
                 return cueText;
             }
         }
+
+        /// How long an embedded cue without a duration may stay up.
+        public const long EmbeddedCueMaxMs = 8000;
+        /// The position read for the snapshot can trail the one the backend stamped on the cue by a poll or two.
+        private const long EmbeddedCueEarlyMs = 2000;
 
         private static void ThrowUnlessStarted(PlayResult result)
         {

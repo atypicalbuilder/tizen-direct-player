@@ -120,9 +120,13 @@ namespace Ru7100.Core.Playback
         }
 
         /// The most common (reference − ratio × target) difference within ±10 min, by 250 ms bins (with neighbours).
+        /// Bins live in a flat array (a 2000-cue pair casts ~10^6 votes per speed; a dictionary was the TV's bottleneck).
+        /// Ties go to the bin nearest zero, then to the earlier (more negative) bin.
         private static long? Vote(long[] t, long[] r, double ratio)
         {
-            var bins = new Dictionary<long, int>();
+            const int half = (int)(MaxShiftMs / BinMs) + 1;   // bins -2400..2400, with a spare neighbour on each side
+            var bins = new int[2 * half + 1];
+            var any = false;
             var lo = 0;
             foreach (var x in t)
             {
@@ -130,15 +134,24 @@ namespace Ru7100.Core.Playback
                 while (lo < r.Length && r[lo] < at - MaxShiftMs) lo++;
                 for (var j = lo; j < r.Length && r[j] <= at + MaxShiftMs; j++)
                 {
-                    var bin = (long)Math.Floor((r[j] - at) / BinMs);
-                    bins.TryGetValue(bin, out var n);
-                    bins[bin] = n + 1;
+                    bins[(int)Math.Floor((r[j] - at) / BinMs) + half]++;
+                    any = true;
                 }
             }
-            if (bins.Count == 0) return null;
-            int Around(long b) => (bins.TryGetValue(b - 1, out var a) ? a : 0) + bins[b] + (bins.TryGetValue(b + 1, out var c) ? c : 0);
-            var peak = bins.Keys.OrderByDescending(Around).ThenBy(b => Math.Abs(b)).First();
-            return peak * BinMs + BinMs / 2;
+            if (!any) return null;
+            var peak = 0;
+            var peakAround = -1;
+            for (var i = 1; i < bins.Length - 1; i++)
+            {
+                if (bins[i] == 0) continue;   // only bins that got votes can be the peak
+                var around = bins[i - 1] + bins[i] + bins[i + 1];
+                if (around > peakAround || around == peakAround && Math.Abs(i - half) < Math.Abs(peak - half))
+                {
+                    peak = i;
+                    peakAround = around;
+                }
+            }
+            return (long)(peak - half) * BinMs + BinMs / 2;
         }
 
         private static (long Offset, int Matches) Refine(long[] t, long[] r, double scale, long around)
@@ -157,9 +170,10 @@ namespace Ru7100.Core.Playback
         private static (double Scale, long Offset) Fit(long[] t, long[] r, double scale, long offset)
         {
             double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+            var cursor = 0;
             foreach (var x in t)
             {
-                var y = Nearest(r, scale * x + offset);
+                var y = Nearest(r, scale * x + offset, ref cursor);
                 if (y == null || Math.Abs(y.Value - (scale * x + offset)) > ToleranceMs) continue;
                 n++; sx += x; sy += y.Value; sxx += (double)x * x; sxy += (double)x * y.Value;
             }
@@ -175,10 +189,11 @@ namespace Ru7100.Core.Playback
         private static int Count(long[] t, long[] r, double scale, long offset)
         {
             var n = 0;
+            var cursor = 0;
             foreach (var x in t)
             {
                 var at = scale * x + offset;
-                var y = Nearest(r, at);
+                var y = Nearest(r, at, ref cursor);
                 if (y != null && Math.Abs(y.Value - at) <= ToleranceMs) n++;
             }
             return n;
@@ -201,15 +216,14 @@ namespace Ru7100.Core.Playback
             return true;
         }
 
-        private static long? Nearest(long[] sorted, double at)
+        /// The reference start nearest `at`. Callers walk `at` upward (sorted targets, positive scale), so `cursor`, the
+        /// first index at or above the previous `at`, only moves forward: O(N + M) for a whole pass instead of a binary
+        /// search per cue. Same answer as the binary search it replaced (ties go to the later start).
+        private static long? Nearest(long[] sorted, double at, ref int cursor)
         {
             if (sorted.Length == 0) return null;
-            int lo = 0, hi = sorted.Length - 1;
-            while (lo < hi)
-            {
-                var mid = (lo + hi) / 2;
-                if (sorted[mid] < at) lo = mid + 1; else hi = mid;
-            }
+            while (cursor < sorted.Length && sorted[cursor] < at) cursor++;
+            var lo = cursor < sorted.Length ? cursor : sorted.Length - 1;
             var best = sorted[lo];
             if (lo > 0 && Math.Abs(sorted[lo - 1] - at) < Math.Abs(best - at)) best = sorted[lo - 1];
             return best;

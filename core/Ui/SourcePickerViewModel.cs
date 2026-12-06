@@ -221,6 +221,9 @@ namespace Ru7100.Core.Ui
                 Index = RowCount > 0 ? 0 : -1;
         }
 
+        /// The unplayable toggle is drawn (and focusable) only when something is hidden.
+        private int LastToolbarIndex => HiddenCount > 0 ? Qualities.Count : Qualities.Count - 1;
+
         public override bool HandleKey(KeyPress key)
         {
             var entries = Entries;
@@ -230,14 +233,14 @@ namespace Ru7100.Core.Ui
                 case RemoteKey.Back: return false;
                 case RemoteKey.Up:
                     Index = Math.Max(-1, Index - 1);
-                    if (Index < 0) ToolbarIndex = Math.Min(QualityIndex, chips - 1);
+                    if (Index < 0) ToolbarIndex = Math.Max(0, Math.Min(QualityIndex, chips - 1));
                     return true;
                 case RemoteKey.Down: Index = Math.Min(RowCount - 1, Index + 1); return true;
                 case RemoteKey.Left:
                 case RemoteKey.Right:
                     var step = key.Key == RemoteKey.Left ? -1 : 1;
                     if (Index < 0)
-                        ToolbarIndex = Math.Max(0, Math.Min(chips, ToolbarIndex + step));   // chips, then the unplayable toggle
+                        ToolbarIndex = Math.Max(0, Math.Min(LastToolbarIndex, ToolbarIndex + step));   // chips, then the unplayable toggle
                     else
                         SetQuality(QualityIndex + step);   // on the list: straight to the next quality
                     return true;
@@ -245,7 +248,7 @@ namespace Ru7100.Core.Ui
                     if (Index < 0)
                     {
                         if (ToolbarIndex < chips) SetQuality(ToolbarIndex);
-                        else ShowHidden = !ShowHidden;
+                        else if (HiddenCount > 0) ShowHidden = !ShowHidden;
                         return true;
                     }
                     if (Index >= entries.Count)

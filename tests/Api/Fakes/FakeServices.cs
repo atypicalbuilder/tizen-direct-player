@@ -267,14 +267,23 @@ namespace Ru7100.Fakes
         public int PendingPolls { get; set; } = 1;
         public string Code { get; } = "ABCDE";
 
+        private bool begun;
+
         public Task<(string Code, string Link)> BeginLinkAsync(CancellationToken token)
         {
             polls = 0;
+            begun = true;
             return Task.FromResult((Code, "https://www.stremio.com/link?code=" + Code));
         }
 
+        /// Like StremioAccount: a null code means the pending link (InvalidOperationException when none was begun).
         public Task<bool> CompleteLinkAsync(string code, CancellationToken token)
         {
+            if (code == null)
+            {
+                if (!begun) throw new InvalidOperationException("No pending Stremio link code. Call BeginLinkAsync first.");
+                code = Code;
+            }
             if (code != Code) throw new ApiException("link_failed", "Unknown or expired link code");
             if (polls++ < PendingPolls) return Task.FromResult(false);
             IsSignedIn = true;

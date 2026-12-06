@@ -186,12 +186,15 @@ namespace Ru7100.Core.Ui
                     if (SuggestionIndex == 0) Focus = SearchFocus.Keyboard;
                     else SuggestionIndex--;
                     return true;
-                case RemoteKey.Right: SuggestionIndex = Math.Min(Suggestions.Count - 1, SuggestionIndex + 1); return true;
+                case RemoteKey.Right: SuggestionIndex = Math.Max(0, Math.Min(Suggestions.Count - 1, SuggestionIndex + 1)); return true;
                 case RemoteKey.Down:
                     if (Items.Count > 0) Focus = SearchFocus.Results;
                     return true;
                 case RemoteKey.Select:
-                    var chip = Chips[SuggestionIndex];
+                    var chips = Chips;
+                    if (SuggestionIndex >= chips.Count)
+                        return true;
+                    var chip = chips[SuggestionIndex];
                     if (chip.Preset != null)
                     {
                         Shell.Push(new BrowseViewModel(chip.Preset));
@@ -224,6 +227,8 @@ namespace Ru7100.Core.Ui
                     else if (ResultIndex / Columns < (Items.Count - 1) / Columns) ResultIndex = Items.Count - 1;
                     return true;
                 case RemoteKey.Select:
+                    if (ResultIndex >= Items.Count)
+                        return true;
                     var item = Items[ResultIndex].Meta;
                     Services.Memory.RememberSearch(ShownQuery);
                     Shell.Push(new DetailsViewModel(item.Type, item.Id, item));
@@ -350,8 +355,10 @@ namespace Ru7100.Core.Ui
                 restoreIndex = -1;
             }
             SuggestionIndex = Math.Min(SuggestionIndex, Math.Max(0, Suggestions.Count - 1));
-            if (Items.Count == 0 && Focus == SearchFocus.Results && final) Focus = SearchFocus.Keyboard;
-            if (Suggestions.Count == 0 && Focus == SearchFocus.Suggestions && final) Focus = Items.Count > 0 ? SearchFocus.Results : SearchFocus.Keyboard;
+            // Focus never stays on a zone this batch left empty, partial or final (a new query's first catalogs may
+            // have nothing yet): OK there used to read past the end of the list.
+            if (Items.Count == 0 && Focus == SearchFocus.Results) Focus = SearchFocus.Keyboard;
+            if (Suggestions.Count == 0 && Focus == SearchFocus.Suggestions) Focus = Items.Count > 0 ? SearchFocus.Results : SearchFocus.Keyboard;
             PrefetchExtras(inflight?.Token ?? default);
         }
 

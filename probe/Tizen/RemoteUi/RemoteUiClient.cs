@@ -68,9 +68,16 @@ namespace Ru7100Probe
         /// Main thread.
         public void Start()
         {
-            var posters = new PosterCache(Path.Combine(dataDirectory, "posters")) { OnError = TvUiDiagnostics.DownloadFailed };
+            Elementary.IsMirrored = false;
+            window.IsAutoMirroredMode = false;
+            window.IsMirroredMode = false;
+            // Same cache, assets and image budget as the app on the TV (TvUiHost): no WebP (the RU7100 cannot decode
+            // it), the index read on a worker, and generated images in the versioned folder.
+            var posters = PosterCache.ForTv(Path.Combine(dataDirectory, "posters"));
+            posters.OnError = TvUiDiagnostics.DownloadFailed;
             painter = new ElmFramePainter(window, posters);
-            assets = new UiAssets(Path.Combine(dataDirectory, "ui-assets"));
+            painter.Navigating = () => animator.IsAnimating || clock.ElapsedMilliseconds - lastKeyAt < RestBeforeBigFetchMs;
+            assets = new UiAssets(UiAssets.DirectoryIn(dataDirectory));
             var warm = assets;
             System.Threading.Tasks.Task.Run(() => { try { warm.Prewarm(); } catch (Exception) { /* generated on demand instead */ } });
             ShowWaiting("Connecting…");
@@ -341,6 +348,9 @@ namespace Ru7100Probe
             }
         }
 
+        private long lastKeyAt = long.MinValue / 2;
+        private const int RestBeforeBigFetchMs = 250;   // as TvUiHost: fewer pictures per frame while keys arrive
+
         private void OnKey(string name)
         {
             if (channel == null)
@@ -348,6 +358,7 @@ namespace Ru7100Probe
                 if (RemoteKeys.FromTizen(name) == RemoteKey.Back) exitApp();
                 return;
             }
+            lastKeyAt = clock.ElapsedMilliseconds;
             var seq = ++keySeq;
             keySentAt[seq] = clock.ElapsedMilliseconds;
             Send(new JObject { ["t"] = "key", ["name"] = name, ["seq"] = seq });

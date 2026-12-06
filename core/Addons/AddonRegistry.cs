@@ -28,7 +28,7 @@ namespace Ru7100.Core.Addons
         private readonly AsyncCache<IReadOnlyList<AddonDescriptor>> accountCache;
         private readonly AsyncCache<IReadOnlyList<CatalogDescriptor>> manifestCatalogs;
         private readonly SemaphoreSlim writeLock = new SemaphoreSlim(1, 1);
-        private List<StoredAddon> local;
+        private volatile List<StoredAddon> local;
 
         public AddonRegistry(IKeyValueStore store, HttpMessageHandler handler = null,
             Func<CancellationToken, Task<IReadOnlyList<AddonDescriptor>>> accountCollection = null)
@@ -100,6 +100,10 @@ namespace Ru7100.Core.Addons
             }
             return merged;
         }
+
+        /// Whether anything (an installed add-on or the A4 default) can answer `resource`.
+        public async Task<bool> HasResourceAsync(string resource, CancellationToken token) =>
+            (await GetForResourceAsync(resource, null, token).ConfigureAwait(false)).Count > 0;
 
         /// Installed add-ons providing `resource` (optionally for `type`), else the A4 default for it.
         public async Task<IReadOnlyList<AddonDescriptor>> GetForResourceAsync(string resource, MediaType? type, CancellationToken token)
@@ -269,8 +273,8 @@ namespace Ru7100.Core.Addons
                     }
                 }
             }
-            local = list;
-            return list;
+            // A load that read the store before an install or removal saved must not put the older list back.
+            return Interlocked.CompareExchange(ref local, list, null) ?? list;
         }
 
         private async Task SaveLocalAsync(List<StoredAddon> items, CancellationToken token)

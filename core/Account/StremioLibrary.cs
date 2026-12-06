@@ -50,7 +50,15 @@ namespace Ru7100.Core.Account
                 // Signing out keeps the library: it is the TV's own (Stremio is optional sync).
                 // Just linked: the next read waits for the account's library instead of serving the TV's own copy, so
                 // Home shows the account's rows as soon as the sign-in screen closes.
-                account.SignedIn += (sender, args) => { fetchedThisRun = false; fetchBeforeServing = true; };
+                account.SignedIn += (sender, args) =>
+                {
+                    lock (cacheSync)
+                    {
+                        lastFetchedAt = null;
+                        fetchBeforeServing = true;
+                        fetchAllInFlight = null;   // a fetch begun before the link would answer "not signed in"
+                    }
+                };
             }
         }
 
@@ -124,37 +132,53 @@ namespace Ru7100.Core.Account
             return items.Select(LibraryRules.ToEntry).Where(e => e != null && !e.Removed).ToList();
         }
 
-        /// Raw libraryItem objects (removed ones included), with pending writes overlaid.
-        private Task launchRefresh;
-        private bool fetchedThisRun;
-        private bool fetchBeforeServing;
+        /// How long a fetched copy of the account's library answers reads before the next read refreshes it.
+        public static readonly TimeSpan FreshFor = TimeSpan.FromSeconds(60);
 
+        // Guarded by cacheSync.
+        private DateTimeOffset? lastFetchedAt;   // last full fetch that succeeded
+        private bool fetchAttempted;
+        private bool fetchBeforeServing;
+        private Task fetchAllInFlight;
+
+        /// Raw libraryItem objects (removed ones included), with pending writes overlaid.
+        ///
+        /// The saved library answers at once (Continue watching shows without waiting for Stremio). When the last fetch
+        /// is older than FreshFor, the read starts a refresh behind it and later reads see the refreshed copy; a refresh
+        /// that failed (offline, or not signed in yet) is tried again behind the next read, so the library catches up
+        /// without a restart. A read waits for the account only on the very first fetch with nothing saved, and once
+        /// right after linking an account.
         public async Task<IReadOnlyList<JObject>> GetAllRawAsync(CancellationToken token)
         {
             await EnsureLoadedAsync(token).ConfigureAwait(false);
-            if (!fetchedThisRun && !fetchBeforeServing)
+            bool waitForAccount, fresh, attempted;
+            var at = now();
+            lock (cacheSync)
             {
-                // Launch: serve the saved library at once (Continue watching shows without waiting for Stremio) and
-                // refresh it from Stremio behind it; later calls see the refreshed copy. A refresh that failed (offline,
-                // or not signed in yet) is tried again behind the next read, so the library catches up without a restart.
+                waitForAccount = fetchBeforeServing;
+                fetchBeforeServing = false;   // one wait only: if this fetch fails, later reads serve the saved copy again
+                fresh = lastFetchedAt.HasValue && at >= lastFetchedAt.Value && at - lastFetchedAt.Value < FreshFor;
+                attempted = fetchAttempted;
+            }
+            if (!waitForAccount)
+            {
                 var cached = Overlay(null);
-                if (cached.Count > 0)
+                if (fresh) return cached;
+                if (cached.Count > 0 || attempted)
                 {
-                    if (launchRefresh == null || launchRefresh.IsCompleted)
-                        launchRefresh = Task.Run(async () =>
-                        {
-                            try { await FetchAllSharedAsync(CancellationToken.None).ConfigureAwait(false); }
-                            catch (Exception) { /* offline or failed: the cached copy stays */ }
-                        });
+                    RefreshBehind();
                     return cached;
                 }
             }
-            fetchBeforeServing = false;   // one wait only: if this fetch fails, later reads serve the saved copy again
             await FetchAllSharedAsync(token).ConfigureAwait(false);
             return Overlay(null);
         }
 
-        private Task fetchAllInFlight;
+        void RefreshBehind()
+        {
+            FetchAllSharedAsync(CancellationToken.None).ContinueWith(t => { var ignored = t.Exception; },
+                CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
 
         /// One full-library fetch at a time: Home, Search and the recommendations asking together share it (each
         /// used to send its own datastoreGet and rewrite the whole cache). A caller's cancel only stops its wait.
@@ -172,6 +196,7 @@ namespace Ru7100.Core.Account
 
         private async Task FetchAllAsync(CancellationToken token)
         {
+            lock (cacheSync) fetchAttempted = true;
             try
             {
                 var key = await auth.GetAuthKeyAsync(token).ConfigureAwait(false);
@@ -184,7 +209,7 @@ namespace Ru7100.Core.Account
                 }, token).ConfigureAwait(false);
                 var items = (result as JArray ?? new JArray()).OfType<JObject>().ToList();
                 await ReplaceCacheAsync(items, token).ConfigureAwait(false);
-                fetchedThisRun = true;
+                lock (cacheSync) lastFetchedAt = now();
             }
             catch (Exception error) when (OutboxQueue.IsTransient(error) && !token.IsCancellationRequested)
             {
@@ -204,7 +229,7 @@ namespace Ru7100.Core.Account
             try
             {
                 var item = await FetchRemoteAsync(id, token).ConfigureAwait(false);
-                await UpdateCacheAsync(id, item, token).ConfigureAwait(false);
+                await MergeRemoteAsync(id, item, false, null, token).ConfigureAwait(false);
             }
             catch (Exception error) when (OutboxQueue.IsTransient(error) && !token.IsCancellationRequested)
             {
@@ -344,8 +369,8 @@ namespace Ru7100.Core.Account
         {
             if (isAvailable == null) throw new ArgumentNullException(nameof(isAvailable));
             if (catalog == null) throw new InvalidOperationException("A catalog is required for new episodes.");
-            var alerts = await ReadAlertsAsync(token).ConfigureAwait(false);
-            var announced = (JObject)alerts["announced"];
+            var announced = (JObject)(await StremioAlerts.ReadAsync(store, token).ConfigureAwait(false))["announced"];
+            var newlyAnnounced = new Dictionary<string, string>(StringComparer.Ordinal);
             var entries = (await GetAllAsync(token).ConfigureAwait(false))
                 .Where(e => e.Type == MediaType.Series && !e.Removed && !e.Temp && !(e.State?.NoNotif ?? false)
                     && (query == null || (e.Name ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
@@ -384,7 +409,7 @@ namespace Ru7100.Core.Account
                             lock (foundSync)
                             {
                                 found.Add(new NewEpisode { SeriesId = meta.Summary?.Id ?? entry.Id, SeriesName = meta.Summary?.Name ?? entry.Name, Video = video });
-                                if (acknowledge) announced[video.Id] = IsoTime.Format(now());
+                                if (acknowledge) newlyAnnounced[video.Id] = IsoTime.Format(now());
                             }
                         }
                     }
@@ -397,30 +422,21 @@ namespace Ru7100.Core.Account
             }
 
             var sorted = found.OrderByDescending(f => f.Video.Released?.ToUnixTimeMilliseconds() ?? 0).ToList();
-            if (acknowledge) await StoreJson.WriteAsync(store, AccountKeys.StremioAlerts, alerts, token).ConfigureAwait(false);
+            if (acknowledge && newlyAnnounced.Count > 0) await StremioAlerts.AnnounceAsync(store, newlyAnnounced, token).ConfigureAwait(false);
             return sorted;
         }
 
         /// Marks video ids as announced (stremio-alerts.json equivalent).
-        public async Task AcknowledgeAsync(IEnumerable<string> videoIds, CancellationToken token)
+        public Task AcknowledgeAsync(IEnumerable<string> videoIds, CancellationToken token)
         {
-            var alerts = await ReadAlertsAsync(token).ConfigureAwait(false);
-            var announced = (JObject)alerts["announced"];
-            foreach (var id in videoIds) announced[id] = IsoTime.Format(now());
-            await StoreJson.WriteAsync(store, AccountKeys.StremioAlerts, alerts, token).ConfigureAwait(false);
+            var at = IsoTime.Format(now());
+            return StremioAlerts.AnnounceAsync(store, (videoIds ?? Enumerable.Empty<string>()).Select(id => new KeyValuePair<string, string>(id, at)).ToList(), token);
         }
 
         public async Task<IReadOnlyCollection<string>> GetAnnouncedAsync(CancellationToken token)
         {
-            var alerts = await ReadAlertsAsync(token).ConfigureAwait(false);
+            var alerts = await StremioAlerts.ReadAsync(store, token).ConfigureAwait(false);
             return ((JObject)alerts["announced"]).Properties().Select(p => p.Name).ToList();
-        }
-
-        async Task<JObject> ReadAlertsAsync(CancellationToken token)
-        {
-            var alerts = await StoreJson.ReadAsync(store, AccountKeys.StremioAlerts, token).ConfigureAwait(false) as JObject ?? new JObject();
-            if (!(alerts["announced"] is JObject)) alerts["announced"] = new JObject();
-            return alerts;
         }
 
         // ---- remote writes (D1, D2) ----
@@ -455,7 +471,7 @@ namespace Ru7100.Core.Account
             var merged = LibraryOps.ApplyTo(existing, op, now());
             if (merged == null)
             {
-                await UpdateCacheAsync(id, existing, token).ConfigureAwait(false);
+                await MergeRemoteAsync(id, existing, false, op, token).ConfigureAwait(false);
                 return;
             }
             var key = await auth.GetAuthKeyAsync(token).ConfigureAwait(false);
@@ -465,7 +481,7 @@ namespace Ru7100.Core.Account
                 ["collection"] = "libraryItem",
                 ["changes"] = new JArray(merged),
             }, token).ConfigureAwait(false);
-            await UpdateCacheAsync(id, merged, token).ConfigureAwait(false);
+            await MergeRemoteAsync(id, merged, true, op, token).ConfigureAwait(false);
         }
 
         // ---- cache + overlay ----
@@ -504,6 +520,7 @@ namespace Ru7100.Core.Account
         /// library is the source of truth; the account may not have them yet).
         async Task ReplaceCacheAsync(IReadOnlyList<JObject> items, CancellationToken token)
         {
+            var pending = outbox.Snapshot();
             lock (cacheSync)
             {
                 var merged = new List<JObject>();
@@ -511,11 +528,10 @@ namespace Ru7100.Core.Account
                 foreach (var remote in items)
                 {
                     var id = LibraryRules.StringOrNull(remote["_id"]);
-                    if (id != null && cache.TryGetValue(id, out var local) && IsoTime.EpochMs(local["_mtime"]) > IsoTime.EpochMs(remote["_mtime"]))
-                        merged.Add(local);
-                    else
-                        merged.Add(remote);
-                    if (id != null) fromAccount.Add(id);
+                    if (id == null) { merged.Add(remote); continue; }
+                    if (!fromAccount.Add(id)) continue;
+                    cache.TryGetValue(id, out var local);
+                    merged.Add(Newer(id, local, remote, false, pending, null) ?? local);
                 }
                 merged.AddRange(cacheOrder.Where(id => !fromAccount.Contains(id)).Select(id => cache[id]));
                 SetCache(merged);
@@ -523,19 +539,55 @@ namespace Ru7100.Core.Account
             await PersistCacheAsync(token).ConfigureAwait(false);
         }
 
-        async Task UpdateCacheAsync(string id, JObject item, CancellationToken token)
+        /// Takes the account's copy of one title when it is newer than the TV's. remoteWinsTie: the copy the TV just
+        /// wrote (it holds the TV's change). A title the account lacks (remote null) is never dropped.
+        async Task MergeRemoteAsync(string id, JObject remote, bool remoteWinsTie, JObject sending, CancellationToken token)
         {
+            if (id == null || remote == null) return;
+            var pending = outbox.Snapshot();
             lock (cacheSync)
             {
-                if (item == null)
-                {
-                    if (cache.Remove(id)) cacheOrder.Remove(id);
-                }
-                else
-                {
-                    if (!cache.ContainsKey(id)) cacheOrder.Add(id);
-                    cache[id] = (JObject)item.DeepClone();
-                }
+                cache.TryGetValue(id, out var local);
+                var chosen = Newer(id, local, remote, remoteWinsTie, pending, sending);
+                if (chosen == null) return;
+                if (local == null) cacheOrder.Add(id);
+                cache[id] = chosen;
+            }
+            await PersistCacheAsync(token).ConfigureAwait(false);
+        }
+
+        /// The account's copy (with the TV's queued writes folded in) when it wins over the TV's, else null. Newer wins by
+        /// _mtime; a tie keeps the TV's copy, whose writes already sit in it. Folding keeps every change the TV made in its
+        /// own library: against a newer copy only watched marks still apply (LibraryOps.ApplyTo). sending is the write
+        /// that remote already holds.
+        JObject Newer(string id, JObject local, JObject remote, bool remoteWinsTie, IReadOnlyList<JObject> pending, JObject sending)
+        {
+            if (local != null)
+            {
+                long localMs = IsoTime.EpochMs(local["_mtime"]), remoteMs = IsoTime.EpochMs(remote["_mtime"]);
+                if (remoteMs < localMs || (remoteMs == localMs && !remoteWinsTie)) return null;
+            }
+            var item = (JObject)remote.DeepClone();
+            var skipped = sending == null;
+            var at = now();
+            foreach (var op in pending)
+            {
+                if (LibraryOps.MetaId(op) != id) continue;
+                if (!skipped && JToken.DeepEquals(op, sending)) { skipped = true; continue; }
+                try { item = LibraryOps.ApplyTo(item, op, at) ?? item; }
+                catch (Exception) { }
+            }
+            return item;
+        }
+
+        /// Saves the TV's own change to one title. Titles are never dropped from the TV's library.
+        async Task UpdateCacheAsync(string id, JObject item, CancellationToken token)
+        {
+            if (item == null) return;
+            lock (cacheSync)
+            {
+                if (!cache.ContainsKey(id)) cacheOrder.Add(id);
+                cache[id] = (JObject)item.DeepClone();
             }
             await PersistCacheAsync(token).ConfigureAwait(false);
         }
@@ -555,7 +607,9 @@ namespace Ru7100.Core.Account
             }
         }
 
-        /// Cached items (all, or just onlyId) with queued operations applied in order.
+        /// Cached items (all, or just onlyId) with queued operations applied in order. Every write is saved into the
+        /// cache when it is queued, so a write is replayed only onto a copy older than it (one saved before the write, or
+        /// an earlier run's); replaying it onto the copy that already holds it would count a watched mark twice.
         List<JObject> Overlay(string onlyId)
         {
             var items = new Dictionary<string, JObject>(StringComparer.Ordinal);
@@ -576,6 +630,8 @@ namespace Ru7100.Core.Account
                 var id = LibraryOps.MetaId(op);
                 if (id == null || (onlyId != null && id != onlyId)) continue;
                 items.TryGetValue(id, out var existing);
+                var opAt = IsoTime.Parse(op["at"]);
+                if (existing != null && opAt.HasValue && IsoTime.EpochMs(existing["_mtime"]) >= opAt.Value.ToUnixTimeMilliseconds()) continue;
                 JObject updated;
                 try { updated = LibraryOps.ApplyTo(existing, op, at); }
                 catch (Exception) { continue; }

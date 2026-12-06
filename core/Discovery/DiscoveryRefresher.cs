@@ -154,13 +154,17 @@ namespace Ru7100.Core.Discovery
                 NetflixSeed = store == null ? null : (Func<CancellationToken, Task<IReadOnlyList<NetflixSeedTitle>>>)(token => NetflixSeedStore.LoadAsync(store, token)),
                 Playable = sources == null ? null : (Func<TitleFacts, string, CancellationToken, Task<bool?>>)(async (facts, videoId, token) =>
                 {
-                    if (addons != null)
-                    {
-                        var installed = await addons.GetInstalledAsync(token).ConfigureAwait(false);
-                        if (!installed.Any(a => a.SupportsResource("stream"))) return null;   // nothing can answer: show the title
-                    }
                     var type = facts.Type == TitleTypes.Series ? MediaType.Series : MediaType.Movie;
                     var options = new SourceOptions { Episodic = type == MediaType.Series, IsAnime = LanguageClass.IsAnime(facts) };
+                    // The resolver tells an outage (null: show the title, cache nothing) from "nothing to play".
+                    if (sources is SourceResolver resolver) return await resolver.CheckPlayableAsync(type, videoId, options, token).ConfigureAwait(false);
+                    if (addons != null)
+                    {
+                        var canAnswer = addons is AddonRegistry registry
+                            ? await registry.HasResourceAsync("stream", token).ConfigureAwait(false)   // the built-in default counts
+                            : (await addons.GetInstalledAsync(token).ConfigureAwait(false)).Any(a => a.SupportsResource("stream"));
+                        if (!canAnswer) return null;   // nothing can answer: show the title
+                    }
                     var ranked = await sources.GetRankedAsync(type, videoId, options, token).ConfigureAwait(false);
                     return ranked.Count > 0;
                 }),

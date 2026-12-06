@@ -332,12 +332,16 @@ namespace Ru7100Probe.Trailer
             }
             fadingOut = true;
             fadeOutReason = reason;
-            reportOnRelease = report ? videoId : null;
+            // An IMDb-only trailer has no YouTube id: its end is still reported, with the id the UI passed (null), as
+            // Fail does, so the card that asked for it (CardTrailerVideoId null) sees it end and keeps its still art.
+            reportOnRelease = report;
+            reportId = videoId;
             state = report ? "ending" : "fading out";
             Fade(1, FadeOutMs, 0, FadeOutMs);
         }
 
-        private string reportOnRelease;
+        private bool reportOnRelease;
+        private string reportId;
 
         private void Fade(double cover, double coverDurationMs, double vol, double volumeDurationMs)
         {
@@ -376,11 +380,12 @@ namespace Ru7100Probe.Trailer
             {
                 var reason = fadeOutReason;
                 var report = reportOnRelease;
+                var id = reportId;
                 Stop(null);
                 lastEnd = reason ?? lastEnd;
-                state = report != null ? "ended" : "hidden";
-                if (report != null)
-                    ended(report);
+                state = report ? "ended" : "hidden";
+                if (report)
+                    ended(id);
             }
             return false;
         }
@@ -418,7 +423,8 @@ namespace Ru7100Probe.Trailer
                 fadeTimer = IntPtr.Zero;
             }
             fadingOut = false;
-            reportOnRelease = null;
+            reportOnRelease = false;
+            reportId = null;
             var old = player;
             player = null;
             if (old != null)

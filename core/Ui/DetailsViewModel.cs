@@ -190,7 +190,8 @@ namespace Ru7100.Core.Ui
 
         private void ReloadEntry(bool selectSeason)
         {
-            if (Services.Library == null || Services.Account != null && !Services.Account.IsSignedIn)
+            // Signed out too: the TV's own library holds watch state and My List (Stremio is optional sync).
+            if (Services.Library == null)
                 return;
             Load(token => Services.Library.GetAsync(id, token), entry =>
             {
@@ -200,6 +201,9 @@ namespace Ru7100.Core.Ui
         }
 
         private DateTimeOffset Now => Services.Clock.UtcNow;
+
+        /// New-episode alerts are off for this show (an entry saved without a state has them on).
+        private bool AlertsOff => Entry?.State?.NoNotif ?? false;
 
         private void Rebuild(bool selectPrimarySeason)
         {
@@ -520,13 +524,13 @@ namespace Ru7100.Core.Ui
                     };
                     if (type == MediaType.Series)
                     {
-                        var turnOn = Entry.State.NoNotif;
+                        var turnOn = AlertsOff;
                         buttons.Add(new DialogButton(turnOn ? Tr.T("details.alerts.on", "Turn alerts on") : Tr.T("details.alerts.off", "Turn alerts off"),
                             () => Run(token => Services.Library.SetNotificationsAsync(id, turnOn, token), () => ReloadEntry(false))));
                     }
                     buttons.Add(new DialogButton(Tr.T("common.cancel", "Cancel"), null));
                     Shell.ShowDialog(new ConfirmDialog(Tr.F("details.in-library-title", "{0} is in your library", Title),
-                        type == MediaType.Series ? Entry.State.NoNotif ? Tr.T("details.alerts.are-off", "New-episode alerts are off.") : Tr.T("details.alerts.are-on", "New-episode alerts are on.") : null, buttons.ToArray()));
+                        type == MediaType.Series ? AlertsOff ? Tr.T("details.alerts.are-off", "New-episode alerts are off.") : Tr.T("details.alerts.are-on", "New-episode alerts are on.") : null, buttons.ToArray()));
                     break;
                 case DetailsAction.Rate:
                     RateDialog.Show(Shell, Services.Feedback, Meta.Summary, label =>
@@ -536,7 +540,7 @@ namespace Ru7100.Core.Ui
                     });
                     break;
                 case DetailsAction.Notifications:
-                    var enable = Entry.State.NoNotif;
+                    var enable = AlertsOff;
                     Run(token => Services.Library.SetNotificationsAsync(id, enable, token), () => ReloadEntry(false));
                     break;
                 case DetailsAction.MarkWatched:

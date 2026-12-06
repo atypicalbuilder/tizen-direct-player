@@ -540,6 +540,7 @@ namespace Ru7100.Core.Tests.Account
             server.Items["tt0903747"] = Parse(ExistingItem);
             var library = Library();
             await library.GetAllAsync(CancellationToken.None);   // the launch fetch
+            clock = clock.AddMinutes(2);   // past the freshness window: the next reads refresh
             var reads = 0;
             using (var entered = new ManualResetEventSlim())
             using (var held = new ManualResetEventSlim())
@@ -561,6 +562,156 @@ namespace Ru7100.Core.Tests.Account
                 var lists = await Task.WhenAll(home, search);
                 Assert.Equal(1, reads);
                 Assert.All(lists, list => Assert.Single(list));
+            }
+        }
+
+        /// A store whose reads take a moment, so concurrent read-modify-write callers overlap.
+        sealed class SlowReadStore : IKeyValueStore
+        {
+            public readonly MemoryStore Inner = new MemoryStore();
+            public async Task<string> ReadAsync(string key, CancellationToken token)
+            {
+                var value = await Inner.ReadAsync(key, token);
+                await Task.Delay(30, token);
+                return value;
+            }
+            public Task WriteAsync(string key, string value, CancellationToken token) => Inner.WriteAsync(key, value, token);
+        }
+
+        [Fact]
+        public async Task ConcurrentAcknowledgementsKeepEveryAnnouncedEpisode()
+        {
+            var slow = new SlowReadStore();
+            var library = new StremioLibrary(server.Client(), auth, slow, catalog, () => clock);
+            await Task.WhenAll(
+                library.AcknowledgeAsync(new[] { "tt1:1:1" }, CancellationToken.None),
+                library.AcknowledgeAsync(new[] { "tt2:1:1" }, CancellationToken.None),
+                library.AcknowledgeAsync(new[] { "tt3:1:1" }, CancellationToken.None));
+            Assert.Equal(new[] { "tt1:1:1", "tt2:1:1", "tt3:1:1" }, (await library.GetAnnouncedAsync(CancellationToken.None)).OrderBy(i => i).ToArray());
+        }
+
+        /// Puts items straight into the TV's saved library, as an earlier run would have left it.
+        void SaveTvLibrary(params string[] items) =>
+            store.Values[AccountKeys.StremioLibraryCache] = "[" + string.Join(",", items) + "]";
+
+        [Fact]
+        public async Task ASingleTitleReadKeepsATitleOnlyTheTvHas()
+        {
+            // Played on the TV; the account never got it (its send was dropped). Opening the title asks the account.
+            SaveTvLibrary(@"{""_id"":""tt9"",""name"":""Nine"",""type"":""movie"",""_ctime"":""2026-11-18T08:00:00.000Z"",""_mtime"":""2026-11-18T08:00:00.000Z"",""state"":{""video_id"":""tt9"",""timeOffset"":600000,""duration"":8000000}}");
+            var library = Library();
+            var entry = await library.GetAsync("tt9", CancellationToken.None);
+            Assert.NotNull(entry);
+            Assert.Equal(600_000, entry.State.TimeOffsetMs);
+            Assert.Contains("tt9", store.Values[AccountKeys.StremioLibraryCache]);   // still saved
+            Assert.Single(await Library().GetAllAsync(CancellationToken.None));
+        }
+
+        [Fact]
+        public async Task ASingleTitleReadDoesNotRewindNewerTvProgress()
+        {
+            SaveTvLibrary(@"{""_id"":""tt0133093"",""name"":""The Matrix"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""_mtime"":""2026-11-18T09:30:00.000Z"",""state"":{""video_id"":""tt0133093"",""timeOffset"":600000,""duration"":8000000}}");
+            server.Items["tt0133093"] = Parse(@"{""_id"":""tt0133093"",""name"":""The Matrix"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""_mtime"":""2026-11-18T09:00:00.000Z"",""state"":{""video_id"":""tt0133093"",""timeOffset"":100000,""duration"":8000000}}");
+            var library = Library();
+            Assert.Equal(600_000, (await library.GetAsync("tt0133093", CancellationToken.None)).State.TimeOffsetMs);
+            Assert.Equal(600_000, (await Library().GetAsync("tt0133093", CancellationToken.None)).State.TimeOffsetMs);   // and saved so
+
+            // A newer copy on the account still wins.
+            server.Items["tt0133093"]["_mtime"] = "2026-11-18T09:45:00.000Z";
+            server.Items["tt0133093"]["state"]["timeOffset"] = 900_000;
+            Assert.Equal(900_000, (await library.GetAsync("tt0133093", CancellationToken.None)).State.TimeOffsetMs);
+        }
+
+        [Fact]
+        public async Task AnOfflineWatchedMarkCountsOnce()
+        {
+            var meta = Metas.Movie("tt0133093", "The Matrix");
+            server.Items["tt0133093"] = Parse(@"{""_id"":""tt0133093"",""name"":""The Matrix"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""_mtime"":""2026-11-18T09:00:00.000Z"",""state"":{""timesWatched"":0}}");
+            var library = Library();
+            await library.GetAllAsync(CancellationToken.None);
+            auth.Key = null;
+            await library.MarkWatchedAsync(meta, "tt0133093", true, CancellationToken.None);
+            Assert.Equal(1, library.PendingWrites);
+            Assert.Equal(1, (await library.GetAsync("tt0133093", CancellationToken.None)).State.TimesWatched);
+            Assert.Equal(1, (await library.GetAllAsync(CancellationToken.None)).Single().State.TimesWatched);
+            Assert.Equal(1, (await Library().GetAllAsync(CancellationToken.None)).Single().State.TimesWatched);   // after a restart too
+
+            auth.Key = "key-1";
+            Assert.True(await library.FlushAsync(CancellationToken.None));
+            Assert.Equal(1, (int)server.Items["tt0133093"]["state"]["timesWatched"]);
+            Assert.Equal(1, (await library.GetAllAsync(CancellationToken.None)).Single().State.TimesWatched);
+        }
+
+        [Fact]
+        public async Task AnOlderTvRemoveDoesNotUndoANewerChangeOnTheAccount()
+        {
+            server.Items["tt0133093"] = Parse(@"{""_id"":""tt0133093"",""name"":""The Matrix"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""_mtime"":""2026-11-18T09:00:00.000Z"",""removed"":false,""state"":{""noNotif"":false}}");
+            var library = Library();
+            await library.GetAllAsync(CancellationToken.None);
+            auth.Key = null;   // the TV removes it and turns notifications off while the account is unreachable
+            await library.RemoveAsync("tt0133093", CancellationToken.None);
+            await library.SetNotificationsAsync("tt0133093", false, CancellationToken.None);
+            Assert.Equal(2, library.PendingWrites);
+
+            server.Items["tt0133093"]["_mtime"] = "2026-11-18T11:00:00.000Z";   // changed later on another device
+            server.Items["tt0133093"]["removed"] = false;
+            auth.Key = "key-1";
+            Assert.True(await library.FlushAsync(CancellationToken.None));
+            Assert.False((bool)server.Items["tt0133093"]["removed"]);
+            Assert.False((bool)server.Items["tt0133093"]["state"]["noNotif"]);
+            Assert.Empty(server.Puts);
+        }
+
+        [Fact]
+        public async Task AnOlderWatchedMarkDoesNotBringBackATitleRemovedLater()
+        {
+            var meta = Metas.Movie("tt0133093", "The Matrix");
+            server.Items["tt0133093"] = Parse(@"{""_id"":""tt0133093"",""name"":""The Matrix"",""type"":""movie"",""_ctime"":""2020-01-01T00:00:00.000Z"",""_mtime"":""2026-11-18T09:00:00.000Z"",""state"":{""timesWatched"":0}}");
+            var library = Library();
+            await library.GetAllAsync(CancellationToken.None);
+            auth.Key = null;
+            await library.MarkWatchedAsync(meta, "tt0133093", true, CancellationToken.None);
+            server.Items["tt0133093"]["_mtime"] = "2026-11-18T11:00:00.000Z";   // removed later on another device
+            server.Items["tt0133093"]["removed"] = true;
+
+            auth.Key = "key-1";
+            Assert.True(await library.FlushAsync(CancellationToken.None));
+            Assert.True((bool)server.Items["tt0133093"]["removed"]);
+            Assert.Equal(1, (int)server.Items["tt0133093"]["state"]["flaggedWatched"]);   // the mark itself still lands
+            Assert.Equal("2026-11-18T11:00:00.000Z", (string)server.Items["tt0133093"]["_mtime"]);
+        }
+
+        [Fact]
+        public async Task LibraryReadsReuseAFreshFetchAndNeverWaitForALaterOne()
+        {
+            server.Items["tt0903747"] = Parse(ExistingItem);
+            var library = Library();
+            await library.GetAllAsync(CancellationToken.None);   // the launch fetch
+            var reads = 0;
+            server.Override = request =>
+            {
+                if (request.Url.EndsWith("/datastoreGet", StringComparison.Ordinal)) Interlocked.Increment(ref reads);
+                return null;
+            };
+            for (var i = 0; i < 5; i++) Assert.Single(await library.GetAllAsync(CancellationToken.None));
+            Assert.Equal(0, reads);   // Home, Search and discovery reading within a minute share the last fetch
+
+            using (var held = new ManualResetEventSlim())
+            {
+                server.Override = request =>
+                {
+                    if (request.Url.EndsWith("/datastoreGet", StringComparison.Ordinal))
+                    {
+                        Interlocked.Increment(ref reads);
+                        held.Wait(TimeSpan.FromSeconds(10));
+                    }
+                    return null;
+                };
+                clock = clock.AddMinutes(2);
+                var read = library.GetAllAsync(CancellationToken.None);
+                Assert.True(read.Wait(TimeSpan.FromSeconds(5)));   // the saved copy answers while the refresh runs behind it
+                Assert.Single(read.Result);
+                held.Set();
             }
         }
 

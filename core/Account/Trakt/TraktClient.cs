@@ -62,6 +62,10 @@ namespace Ru7100.Core.Account.Trakt
         readonly Func<DateTimeOffset> now;
         readonly string baseUrl;
         readonly ConcurrentDictionary<string, JObject> episodeCache = new ConcurrentDictionary<string, JObject>(StringComparer.Ordinal);
+
+        /// Episode lookups kept in memory; past this the cache starts over (a lookup is one cheap request per episode).
+        public const int EpisodeCacheLimit = 256;
+        public int CachedEpisodes => episodeCache.Count;
         readonly SemaphoreSlim tokenGate = new SemaphoreSlim(1, 1);
 
         public TraktClient(HttpMessageHandler handler, IKeyValueStore store, Func<DateTimeOffset> now = null, string baseUrl = "https://api.trakt.tv")
@@ -160,6 +164,7 @@ namespace Ru7100.Core.Account.Trakt
             {
                 var path = "/shows/" + Uri.EscapeDataString(target.ImdbId) + "/seasons/" + target.Season + "/episodes/" + target.Episode + "?extended=full";
                 var episode = await AuthorizedAsync(HttpMethod.Get, path, null, token).ConfigureAwait(false);
+                if (episodeCache.Count >= EpisodeCacheLimit) episodeCache.Clear();
                 episodeCache[key] = episode;
                 return episode;
             }

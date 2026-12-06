@@ -48,11 +48,16 @@ namespace Ru7100.Core.Api
             var text = query ?? "";
             var match = EpisodePattern.Match(text);
             if (!match.Success) return (text.Trim(), null, null);
-            var season = int.Parse(match.Groups[1].Success ? match.Groups[1].Value : match.Groups[3].Value);
-            var episode = int.Parse(match.Groups[2].Success ? match.Groups[2].Value : match.Groups[4].Value);
+            // A number that does not fit (or digits of another script) is not an episode: search the text as typed.
+            if (!TryNumber(match.Groups[1].Success ? match.Groups[1].Value : match.Groups[3].Value, out var season)
+                || !TryNumber(match.Groups[2].Success ? match.Groups[2].Value : match.Groups[4].Value, out var episode))
+                return (text.Trim(), null, null);
             var rest = Regex.Replace(text.Remove(match.Index, match.Length).Insert(match.Index, " "), "\\s+", " ").Trim();
             return (rest, season, episode);
         }
+
+        internal static bool TryNumber(string digits, out int value) =>
+            int.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out value);
 
         public static double TitleSimilarity(string query, string title)
         {

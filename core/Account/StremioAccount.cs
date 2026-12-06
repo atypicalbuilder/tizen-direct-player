@@ -37,8 +37,10 @@ namespace Ru7100.Core.Account
         readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
         string authKey;
         bool loaded;
-        IReadOnlyList<AddonDescriptor> addonCache;
+        readonly object addonSync = new object();
+        IReadOnlyList<AddonDescriptor> addonCache;      // guarded by addonSync
         DateTimeOffset addonCacheExpires;
+        long addonGeneration;                           // bumped on sign-in and sign-out
 
         public StremioAccount(StremioApiClient api, IKeyValueStore store, Func<DateTimeOffset> now = null)
         {
@@ -158,12 +160,22 @@ namespace Ru7100.Core.Account
             await gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (addonCache != null && now() < addonCacheExpires) return addonCache;
+                long generation;
+                lock (addonSync)
+                {
+                    if (addonCache != null && now() < addonCacheExpires) return addonCache;
+                    generation = addonGeneration;
+                }
                 var key = await GetAuthKeyAsync(token).ConfigureAwait(false);
                 var result = await api.PostAsync("addonCollectionGet", new JObject { ["authKey"] = key, ["update"] = true }, token).ConfigureAwait(false);
                 var list = MapAddons(result);
-                addonCache = list;
-                addonCacheExpires = now() + AddonCacheTtl;
+                lock (addonSync)
+                {
+                    // An account change while this was on the wire: the list belongs to the previous account.
+                    if (generation != addonGeneration) return list;
+                    addonCache = list;
+                    addonCacheExpires = now() + AddonCacheTtl;
+                }
                 return list;
             }
             finally
@@ -174,7 +186,11 @@ namespace Ru7100.Core.Account
 
         void InvalidateAddonCache()
         {
-            addonCache = null;
+            lock (addonSync)
+            {
+                addonCache = null;
+                addonGeneration++;
+            }
         }
 
         internal static IReadOnlyList<AddonDescriptor> MapAddons(JToken result)

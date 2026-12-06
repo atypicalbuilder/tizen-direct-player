@@ -566,6 +566,9 @@ namespace Ru7100.TvUi
                 {
                     entry.ImageUrl = node.ImageUrl;
                     entry.ImageW = entry.ImageH = 0;
+                    // Not loaded until the new picture is: otherwise parking before it arrives kept (and Unpark showed)
+                    // the previous picture, and a 0 × 0 size let a full-screen backdrop past the parked-picture cap.
+                    entry.Loaded = null;
                     entry.Opaque = null;
                     entry.Border = -1;   // a new file: its fill state is set again once
                     entry.Filled = null;

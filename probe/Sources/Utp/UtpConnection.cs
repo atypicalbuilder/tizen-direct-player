@@ -527,7 +527,7 @@ namespace Ru7100Probe.Utp
             byte[] copy = null;
             if (payload > 0)
             {
-                copy = context.Buffers.Rent();
+                copy = RentFor(payload);
                 Buffer.BlockCopy(buffer, header.PayloadOffset, copy, 0, payload);
             }
             inRing[index] = new Segment { Buffer = copy, Count = payload, Present = true, Fin = isFin };
@@ -540,6 +540,10 @@ namespace Ru7100Probe.Utp
             }
             SendState(now);   // immediately, with the selective ACK, so the sender can repair the hole
         }
+
+        /// A pooled buffer when the payload fits, else an exact one. Datagrams arrive up to 64 KiB (jumbo frames,
+        /// misbehaving peers) while pooled buffers are 2 KiB; the pool's Return ignores the odd sizes.
+        private byte[] RentFor(int count) => count <= UtpBufferPool.BufferSize ? context.Buffers.Rent() : new byte[count];
 
         private void Deliver(byte[] buffer, int offset, int count, bool owned, bool fin, ushort seq)
         {
@@ -573,7 +577,7 @@ namespace Ru7100Probe.Utp
                     {
                         if (!owned)
                         {
-                            var copy = context.Buffers.Rent();
+                            var copy = RentFor(count - copied);
                             Buffer.BlockCopy(buffer, offset + copied, copy, 0, count - copied);
                             Enqueue(copy, 0, count - copied);
                         }

@@ -67,24 +67,62 @@ namespace Ru7100.Core.Playback
             task.ContinueWith(t => { var _ = t.Exception; }, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
 
-        /// Cancels the returned source after `budget` on the given clock (or when the parent token fires).
-        public static CancellationTokenSource Budget(IClock clock, TimeSpan budget, CancellationToken parent)
-        {
-            var source = CancellationTokenSource.CreateLinkedTokenSource(parent);
-            var token = source.Token;
-            _ = BudgetTimer(clock, budget, source, token);
-            return source;
-        }
+        /// Cancels the returned source after `budget` on the given clock (or when the parent token fires). Disposing it
+        /// stops the timer: a finished operation no longer keeps a pending delay alive for the rest of its budget.
+        public static CancellationTokenSource Budget(IClock clock, TimeSpan budget, CancellationToken parent) =>
+            new BudgetSource(clock, budget, parent);
 
-        private static async Task BudgetTimer(IClock clock, TimeSpan budget, CancellationTokenSource source, CancellationToken token)
+        private sealed class BudgetSource : CancellationTokenSource
         {
-            try
+            private readonly CancellationTokenSource timer = new CancellationTokenSource();
+            private readonly CancellationTokenRegistration parentRegistration;
+            private int disposed;
+
+            public BudgetSource(IClock clock, TimeSpan budget, CancellationToken parent)
             {
-                await clock.Delay(budget, token).ConfigureAwait(false);
-                source.Cancel();
+                var timerToken = timer.Token;
+                if (parent.CanBeCanceled)
+                    parentRegistration = parent.Register(state => ((BudgetSource)state).CancelQuietly(), this);
+                _ = RunAsync(clock, budget, timerToken);
             }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
+
+            private async Task RunAsync(IClock clock, TimeSpan budget, CancellationToken timerToken)
+            {
+                try
+                {
+                    await clock.Delay(budget, timerToken).ConfigureAwait(false);
+                    CancelQuietly();
+                }
+                catch (OperationCanceledException) { }
+                catch (ObjectDisposedException) { }
+            }
+
+            private void CancelQuietly()
+            {
+                if (Volatile.Read(ref disposed) == 1)
+                    return;
+                try { Cancel(); }
+                catch (ObjectDisposedException) { }
+                catch (AggregateException) { }
+                StopTimer();
+            }
+
+            private void StopTimer()
+            {
+                try { timer.Cancel(); }
+                catch (ObjectDisposedException) { }
+                catch (AggregateException) { }
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing && Interlocked.Exchange(ref disposed, 1) == 0)
+                {
+                    parentRegistration.Dispose();
+                    StopTimer();
+                }
+                base.Dispose(disposing);
+            }
         }
     }
 }

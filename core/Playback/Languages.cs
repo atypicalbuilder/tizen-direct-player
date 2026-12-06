@@ -85,14 +85,17 @@ namespace Ru7100.Core.Playback
         {
             if (string.IsNullOrEmpty(title))
                 return null;
-            foreach (var l in Known)
-            {
-                var pattern = @"\b(?:" + l.Code + "|" + l.Name + @")\b" + (l.NativeName != null ? "|" + Regex.Escape(l.NativeName) : "");
-                if (Regex.IsMatch(title, pattern, RegexOptions.IgnoreCase))
-                    return l.Code;
-            }
+            foreach (var (code, pattern) in TitlePatterns.Value)
+                if (pattern.IsMatch(title))
+                    return code;
             return null;
         }
+
+        /// One pattern per known language, built once (Regex.IsMatch with a pattern string re-parsed all of them on
+        /// every call once they outgrew the regex cache).
+        private static readonly Lazy<(string Code, Regex Pattern)[]> TitlePatterns = new Lazy<(string, Regex)[]>(() =>
+            Known.Select(l => (l.Code, new Regex(@"\b(?:" + l.Code + "|" + l.Name + @")\b" + (l.NativeName != null ? "|" + Regex.Escape(l.NativeName) : ""),
+                RegexOptions.IgnoreCase))).ToArray());
 
         /// English name ("Spanish"); the code itself when unknown.
         public static string Name(string code) => Find(code)?.Name ?? code;

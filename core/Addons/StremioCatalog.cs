@@ -168,8 +168,10 @@ namespace Ru7100.Core.Addons
             var text = query ?? "";
             var match = EpisodePattern.Match(text);
             if (!match.Success) return new EpisodeQuery { Query = text.Trim() };
-            var season = int.Parse(match.Groups[1].Success ? match.Groups[1].Value : match.Groups[3].Value, CultureInfo.InvariantCulture);
-            var episode = int.Parse(match.Groups[2].Success ? match.Groups[2].Value : match.Groups[4].Value, CultureInfo.InvariantCulture);
+            // A number that does not fit is not an episode: search the text as typed.
+            if (!int.TryParse(match.Groups[1].Success ? match.Groups[1].Value : match.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var season)
+                || !int.TryParse(match.Groups[2].Success ? match.Groups[2].Value : match.Groups[4].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var episode))
+                return new EpisodeQuery { Query = text.Trim() };
             var stripped = text.Substring(0, match.Index) + " " + text.Substring(match.Index + match.Length);
             return new EpisodeQuery { Query = Spaces.Replace(stripped, " ").Trim(), Season = season, Episode = episode };
         }
