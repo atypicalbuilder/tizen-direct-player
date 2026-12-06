@@ -630,7 +630,9 @@ namespace Ru7100Probe
                 var head = PlayheadPiece();
                 if (head < 0)
                     head = incoming;
-                var behindPieces = (int)Math.Min(slotCount / 4, BehindBytes / pieceLength);
+                var behindPieces = BehindSlotsLocked();
+                var aheadSlots = AheadSlotsLocked();
+                var bits = manager?.Bitfield;
                 var best = -1;
                 long bestScore = long.MinValue;
                 foreach (var piece in pieceSlot.Keys)
@@ -642,12 +644,16 @@ namespace Ru7100Probe
                     long score;
                     if (piece < head - behindPieces)
                         score = 3_000_000L + (head - piece);       // watched long ago
-                    else if (piece > head + AheadSlotsLocked())
+                    else if (piece > head + aheadSlots)
                         score = 2_000_000L + (piece - head);       // beyond the buffer
                     else if (piece < head)
                         score = 1_000_000L + (head - piece);       // inside the rewind window
+                    else if (bits != null && piece >= 0 && piece < bits.Length && !bits[piece])
+                        // In-progress (unverified) piece inside the playhead buffer: evicting it causes a guaranteed
+                        // SHA-1 hash failure once its remaining blocks arrive, so protect it ahead of verified pieces.
+                        score = -1_000_000L + (piece - head);
                     else
-                        score = piece - head;                      // in the buffer: furthest first
+                        score = piece - head;                      // verified in the buffer: furthest first
                     if (score > bestScore)
                     {
                         bestScore = score;
@@ -665,13 +671,26 @@ namespace Ru7100Probe
             }
 
             // Must hold gate.
-            private int AheadSlotsLocked()
+            private int ActivePinsLocked()
             {
-                var behind = (int)Math.Min(slotCount / 4, BehindBytes / pieceLength);
                 var pins = pinned.Count + (prefetchHold.IsCancellationRequested ? 0 : prefetched.Count);
                 if (IsPinned(PlayheadPiece()))
                     pins--;   // the cursor already occupies the first slot of the request window
-                return Math.Max(2, slotCount - behind - pins - 2);
+                return Math.Max(0, pins);
+            }
+
+            // Must hold gate.
+            private int BehindSlotsLocked()
+            {
+                var remaining = Math.Max(0, slotCount - ActivePinsLocked() - 2);
+                var maxBehind = Math.Min(slotCount * 3 / 8, Math.Max(0, remaining - Math.Max(3, remaining / 2)));
+                return (int)Math.Min(maxBehind, BehindBytes / pieceLength);
+            }
+
+            // Must hold gate.
+            private int AheadSlotsLocked()
+            {
+                return Math.Max(2, slotCount - BehindSlotsLocked() - ActivePinsLocked() - 2);
             }
 
             // Must hold gate.

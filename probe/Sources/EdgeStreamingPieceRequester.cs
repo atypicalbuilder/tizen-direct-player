@@ -353,13 +353,16 @@ namespace Ru7100Probe
             hedgePiece = HighPriorityPieceIndex;   // a seek: everyone helps with where the player lands
 
             var fastestPeers = allPeers.Where(t => t.Peer.DownloadSpeed > 50 * 1024).ToArray();
+            if (fastestPeers.Length == 0)
+                fastestPeers = allPeers;
+            var urgentEnd = Math.Min(HighPriorityPieceIndex + 1, bitfield.Length - 1);
             foreach (var supportsFastPeer in new[] { true, false })
                 for (int i = 0; i < 4; i++)
                     foreach (var peer in fastestPeers.Where(p => p.Peer.SupportsFastPeer == supportsFastPeer))
                         AddRequests(peer.Peer, peer.Available, otherAvailable, HighPriorityPieceIndex,
-                            Math.Min(HighPriorityPieceIndex + 1, bitfield.Length - 1), 2, (i + 1) * 2);
+                            urgentEnd, 4, (i + 1) * 2);
 
-            foreach (var peer in peers)
+            foreach (var peer in allPeers)
                 AddRequests(peer.Peer, peer.Available, otherAvailable);
         }
 

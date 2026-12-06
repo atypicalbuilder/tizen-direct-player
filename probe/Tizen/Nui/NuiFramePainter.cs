@@ -159,8 +159,9 @@ namespace Ru7100.TvUi
             subtitleOutline.Add("color", new PropertyValue(new Color(0f, 0f, 0f, 1f)));
             subtitleOutline.Add("width", new PropertyValue(2.5f));
             subtitleShadow = new PropertyMap();
-            subtitleShadow.Add("color", new PropertyValue(new Color(0f, 0f, 0f, 0.75f)));
-            subtitleShadow.Add("offset", new PropertyValue(new Vector2(2f, 3f)));
+            subtitleShadow.Add("color", new PropertyValue(new Color(0f, 0f, 0f, 0.85f)));
+            subtitleShadow.Add("offset", new PropertyValue(new Vector2(0f, 3f)));
+            subtitleShadow.Add("blurRadius", new PropertyValue(6f));
             emptyMap = new PropertyMap();
 
             stage = MakeBaseView(0, 0, UiFrame.Width, UiFrame.Height);
@@ -493,7 +494,8 @@ namespace Ru7100.TvUi
                         departed.Add(kv.Key);
                 foreach (var stale in departed)
                 {
-                    var entry = entries[stale];
+                    if (!entries.TryGetValue(stale, out var entry))
+                        continue;   // an earlier RetireHeldHeroBg() in this loop may already have removed it
                     // Keep the previous loaded hero:bg:* solid underneath until the incoming hero:bg:* is Ready & crossfaded.
                     if (!screenChanged && nextHeroBgKey != null && stale.StartsWith("hero:bg:", StringComparison.Ordinal))
                     {
@@ -1596,6 +1598,7 @@ namespace Ru7100.TvUi
                 var bg = node.Fill != null ? ParseColor(node.Fill) : new Color(0f, 0f, 0f, 0f);
                 if (bg.A <= 0.001f)
                 {
+                    label.Background = emptyMap;
                     label.BackgroundColor = new Color(0f, 0f, 0f, 0f);
                 }
                 else
@@ -1612,7 +1615,7 @@ namespace Ru7100.TvUi
                 }
             }
 
-            if (first || last.Outline != node.Outline || last.Stroke != node.Stroke)
+            if (first || last.Outline != node.Outline || last.Stroke != node.Stroke || (node.Outline && last.FontSize != node.FontSize))
             {
                 if (node.Stroke != null)
                 {
@@ -1624,7 +1627,10 @@ namespace Ru7100.TvUi
                 }
                 else if (node.Outline)
                 {
-                    label.Outline = subtitleOutline;
+                    var outline = new PropertyMap();
+                    outline.Add("color", new PropertyValue(new Color(0f, 0f, 0f, 1f)));
+                    outline.Add("width", new PropertyValue((float)Math.Max(2.0, Math.Min(4.5, node.FontSize * 0.065))));
+                    label.Outline = outline;
                     label.Shadow = subtitleShadow;
                 }
                 else if (!first)

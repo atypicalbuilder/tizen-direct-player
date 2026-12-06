@@ -88,8 +88,9 @@ namespace Ru7100Probe
         /// Keep the rolling cache in RAM (default). The RU7100's app partition is ~946 MB with ~100 MB free, so a
         /// disk cache does not fit; RAM buffering is also what streaming apps do. Disk mode is for devices with room.
         public bool StreamCacheInMemory { get; set; } = true;
-        /// Kept behind the playhead for quick rewinds (part of StreamCacheBytes).
-        public long RewindBytes { get; set; } = 32L * 1024 * 1024;
+        /// Kept behind the playhead for quick rewinds (part of StreamCacheBytes). AVPlay buffers ~35-45 MB ahead of
+        /// what is on screen (advancing ReadPosition ahead of the picture), so 56 MB keeps short rewinds in RAM.
+        public long RewindBytes { get; set; } = 56L * 1024 * 1024;
         /// Left free on the device for the system and other apps.
         public long FreeSpaceReserveBytes { get; set; } = 400L * 1024 * 1024;
         /// Below this the source is refused with a clear "not enough storage" error instead of failing mid-movie.
@@ -413,7 +414,18 @@ namespace Ru7100Probe
                         {
                             try { return manager.Bitfield[(int)((offset + position) / pieceLength)]; }
                             catch (Exception) { return false; }
-                        }, (position, cached) => opened?.OnRange(position, cached));
+                        }, (position, cached) => opened?.OnRange(position, cached), position =>
+                        {
+                            try
+                            {
+                                var piece = (int)((offset + position) / pieceLength);
+                                if (entry.Cache != null)
+                                    entry.Cache.ReadPosition = offset + position;
+                                RollingPieceWriter.BitfieldAccess.ClearPiece(manager, piece, Log);
+                                EdgeStreamingPieceRequester.Of(manager)?.SeekToPosition(file, position);
+                            }
+                            catch (Exception) { }
+                        });
                     }
                     catch
                     {
@@ -863,6 +875,8 @@ namespace Ru7100Probe
             public Task Parking = Task.CompletedTask;
             /// Stopped and kept for a quick replay, with its cache released.
             public bool Parked;
+            /// True when playback hit a fatal read/eviction fault: drop immediately instead of quick-reusing stale state.
+            public bool Unhealthy;
         }
 
         private async Task<Entry> AcquireAsync(string hash, IReadOnlyList<string> trackers, CancellationToken token)
@@ -1083,7 +1097,7 @@ namespace Ru7100Probe
 
         /// The most recently played torrent is kept (stopped) when the cache can forget its pieces safely.
         private bool ShouldKeep(Entry entry) =>
-            settings.KeepPlayedTorrent && !disposed && entry.Hash == Volatile.Read(ref keptHash) && entry.Manager.HasMetadata
+            settings.KeepPlayedTorrent && !disposed && !entry.Unhealthy && entry.Hash == Volatile.Read(ref keptHash) && entry.Manager.HasMetadata
             && (entry.Cache == null || RollingPieceWriter.BitfieldAccess.Available);
 
         /// Must hold engineGate. Stops the torrent in the background (closes its connections, sends the trackers'
@@ -1298,10 +1312,17 @@ namespace Ru7100Probe
         private void Closed(OpenedTorrent opened)
         {
             var entry = opened.Entry;
+            var dropNow = false;
+            if (opened.HadServerFault)
+            {
+                entry.Unhealthy = true;
+                if (Volatile.Read(ref keptHash) == entry.Hash)
+                    Interlocked.CompareExchange(ref keptHash, null, entry.Hash);
+            }
             // The last source the player read from is the one that was played. Race losers, late winners the race
             // discards and sources the session never committed close without serving a range: they must not take the
             // kept slot, or their linger pauses them (RAM cache and peers held) instead of stopping them.
-            if (opened.Served)
+            else if (opened.Served)
             {
                 var previous = Interlocked.Exchange(ref keptHash, entry.Hash);
                 if (previous != null && previous != entry.Hash && !disposed)
@@ -1312,10 +1333,33 @@ namespace Ru7100Probe
                 if (entry.ActiveOwner == opened)
                     entry.ActiveOwner = null;
                 Unwant(entry, opened.File.Path);
+                if (entry.Unhealthy && entry.Leases <= 1 && !entry.Removing && !disposed)
+                    dropNow = true;
             }
             if (!disposed)
                 _ = ApplyPrioritiesSafeAsync(entry);
             Release(entry);
+            if (dropNow)
+                _ = DropUnhealthyAsync(entry);
+        }
+
+        private async Task DropUnhealthyAsync(Entry entry)
+        {
+            await EnterGateAsync("drop-unhealthy " + entry.Hash).ConfigureAwait(false);
+            try
+            {
+                lock (entry)
+                {
+                    if (entry.Leases > 0 || entry.Removing || disposed)
+                        return;
+                    entry.Linger?.Cancel();
+                    entry.Linger = null;
+                }
+                Log($"dropping faulted torrent {entry.Hash} instead of keeping it for reuse");
+                await RemoveLockedAsync(entry).ConfigureAwait(false);
+            }
+            catch (Exception error) { Log("drop unhealthy: " + error.Message); }
+            finally { LeaveGate(); }
         }
 
         private async Task ApplyPrioritiesSafeAsync(Entry entry)
@@ -1704,6 +1748,7 @@ namespace Ru7100Probe
             private int served;
             /// The player requested a range: this source was played, not just opened.
             public bool Served => Volatile.Read(ref served) == 1;
+            public bool HadServerFault => server != null && server.HadFault;
 
             private readonly CancellationTokenSource monitor = new CancellationTokenSource();
             private bool Throttled => Entry.DownloadPaused;
@@ -1831,7 +1876,11 @@ namespace Ru7100Probe
                 if (cache != null)
                     cache.ReadPosition = File.OffsetInTorrent + position;
                 if (!cached && !Preempted)
+                {
+                    try { EdgeStreamingPieceRequester.Of(Entry.Manager)?.SeekToPosition(File, position); }
+                    catch (Exception) { }
                     _ = SetThrottleAsync(false);   // queues behind an enable that is still in flight
+                }
             }
 
             public Entry Entry { get; }

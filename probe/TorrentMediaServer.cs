@@ -20,12 +20,14 @@ namespace Ru7100Probe
         private readonly object requestGate = new object();
         private readonly string id;
         private readonly Action<long, bool> onRange;
+        private readonly Action<long> onReadMiss;
         private CancellationTokenSource currentRequest;
         private long rangeCounter;
         private long lastUncachedRange = -1;
         private int disposed;
 
         public long LastUncachedRange => Interlocked.Read(ref lastUncachedRange);
+        public bool HadFault { get; private set; }
         /// Sees every chunk handed to the player as (file offset, buffer, index, count), on the read loop, before it is
         /// written: the Matroska subtitle scanner reads styled tracks this way. A tap that throws is switched off.
         public Action<long, byte[], int, int> Tap { get; set; }
@@ -36,8 +38,9 @@ namespace Ru7100Probe
         /// No byte delivered for this long while a range waits for data: the transfer ends (the connection closes), so a
         /// dead piece never holds the read lock indefinitely. Health recovery normally acts well before this.
         public static TimeSpan ReadIdleTimeout { get; set; } = TimeSpan.FromSeconds(90);
-        /// Short reads after an eviction raced the bitfield (MonoTorrent throws): retried this many times in a row.
-        public const int ReadMissRetries = 8;
+        /// Short reads after an eviction raced the bitfield (MonoTorrent throws): retried this many times in a row
+        /// (32 x 250 ms = 8 s gives the cleared piece time to re-download over Wi-Fi instead of aborting AVPlay).
+        public const int ReadMissRetries = 32;
 
         /// Loopback port of the media server: 45550 on the TV. A second process on the same machine cannot bind it, so dev
         /// hosts running side by side set RU7100_MEDIA_PORT, and the Mac harness may set Port directly.
@@ -55,11 +58,12 @@ namespace Ru7100Probe
 
         /// onRange(start, cached): called when a range starts, before it waits for data (the cache moves its
         /// playhead and lifts a download throttle at once instead of on its next once-a-second pass).
-        public TorrentMediaServer(Stream stream, Func<long, bool> isCached, Action<long, bool> onRange = null)
+        public TorrentMediaServer(Stream stream, Func<long, bool> isCached, Action<long, bool> onRange = null, Action<long> onReadMiss = null)
         {
             this.stream = stream;
             this.isCached = isCached;
             this.onRange = onRange;
+            this.onReadMiss = onReadMiss;
             id = Guid.NewGuid().ToString("N");
             var listenPort = Port;
             // AVPlay has always opened "localhost"; the endpoint listens on 127.0.0.1 and, where available, ::1.
@@ -150,13 +154,16 @@ namespace Ru7100Probe
                             }
                             catch (InvalidOperationException error) when (misses < ReadMissRetries && !cancellation.IsCancellationRequested)
                             {
-                                // The piece was evicted after the engine's bitfield said it was there: its bit is being
-                                // cleared, so the next read waits for it to download again instead of cutting the range.
+                                // The piece was evicted after the engine's bitfield said it was there: explicitly
+                                // re-clear its bit and nudge the streaming requester so the next read waits for it to
+                                // download again instead of cutting the range.
                                 misses++;
-                                Trace($"range#{rangeId} read miss at {start + delivered} ({error.Message}); retry {misses}");
-                                Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("http", $"range#{rangeId} read miss at {start + delivered}; retry {misses}");
+                                var at = start + delivered;
+                                Trace($"range#{rangeId} read miss at {at} ({error.Message}); retry {misses}");
+                                Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("http", $"range#{rangeId} read miss at {at}; retry {misses}");
+                                try { onReadMiss?.Invoke(at); } catch (Exception) { }
                                 await Task.Delay(250, cancellation).ConfigureAwait(false);
-                                stream.Seek(start + delivered, SeekOrigin.Begin);
+                                stream.Seek(at, SeekOrigin.Begin);
                                 continue;
                             }
                             if (count == 0)
@@ -184,13 +191,15 @@ namespace Ru7100Probe
                 }
                 catch (OperationCanceledException)
                 {
+                    if (idle.IsCancellationRequested && delivered == 0)
+                        HadFault = true;
                     outcome = idle.IsCancellationRequested ? "idle " + ReadIdleTimeout.TotalSeconds + "s" : transfer.IsCancellationRequested ? "preempted" : (response.CloseReason ?? "cancelled");
                     response.Abort(outcome);
                 }
                 catch (IOException) { outcome = "io: " + (response.CloseReason ?? "write failed"); response.Abort("io"); }
                 catch (System.Net.Sockets.SocketException) { outcome = "socket"; response.Abort("socket"); }
-                catch (ObjectDisposedException) { outcome = "disposed"; response.Abort("disposed"); }
-                catch (InvalidOperationException error) { outcome = "invalid: " + error.Message; response.Abort("invalid"); }
+                catch (ObjectDisposedException) { HadFault = true; outcome = "disposed"; response.Abort("disposed"); }
+                catch (InvalidOperationException error) { HadFault = true; outcome = "invalid: " + error.Message; response.Abort("invalid"); }
             }
             finally
             {

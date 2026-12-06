@@ -1365,6 +1365,22 @@ namespace Ru7100.Tests.Playback
         }
 
         [Fact]
+        public async Task PlayerDroppingToIdleMidPlaybackTriggersRecovery()
+        {
+            using (var h = ShowHarness(out _))
+            {
+                var session = await h.StartAsync();
+                await session.PlayAsync(new PlayRequest { MetaId = "tt100", Season = 1, Episode = 1 }, None);
+                SetPlaying(h, 600_000, 2_400_000);
+                await h.PlayTicksAsync(2);
+                h.Player.State = PlayerState.Idle;
+                await session.TickAsync();
+                Assert.True(h.Player.OpenCount >= 2, "expected recovery reopen when player dropped to Idle mid-playback");
+                Assert.Equal(PlayerState.Playing, h.Player.State);
+            }
+        }
+
+        [Fact]
         public async Task APlayRequestAfterAMissedForegroundSignalStillPlays()
         {
             using (var h = ShowHarness(out var show))

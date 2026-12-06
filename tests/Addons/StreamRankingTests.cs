@@ -286,6 +286,9 @@ namespace Ru7100.Core.Tests.Addons
         [InlineData("[Group] Show [Dual Audio] [Multi Subs]", 3)]
         [InlineData("[Group] Show - 01 [Eng Subs]", 2)]
         [InlineData("[Group] Show - 01 [Dual Audio]", 1)]
+        [InlineData("[ToonsHub] Dragon Ball Super S01E09 1080p JPN MSubs", 4)]
+        [InlineData("Dragon.Ball.Super.S01E09.SUBFRENCH.1080p.WEB.H264", -1)]
+        [InlineData("[Team] Show - 09 VOSTFR 1080p", -1)]
         [InlineData("Show S01E01 English Dub 1080p", -1)]
         [InlineData("[Group] Show - 01", 0)]
         public void AnimeLanguageTiers(string text, int tier)

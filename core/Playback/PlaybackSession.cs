@@ -898,10 +898,12 @@ namespace Ru7100.Core.Playback
                     else
                         action = TickAction.Recover;
                 }
-                else if (action == TickAction.None && (state == PlayerState.Stopped || state == PlayerState.Error))
+                else if (action == TickAction.None && (state == PlayerState.Stopped || state == PlayerState.Error
+                    || (state == PlayerState.Idle && !background && session.CredibleSamples >= 2)))
                 {
                     if (!session.MarkedWatched && !session.UserPaused
-                        && (state == PlayerState.Error || StreamHealth.IsStarvedStop(session.Health, now, position, session.DurationMs)))
+                        && (state == PlayerState.Error || state == PlayerState.Idle
+                            || StreamHealth.IsStarvedStop(session.Health, now, position, session.DurationMs)))
                         action = TickAction.Recover;
                     else if (session.StopAfterCurrent || session.Mode == PlaybackMode.Single)
                         endReason = session.StopAfterCurrent && session.MarkedWatched ? "stop_after" : "ended";

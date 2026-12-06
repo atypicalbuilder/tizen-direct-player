@@ -114,6 +114,11 @@ namespace Ru7100Probe
                     }
                 }
                 catch (ObjectDisposedException) { return CorePlayerState.Idle; }
+                catch (InvalidOperationException error)
+                {
+                    Log("state failed: " + error.Message);
+                    return CorePlayerState.Error;
+                }
             }
         }
 
@@ -273,7 +278,16 @@ namespace Ru7100Probe
             var current = player;
             if (current == null)
                 return;
-            var state = current.State;
+            TizenPlayerState state;
+            try { state = current.State; }
+            catch (Exception error) when (error is InvalidOperationException || error is ObjectDisposedException)
+            {
+                Log("play state failed: " + error.Message);
+                lock (gate)
+                    overrideState = CorePlayerState.Error;
+                RaiseState();
+                return;
+            }
             if (state == TizenPlayerState.Ready || state == TizenPlayerState.Paused)
             {
                 try { current.Start(); }
@@ -292,15 +306,32 @@ namespace Ru7100Probe
                 ApplySubtitleOffset(current);
                 RaiseState();
             }
+            else if (state == TizenPlayerState.Idle)
+            {
+                // Native player dropped to Idle (e.g. after starvation): report Error so the session reopens cleanly.
+                Log("play called in Idle; signalling Error for recovery");
+                lock (gate)
+                    overrideState = CorePlayerState.Error;
+                RaiseState();
+            }
         });
 
         public void Pause() => OnMain(() =>
         {
             var current = player;
-            if (current?.State == TizenPlayerState.Playing)
+            if (current == null)
+                return;
+            try
             {
-                current.Pause();
-                RaiseState();
+                if (current.State == TizenPlayerState.Playing)
+                {
+                    current.Pause();
+                    RaiseState();
+                }
+            }
+            catch (Exception error) when (error is InvalidOperationException || error is ObjectDisposedException)
+            {
+                Log("pause failed: " + error.Message);
             }
         });
 

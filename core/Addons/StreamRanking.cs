@@ -72,7 +72,8 @@ namespace Ru7100.Core.Addons
         private static readonly Regex JapaneseAudio = R(@"\b(?:jpn|japanese|jap)[ ._-]*(?:audio|dub)?\b|\bja[ ._-]*audio\b");
         private static readonly Regex JapaneseSubs = R(@"\b(?:jpn|japanese|jap)[ ._-]*(?:subs?|subtitles?)\b");
         private static readonly Regex EnglishSubsAnime = R(@"\b(?:eng|english)[ ._-]*(?:subs?|subtitles?)\b");
-        private static readonly Regex MultiSubs = R(@"\bmulti[ ._-]*(?:subs?|subtitles?)\b");
+        private static readonly Regex MultiSubs = R(@"\b(?:multi[ ._-]*(?:subs?|subtitles?)|msubs?)\b");
+        private static readonly Regex ForeignSubsOnlyAnime = R(@"\b(?:subfrench|vostfr|frenchsub|subesp|subita|ger[ ._-]?sub|rus[ ._-]?sub|pol[ ._-]?sub)\b");
         private static readonly Regex EnglishDub = R(@"\b(?:eng|english)[ ._-]*(?:audio|dub(?:bed)?)\b");
         private static readonly Regex EnglishLabel = R(@"\b(?:eng|english)[ ._-]*(?:audio|dub(?:bed)?|voice|ddp(?:[257]\.1)?|e-?ac-?3(?:[257]\.1)?|ac-?3(?:[257]\.1)?|aac(?:[257]\.1)?|truehd(?:[257]\.1)?|dts(?:[ ._-]*hd)?|[257]\.1|2\.0)\b");
         private static readonly Regex EnglishTag = R(@"\beng\b(?![ ._-]*(?:subs?|subtitles?)\b)");
@@ -367,7 +368,7 @@ namespace Ru7100.Core.Addons
 
         public sealed class AnimeLanguages
         {
-            public bool JapaneseAudio, MultiAudio, EnglishSubtitles, MultiSubtitles, EnglishDubOnly;
+            public bool JapaneseAudio, MultiAudio, EnglishSubtitles, MultiSubtitles, EnglishDubOnly, ForeignSubsOnly;
             public int Tier;
         }
 
@@ -417,12 +418,13 @@ namespace Ru7100.Core.Addons
                 MultiSubtitles = MultiSubs.IsMatch(text),
             };
             result.EnglishDubOnly = EnglishDub.IsMatch(text) && !result.JapaneseAudio && !result.MultiAudio;
+            result.ForeignSubsOnly = ForeignSubsOnlyAnime.IsMatch(text) && !result.EnglishSubtitles && !result.MultiSubtitles;
             if (result.JapaneseAudio && result.EnglishSubtitles) result.Tier = 5;
             else if ((result.JapaneseAudio && result.MultiSubtitles) || (result.MultiAudio && result.EnglishSubtitles)) result.Tier = 4;
             else if (result.MultiAudio && result.MultiSubtitles) result.Tier = 3;
             else if (result.JapaneseAudio || result.EnglishSubtitles) result.Tier = 2;
             else if (result.MultiAudio || result.MultiSubtitles) result.Tier = 1;
-            if (result.EnglishDubOnly) result.Tier = -1;
+            if (result.EnglishDubOnly || result.ForeignSubsOnly) result.Tier = -1;
             return result;
         }
 
