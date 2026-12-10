@@ -105,15 +105,11 @@ namespace Ru7100.Core.Addons
             // For a title made in English, a release that names no language is English already. "Multi audio" alone
             // (tier 1: English plus a dub, nothing about subtitles) then adds nothing, and must not outrank a better
             // resolution or a healthier swarm; it sorts with the unnamed releases and the score decides.
-            int SortTier(StreamAnalysis entry)
-            {
-                var tier = entry.LanguageTier(anime);
-                return !anime && options.EnglishOriginal && tier == 1 ? 0 : tier;
-            }
             IEnumerable<StreamAnalysis> ranked = scored
                 .OrderByDescending(entry => entry.LanguageTier(anime) < 0 ? 0 : 1)
                 .ThenByDescending(entry => entry.HealthBand)
-                .ThenByDescending(SortTier)
+                .ThenByDescending(entry => !anime && options.EnglishOriginal ? QualityBand(entry.Quality) : 0)
+                .ThenByDescending(entry => SortLanguageTier(entry.LanguageTier(anime), anime, options.EnglishOriginal))
                 .ThenByDescending(entry => entry.Score);
             var quality = string.IsNullOrEmpty(options.Quality) ? "auto" : options.Quality.ToLowerInvariant();
             if (quality != "auto") ranked = ranked.Where(entry => entry.Quality == quality);
@@ -124,6 +120,20 @@ namespace Ru7100.Core.Addons
                 ranked = ranked.Where(entry => !options.ExcludeIdentities.Contains(entry.Stream.Identity)
                     && !options.ExcludeIdentities.Contains(ToCandidate(entry, anime).Identity));
             return ranked.ToList();
+        }
+
+        internal static int SortLanguageTier(int tier, bool anime, bool englishOriginal) =>
+            !anime && englishOriginal && tier == 1 ? 0 : tier;
+
+        internal static int QualityBand(string quality)
+        {
+            switch (quality?.ToLowerInvariant())
+            {
+                case "4k":
+                case "1080p": return 2;
+                case "720p": return 1;
+                default: return 0;
+            }
         }
 
         public static IReadOnlyList<StreamCandidate> Rank(IEnumerable<AddonStreamItem> streams, RankOptions options)

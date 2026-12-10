@@ -1363,8 +1363,13 @@ namespace Ru7100.Core.Playback
 
         private static int Validity(StreamCandidate c) => c.LanguageTier < 0 ? 0 : 1;
 
-        private static bool SameGroup(StreamCandidate a, StreamCandidate b) =>
-            Validity(a) == Validity(b) && a.HealthBand == b.HealthBand && a.LanguageTier == b.LanguageTier;
+        private static bool SameRaceBand(StreamCandidate a, StreamCandidate b) =>
+            Validity(a) == Validity(b) && a.HealthBand == b.HealthBand
+            && Addons.StreamRanking.QualityBand(a.Quality) == Addons.StreamRanking.QualityBand(b.Quality);
+
+        private static bool SameGroup(StreamCandidate a, StreamCandidate b, bool anime, bool englishOriginal) =>
+            SameRaceBand(a, b) && Addons.StreamRanking.SortLanguageTier(a.LanguageTier, anime, englishOriginal)
+                == Addons.StreamRanking.SortLanguageTier(b.LanguageTier, anime, englishOriginal);
 
         private async Task<PlayResult> StartAsync(StartPlan plan, long rev, CancellationToken token)
         {
@@ -1404,7 +1409,7 @@ namespace Ru7100.Core.Playback
                         Log($"timing: sources {resolveTimer.ElapsedMilliseconds} ms, {ranked.Count} ranked" + (anime && !sourceOptions.IsAnime ? ", anime by its streams" : ""));
                     }
                     if (plan.Forced?.Identity == null)
-                        MoveToFront(ranked, preloadedIdentity ?? plan.PreferIdentity);
+                        MoveToFront(ranked, preloadedIdentity ?? plan.PreferIdentity, anime, sourceOptions.EnglishOriginal);
                     var attempts = 0;
                     while (attempts < options.MaxAttempts)
                     {
@@ -1421,8 +1426,9 @@ namespace Ru7100.Core.Playback
                         // files of the same hash would preempt each other. Duplicates stay in the pool for later rounds.
                         var hashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                         bool FirstOfHash(StreamCandidate c) => c.InfoHash == null || hashes.Add(c.InfoHash);
-                        var group = pool.Where(c => SameGroup(c, top)).Where(FirstOfHash).Take(options.MaxAttempts - attempts).ToList();
-                        var reserve = pool.Where(c => !group.Contains(c) && Validity(c) == Validity(top) && c.HealthBand == top.HealthBand)
+                        var group = pool.Where(c => SameGroup(c, top, anime, sourceOptions.EnglishOriginal)).Where(FirstOfHash)
+                            .Take(options.MaxAttempts - attempts).ToList();
+                        var reserve = pool.Where(c => !group.Contains(c) && SameRaceBand(c, top))
                             .Where(FirstOfHash).Take(Math.Max(0, options.MaxAttempts - attempts - group.Count)).ToList();
                         var raceSettings = attempts == 0 ? RaceFor(group, preloadedIdentity) : options.Race;
                         SetStep(rev, "connecting", ranked.Count, attempts + 1);
@@ -1674,6 +1680,7 @@ namespace Ru7100.Core.Playback
                             }
                         }
                         var hints = LanguageHints.FromCandidate(candidate, anime);
+                        hints.EnglishOriginal = plan.Forced == null && SourceOptions.IsEnglishOriginal(meta);
                         var audio = TrackRules.DecideAudio(SafePlayer(() => player.AudioTracks, Array.Empty<TrackInfo>()), anime, hints,
                             preference?.AudioLanguage);
                         if (!audio.Accept)

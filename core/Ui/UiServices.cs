@@ -199,6 +199,7 @@ namespace Ru7100.Core.Ui
         /// Starting stage for the loading screen: 0 none (or mid-playback), 1 finding sources, 2 connecting to a source,
         /// 3 starting the player (the values of StartStage). StatusText carries the detail ("Checking 7 sources…").
         public int StartStep { get; set; }
+        public bool Switching { get; set; }
         public string Error { get; set; }
     }
 

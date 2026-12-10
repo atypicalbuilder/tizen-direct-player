@@ -261,6 +261,15 @@ namespace Ru7100.Core.Tests.Addons
         }
 
         [Fact]
+        public void EnglishOriginalRanksHigherResolutionBeforeLanguageLabelsWithinAHealthBand()
+        {
+            var hd = Fixtures.Torrent("Show 1080p x265 Dual Audio 👤 140 💾 2 GB");
+            var low = Fixtures.Torrent("Show 720p x264 ENG SpaSub 👤 220 💾 1 GB", "Sources\n720p");
+            var ranked = StreamRanking.Rank(new[] { low, hd }, new RankOptions { Episodic = true, EnglishOriginal = true });
+            Assert.Equal(new[] { hd.InfoHash, low.InfoHash }, ranked.Select(c => c.InfoHash));
+        }
+
+        [Fact]
         public void HealthyBandBeatsLanguageTierAndForeignAudioSinks()
         {
             // floor = max(50, 0.1 * 2000) = 200

@@ -114,12 +114,13 @@ namespace Ru7100.Core.Playback
                 if (video == null)
                     return;
                 record.VideoId = video.Id;
-                var ranked = (await RankSourcesAsync(meta, video, SourceOptionsFor(meta, quality, maxSizeGb, Array.Empty<string>()), token)
-                    .ConfigureAwait(false)).Ranked.Where(c => !blacklist.IsStalled(c.InfoHash)).ToList();
+                var sourceOptions = SourceOptionsFor(meta, quality, maxSizeGb, Array.Empty<string>());
+                var (sources, anime) = await RankSourcesAsync(meta, video, sourceOptions, token).ConfigureAwait(false);
+                var ranked = sources.Where(c => !blacklist.IsStalled(c.InfoHash)).ToList();
                 // What is playing holds the next episode too (a season pack): its peers are connected already.
                 if (preferHash != null)
                     preferIdentity = ranked.FirstOrDefault(c => string.Equals(c.InfoHash, preferHash, StringComparison.OrdinalIgnoreCase))?.Identity ?? preferIdentity;
-                MoveToFront(ranked, preferIdentity);
+                MoveToFront(ranked, preferIdentity, anime, sourceOptions.EnglishOriginal);
                 var pick = ranked.FirstOrDefault();
                 if (pick?.InfoHash == null)
                     return;   // nothing to play, or a direct URL that needs no preparing
@@ -241,10 +242,10 @@ namespace Ru7100.Core.Playback
         };
 
         /// Puts the preferred source first when it ranks in the same group as the best one.
-        private static void MoveToFront(List<StreamCandidate> ranked, string identity)
+        private static void MoveToFront(List<StreamCandidate> ranked, string identity, bool anime, bool englishOriginal)
         {
             var preferred = identity == null ? -1 : ranked.FindIndex(c => c.Identity == identity);
-            if (preferred <= 0 || !SameGroup(ranked[preferred], ranked[0]))
+            if (preferred <= 0 || !SameGroup(ranked[preferred], ranked[0], anime, englishOriginal))
                 return;
             var item = ranked[preferred];
             ranked.RemoveAt(preferred);

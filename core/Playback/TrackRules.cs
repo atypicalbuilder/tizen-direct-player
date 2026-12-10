@@ -10,6 +10,7 @@ namespace Ru7100.Core.Playback
     public sealed class LanguageHints
     {
         public bool EnglishAudio { get; set; }
+        public bool EnglishOriginal { get; set; }
         public bool JapaneseAudio { get; set; }
         public bool EnglishSubtitles { get; set; }
         public bool PreferredSubtitles { get; set; }
@@ -63,17 +64,18 @@ namespace Ru7100.Core.Playback
 
         /// F12 on the TV. Differences from the Mac's ffprobe rule (media-normalizer.mjs:39-41):
         /// tracks whose language the TV reports as blank/und are unknown and accepted, and a known-wrong audio
-        /// language rejects the source only when its label promised the required language (otherwise a film
-        /// with only original-language audio could never play). A saved per-show language is preferred first.
+        /// language rejects the source when the label promised it or English is the title's original language.
+        /// A saved per-show language is preferred first.
         public static AudioDecision DecideAudio(IReadOnlyList<TrackInfo> tracks, bool anime, LanguageHints hints, string preferredLanguage)
         {
             tracks = tracks ?? Array.Empty<TrackInfo>();
             var required = DefaultAudioLanguage(anime);
-            if (!string.IsNullOrEmpty(preferredLanguage))
+            var preferredCode = Normalize(preferredLanguage);
+            if (preferredCode != null)
             {
-                var preferred = tracks.FirstOrDefault(t => Normalize(t.Language, t.Label) == preferredLanguage);
+                var preferred = tracks.FirstOrDefault(t => Normalize(t.Language, t.Label) == preferredCode);
                 if (preferred != null)
-                    return new AudioDecision { Accept = true, SelectIndex = preferred.Index, Language = preferredLanguage, Reason = "show_preference" };
+                    return new AudioDecision { Accept = true, SelectIndex = preferred.Index, Language = preferredCode, Reason = "show_preference" };
             }
             var match = tracks.FirstOrDefault(t => Normalize(t.Language, t.Label) == required);
             if (match != null)
@@ -83,11 +85,13 @@ namespace Ru7100.Core.Playback
             if (tracks.Any(t => Normalize(t.Language, t.Label) == null))
                 return new AudioDecision { Accept = true, Reason = tracks.Count == 1 ? "single_unknown_track" : "unknown_languages" };
             var promised = anime ? hints?.JapaneseAudio == true : hints?.EnglishAudio == true;
-            if (promised)
+            var expectedOriginal = !anime && required == "eng" && hints?.EnglishOriginal == true;
+            if (promised || expectedOriginal)
                 return new AudioDecision
                 {
                     Accept = false,
-                    Reason = (anime ? "Japanese" : "English") + " audio was promised, but the source has only "
+                    Reason = (anime ? "Japanese" : "English")
+                        + (promised ? " audio was promised, but the source has only " : " original audio was expected, but the source has only ")
                         + string.Join(", ", tracks.Select(t => Normalize(t.Language, t.Label)).Distinct()) + " audio.",
                 };
             return new AudioDecision { Accept = true, Reason = "label_made_no_promise" };

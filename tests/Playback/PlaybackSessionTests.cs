@@ -376,6 +376,47 @@ namespace Ru7100.Tests.Playback
         // ---- G1-G4 race, reserve, blacklist ----
 
         [Fact]
+        public async Task LowerResolutionsWaitUntilTheHighResolutionRaceFails()
+        {
+            using var h = ShowHarness(out var show);
+            show.Country = "United States";
+            var hd = Harness.Torrent("hd", tier: 0);
+            var dual = Harness.Torrent("dual", tier: 1);
+            var low = Harness.Torrent("low", tier: 7);
+            low.Quality = "720p";
+            var sd = Harness.Torrent("sd", tier: 0);
+            sd.Quality = "unknown";
+            h.Resolver.Streams = _ => new[] { hd, dual, low, sd };
+            h.Opener.Blocked.UnionWith(new[] { hd.Name, dual.Name });
+            h.Options.Race = new RaceSettings
+            {
+                InitialConcurrency = 2, MaxConcurrent = 2, ReserveDelay = TimeSpan.FromSeconds(1),
+                HedgeDelay = TimeSpan.FromSeconds(1), ReserveExtraSlots = 2,
+            };
+            h.Player.AudioFor = url => url.EndsWith("/low")
+                ? new[] { new TrackInfo { Index = 0, Language = "eng" } }
+                : new[] { new TrackInfo { Index = 0, Language = "ita" } };
+            var session = await h.StartAsync();
+            var play = session.PlayAsync(new PlayRequest { MetaId = "tt100", Season = 1, Episode = 1 }, None);
+            await Wait.Until(() => h.Opener.CallCount == 2, "the two HD sources start together");
+            await h.Clock.AdvanceAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(new[] { dual.Name, hd.Name }, h.Opener.Calls.Select(c => c.Candidate.Name).OrderBy(n => n));
+
+            h.Opener.Blocked.Clear();
+            h.Opener.Complete(h.Opener.Call(hd.Name));
+            var result = await play;
+            Assert.Equal(PlayStatus.Playing, result.Status);
+            Assert.Equal(low.Identity, session.GetStatus().Source.Identity);
+            Assert.Equal(2, result.FallbacksTried.Count);
+            Assert.All(result.FallbacksTried, failure => Assert.Contains("English original audio was expected", failure.Error));
+            Assert.DoesNotContain(h.Opener.Calls, c => c.Candidate.Name == sd.Name);
+
+            var replacement = await session.SwitchSourceAsync(hd, None);
+            Assert.Equal(PlayStatus.Playing, replacement.Status);
+            Assert.Equal(hd.Identity, session.GetStatus().Source.Identity);
+        }
+
+        [Fact]
         public async Task RaceHedgesTwoThenThreeAndReserveJoinsAfterTenSeconds()
         {
             using (var h = ShowHarness(out var show))

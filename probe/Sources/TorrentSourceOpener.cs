@@ -37,7 +37,9 @@ namespace Ru7100Probe
         /// A torrent with no peer available and none connected after this long is treated as dead and given up, so
         /// the race moves on instead of waiting out its prepare budget (Torrentio seed counts are often stale).
         public TimeSpan DeadSwarmAfter { get; set; } = TimeSpan.FromSeconds(8);
-        public int MaximumConnections { get; set; } = 60;
+        public int MaximumConnections { get; set; } = 80;
+        /// Leaves connection slots for a replacement while the current stream is still playing.
+        public int MaximumConnectionsPerTorrent { get; set; } = 45;
         /// Engine-wide. Parallel race candidates share it, and most swarm addresses are dead or behind NAT: with the
         /// MonoTorrent default (8) and a 10 s connect timeout, live peers waited behind dead ones for 15-30 s.
         public int MaximumHalfOpenConnections { get; set; } = 40;
@@ -963,7 +965,8 @@ namespace Ru7100Probe
             Directory.CreateDirectory(directory);
             var capacity = CacheCapacityFor(hash);
             gateHolder = "acquire " + hash + ": AddStreamingAsync";
-            var manager = await current.AddStreamingAsync(Magnet(hash), directory).ConfigureAwait(false);
+            var torrentSettings = new TorrentSettingsBuilder { MaximumConnections = settings.MaximumConnectionsPerTorrent }.ToSettings();
+            var manager = await current.AddStreamingAsync(Magnet(hash), directory, torrentSettings).ConfigureAwait(false);
             var added = timer.ElapsedMilliseconds;
             connections.Watch(manager);
             manager.PieceHashed += (_, e) =>

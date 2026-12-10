@@ -24,7 +24,7 @@ namespace Ru7100.Core.Ui
                 PlayerLoading(f, vm, s);
                 return;
             }
-            if (s.State == PlayerState.Buffering || s.State == PlayerState.Preparing || s.State == PlayerState.Error)
+            if (s.Switching || s.State == PlayerState.Buffering || s.State == PlayerState.Preparing || s.State == PlayerState.Error)
             {
                 // Mid-playback (buffering, switching source): a small card over the video, which stays visible.
                 var status = s.Error ?? s.StatusText ?? (s.State == PlayerState.Buffering ? Tr.F("player.buffering-percent", "Buffering {0}%", s.BufferingPercent) : Tr.T("player.starting", "Starting…"));

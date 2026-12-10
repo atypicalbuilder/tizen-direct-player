@@ -78,6 +78,7 @@ namespace Ru7100.Core.App
                     StatusText = StatusText(status, sessionActive, out var statusStage),
                     StatusStage = statusStage,
                     StartStep = StartStep(status, sessionActive),
+                    Switching = active && status.Phase == "recovering",
                     Error = sessionActive ? null : status.LastError,
                 };
                 if (snapshot.Video != null)

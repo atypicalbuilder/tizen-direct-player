@@ -90,6 +90,7 @@ namespace Ru7100.Core.Ui
         private string lastPositionVideoId;   // the video lastPositionSeen belongs to (a retry resumes only its own)
         private PlayerState lastStateSeen;
         private string lastCueSeen, lastStatusSeen, lastErrorSeen;
+        private bool lastSwitching;
         private int lastStepSeen;
         private long startedMs;
         private long lastStartSecond = -1;
@@ -1322,12 +1323,14 @@ namespace Ru7100.Core.Ui
             }
             // What is drawn besides the clock: a subtitle cue appearing or clearing between seconds (and while paused),
             // and the start card's step and status line. These used to wait for the next whole second or state change.
-            if (s.SubtitleText != lastCueSeen || s.StyledSignature != lastStyledSeen || s.StatusText != lastStatusSeen || s.StartStep != lastStepSeen || s.Error != lastErrorSeen)
+            if (s.SubtitleText != lastCueSeen || s.StyledSignature != lastStyledSeen || s.StatusText != lastStatusSeen
+                || s.StartStep != lastStepSeen || s.Switching != lastSwitching || s.Error != lastErrorSeen)
             {
                 lastCueSeen = s.SubtitleText;
                 lastStyledSeen = s.StyledSignature;
                 lastStatusSeen = s.StatusText;
                 lastStepSeen = s.StartStep;
+                lastSwitching = s.Switching;
                 lastErrorSeen = s.Error;
                 changed = true;
             }
