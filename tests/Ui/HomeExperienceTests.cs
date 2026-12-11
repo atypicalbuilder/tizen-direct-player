@@ -12,6 +12,41 @@ namespace Ru7100.Tests.Ui
 {
     public class HomeExperienceTests
     {
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void HideAndUndoOnlyAffectContinueWatching(bool popup)
+        {
+            var h = HomeRowsTests.Harness();
+            var feedback = new RecordingFeedback();
+            h.Shell.Services.Feedback = feedback;
+            var home = new HomeViewModel();
+            h.Shell.Start(home);
+            var id = home.FocusedTile.Id;
+            var entry = h.Library.Entries[id];
+            var before = entry.State.TimeOffsetMs;
+            if (popup)
+            {
+                h.Press(RemoteKey.Left);
+                h.Wait(1500);
+                h.Press(RemoteKey.Down, RemoteKey.Right, RemoteKey.Right, RemoteKey.Select);
+            }
+            else h.Press(RemoteKey.Menu);
+            var index = h.Shell.Dialog.Buttons.ToList().FindIndex(b => b.Label == "Hide from Continue watching");
+            Assert.True(index >= 0);
+            for (var i = 0; i < index; i++) h.Press(RemoteKey.Down);
+            h.Press(RemoteKey.Select);
+            home.Reload();
+            Assert.DoesNotContain(home.Rows, row => row.Key == "continue");
+            Assert.Contains(home.Rows.Single(r => r.Key == "library").Items, t => t.Id == id);
+            Assert.Equal(before, h.Library.Entries[id].State.TimeOffsetMs);
+            Assert.False(entry.State.NoNotif);
+            Assert.Empty(feedback.Calls);
+            h.Press(RemoteKey.Right, RemoteKey.Select);
+            Assert.Equal("continue", home.FocusedRow.Key);
+            Assert.Equal(id, home.FocusedTile.Id);
+        }
+
         private sealed class LongRow : IReadOnlyList<Tile>
         {
             public int Reads;

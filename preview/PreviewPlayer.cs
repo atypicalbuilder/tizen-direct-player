@@ -147,8 +147,11 @@ namespace Ru7100.Preview
         private static PlayerSnapshot Copy(PlayerSnapshot s) => (PlayerSnapshot)typeof(PlayerSnapshot)
             .GetMethod("MemberwiseClone", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).Invoke(s, null);
 
+        internal Ru7100.Core.Playback.ViewingHistory Viewing { get; } = new Ru7100.Core.Playback.ViewingHistory(null, Ru7100.Core.Playback.SystemClock.Instance);
+
         private void Begin(MetaDetail meta, VideoInfo video, long resumeMs, int prepareMs)
         {
+            Viewing.Hide(meta?.Summary?.Id, false);
             var binge = state.Binge;
             state = new PlayerSnapshot
             {

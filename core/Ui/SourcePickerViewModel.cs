@@ -163,7 +163,7 @@ namespace Ru7100.Core.Ui
             }
             else if (c.LanguageTier >= 4)
             {
-                parts.Add(Tr.T("sources.why.english-audio", "English audio confirmed"));
+                parts.Add(Tr.T("sources.why.english-audio", "English audio listed"));
                 if (c.LanguageTier == 7) parts.Add(Tr.F("sources.why.language-subtitles", "{0} subtitles", UiFormat.LanguageName(Languages.Subtitles)));
                 else if (c.LanguageTier >= 5) parts.Add(Tr.T("sources.why.subtitles", "subtitles included"));
             }

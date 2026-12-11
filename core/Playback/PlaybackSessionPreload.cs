@@ -117,6 +117,9 @@ namespace Ru7100.Core.Playback
                 var sourceOptions = SourceOptionsFor(meta, quality, maxSizeGb, Array.Empty<string>());
                 var (sources, anime) = await RankSourcesAsync(meta, video, sourceOptions, token).ConfigureAwait(false);
                 var ranked = sources.Where(c => !blacklist.IsStalled(c.InfoHash)).ToList();
+                var mismatches = await AudioMismatchesAsync(meta, video, ranked, anime, token).ConfigureAwait(false);
+                PreferAlternatives(ranked, mismatches);
+                PreferRelease(ranked, meta, video, anime, sourceOptions.EnglishOriginal);
                 // What is playing holds the next episode too (a season pack): its peers are connected already.
                 if (preferHash != null)
                     preferIdentity = ranked.FirstOrDefault(c => string.Equals(c.InfoHash, preferHash, StringComparison.OrdinalIgnoreCase))?.Identity ?? preferIdentity;
@@ -232,6 +235,34 @@ namespace Ru7100.Core.Playback
             else
                 ranked = await services.Resolver.GetRankedAsync(meta.Summary.Type, video.Id, options, token).ConfigureAwait(false);
             return ((ranked ?? Array.Empty<StreamCandidate>()).Where(c => c?.Identity != null).ToList(), anime);
+        }
+
+        private async Task<HashSet<string>> AudioMismatchesAsync(MetaDetail meta, VideoInfo video,
+            List<StreamCandidate> ranked, bool anime, CancellationToken token)
+        {
+            if (!Viewing.HasMismatches) return new HashSet<string>();
+            var preference = await preferences.GetAsync(meta.Summary.Id, token).ConfigureAwait(false);
+            return Viewing.Mismatches(video.Id, ranked, ViewingHistory.AudioKey(anime, preference?.AudioLanguage));
+        }
+
+        private static void PreferAlternatives(List<StreamCandidate> pool, HashSet<string> mismatches)
+        {
+            if (mismatches.Count > 0 && pool.Any(c => !mismatches.Contains(c.Identity)))
+                pool.RemoveAll(c => mismatches.Contains(c.Identity));
+        }
+
+        // A tie-breaker only. Give the release the first race slot, never an exclusive
+        // startup window. A warm file or the current season pack still takes precedence.
+        private void PreferRelease(List<StreamCandidate> pool, MetaDetail meta, VideoInfo video, bool anime, bool englishOriginal)
+        {
+            if (pool.Count < 2 || pool[0].HealthBand < 2 || meta.Summary.Type != MediaType.Series) return;
+            var group = Viewing.OtherEpisodeGroup(meta.Summary.Id, video.Id);
+            if (group == null) return;
+            var best = pool[0];
+            var match = pool.FirstOrDefault(c => SameGroup(c, best, anime, englishOriginal)
+                && string.Equals(c.Quality, best.Quality, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(group, ViewingHistory.Group(c), StringComparison.OrdinalIgnoreCase));
+            if (match != null) MoveToFront(pool, match.Identity, anime, englishOriginal);
         }
 
         private static SourceOptions SourceOptionsFor(MetaDetail meta, string quality, double? maxSizeGb, IEnumerable<string> exclude) => new SourceOptions

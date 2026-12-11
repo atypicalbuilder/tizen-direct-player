@@ -128,6 +128,7 @@ namespace Ru7100.Preview
                     Queue = new PreviewQueue(player),
                     Player = player,
                     Feedback = new PreviewFeedback(),
+                    Viewing = player.Viewing,
                     CatalogRows = StaticCatalogRows.CinemetaDefaults(),
                     Dispatcher = dispatcher,
                     Clock = new SystemClock()

@@ -43,6 +43,7 @@ namespace Ru7100.Core.App
             this.uiLanguage = uiLanguage ?? (() => Tr.Code);
         }
 
+        internal Playback.ViewingHistory Viewing { get; set; }
         /// The TV's time zone, for the hero's "out today" rule.
         public TimeZoneInfo TimeZone { get; set; } = TimeZoneInfo.Local;
 
@@ -78,8 +79,9 @@ namespace Ru7100.Core.App
             var fresh = checkById.Values.Where(c => c.Fresh != null).ToDictionary(c => c.Entry.Id, c => c.Fresh, StringComparer.Ordinal);
 
             // Continue watching, then the shows with new or coming episodes that are not in it (as on Home).
-            var continueTiles = HomeViewModel.ContinueTiles(entries, fresh).Where(t => byId.ContainsKey(t.Id)).Select(t => ContinueTile(t, byId[t.Id])).ToList();
-            var inContinue = new HashSet<string>(entries.Where(HomeViewModel.IsContinue).Select(e => e.Id), StringComparer.Ordinal);
+            var visible = entries.Where(e => Viewing?.Hidden(e.Id) != true).ToList();
+            var continueTiles = HomeViewModel.ContinueTiles(visible, fresh).Where(t => byId.ContainsKey(t.Id)).Select(t => ContinueTile(t, byId[t.Id])).ToList();
+            var inContinue = new HashSet<string>(visible.Where(HomeViewModel.IsContinue).Select(e => e.Id), StringComparer.Ordinal);
             var newTiles = HomeViewModel.NewEpisodeTiles(checkById.Values.Where(c => c.Fresh == null || !inContinue.Contains(c.Entry.Id)))
                 .Where(t => checkById.ContainsKey(t.Id)).Select(t => ShowTile(t, checkById[t.Id])).ToList();
 
@@ -96,7 +98,7 @@ namespace Ru7100.Core.App
             AddRow(rows, ForYouRow, Tr.T("home.row.for-you", "For you"), forYouItems.Select(i => FromTile(HomeViewModel.FeedTile(i), SyncActions.Play)).ToList());
 
             var local = TimeZoneInfo.ConvertTime(now, TimeZone ?? TimeZoneInfo.Utc);
-            var pick = HomeHero.Pick(entries, checkById.Values, forYouItems, playingId, local);
+            var pick = HomeHero.Pick(visible, checkById.Values, forYouItems, playingId, local);
             var hero = pick == null ? null : new SyncHero { Tile = HeroTile(pick, continueTiles, rows), Reason = pick.Reason };
             if (hero != null && hero.Tile == null) hero = null;
 

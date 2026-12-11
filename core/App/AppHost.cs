@@ -146,6 +146,7 @@ namespace Ru7100.Core.App
                 Dispatcher = platform.Dispatcher ?? new ImmediateDispatcher(),
                 Clock = new EngineUiClock(platform.Clock),
                 Feedback = Feedback,
+                Viewing = Session.Viewing,
                 Store = Store,
             };
             if (platform.Catalog == null)
@@ -232,7 +233,7 @@ namespace Ru7100.Core.App
             PlaybackChanges = new PlaybackSequence(Session, platform.Clock, platform.Player);
             owned.Add(PlaybackChanges);
             SyncSnapshot = new SyncSnapshotBuilder(Library, Catalog, Ui.Recommendations as IRecommendationRowsFeed, PlaybackCommands, now,
-                () => Ru7100.Core.Ui.Tr.Code);
+                () => Ru7100.Core.Ui.Tr.Code) { Viewing = Session.Viewing };
             PhoneApi.Register(Router, PlaybackCommands, PlaybackChanges, SyncSnapshot, Feedback, () => Ui.NotifyRecommendationsChanged());
             TitleEpisodes.Register(Router, Library, Catalog, () => Ui.Extras, now, Sources);
         }

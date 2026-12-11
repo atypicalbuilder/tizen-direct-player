@@ -581,6 +581,7 @@ namespace Ru7100.Core.Ui
                 Load(fetch, result =>
                 {
                     if (batch != libraryBatch) return;
+                    lastChecks = null;
                     activeEntries = (result.Entries ?? Array.Empty<LibraryEntry>()).Where(InContinueScope).ToList();
                     libraryEntries = activeEntries.Where(e => !e.Removed && !e.Temp).ToList();
                     libraryIds.Clear();
@@ -901,7 +902,42 @@ namespace Ru7100.Core.Ui
             e.Type == MediaType.Series && e.State.TimeOffsetMs > 0 && e.State.TimeOffsetMs <= 1000 && !string.IsNullOrEmpty(e.State.VideoId);
 
         private void SetContinueRow() =>
-            SetRowIfChanged("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(activeEntries, freshShows), TileStyle.Landscape);
+            SetRowIfChanged("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(activeEntries.Where(e => !Services.Viewing.Hidden(e.Id)), freshShows), TileStyle.Landscape);
+
+        private Action HideAction(Tile tile)
+        {
+            if (tile.Action != TileAction.Resume || FocusedRow?.Key != "continue") return null;
+            var column = FocusedColumn(FocusedRow);
+            return () =>
+            {
+                ShrinkCard();
+                Services.Viewing.Hide(tile.Id, true);
+                RefreshVisibleRows();
+                Shell.ShowDialog(new ConfirmDialog(tile.Title, Tr.T("home.continue.hidden", "Hidden from Continue watching. Play again to bring it back."),
+                    new DialogButton(Tr.T("common.done", "Done"), null),
+                    new DialogButton(Tr.T("home.continue.undo", "Undo"), () =>
+                    {
+                        Services.Viewing.Hide(tile.Id, false);
+                        RefreshVisibleRows();
+                        var list = rows["continue"].Items;
+                        var i = 0;
+                        while (i < list.Count && list[i].Id != tile.Id) i++;
+                        columns["continue"] = i < list.Count ? i : Math.Min(column, Math.Max(0, list.Count - 1));
+                        focusedKey = "continue";
+                        Changed();
+                    })));
+            };
+        }
+
+        private IReadOnlyList<ShowCheck> lastChecks;
+
+        private void RefreshVisibleRows()
+        {
+            SetContinueRow();
+            if (lastChecks != null) SetNewRow(lastChecks);
+            PlaceFeedRows();
+            LoadShortEpisodes();
+        }
 
         /// A caught-up show back in Continue watching at its new episode: "Up next", played from the start.
         private static Tile NewEpisodeContinueTile(LibraryEntry e, VideoInfo episode) => new Tile
@@ -1038,14 +1074,20 @@ namespace Ru7100.Core.Ui
                 if (persistStore != null)
                     _ = SaveCachedFreshShowsAsync(persistStore, next);
                 SetContinueRow();
-                // A show in Continue watching carries its new-episode label there; this row keeps the others and the
-                // episodes coming this week.
-                var inContinue = RowIds("continue");
-                if (rows.TryGetValue("short", out var shorts) && shorts.Items.Any(t => inContinue.Contains(t.Id)))
-                    SetRow("short", shorts.Title, shorts.Items.Where(t => !inContinue.Contains(t.Id)).ToList(), shorts.Style);
-                SetRowIfChanged("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r?.Entry != null && (r.Fresh == null || !inContinue.Contains(r.Entry.Id)))), TileStyle.Landscape);
+                lastChecks = found;
+                SetNewRow(found);
                 PlaceFeedRows();
             }, _ => { if (batch == libraryBatch) newEpisodesPending = false; });
+        }
+
+        private void SetNewRow(IReadOnlyList<ShowCheck> found)
+        {
+            // A show in Continue watching carries its new-episode label there; this row keeps the others and the
+            // episodes coming this week.
+            var inContinue = RowIds("continue");
+            if (rows.TryGetValue("short", out var shorts) && shorts.Items.Any(t => inContinue.Contains(t.Id)))
+                SetRow("short", shorts.Title, shorts.Items.Where(t => !inContinue.Contains(t.Id)).ToList(), shorts.Style);
+            SetRowIfChanged("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r?.Entry != null && (r.Fresh == null || !inContinue.Contains(r.Entry.Id)))), TileStyle.Landscape);
         }
 
         internal static IReadOnlyDictionary<string, FreshEpisodes> FilterCachedFreshShows(IReadOnlyDictionary<string, FreshEpisodes> cached, IReadOnlyList<LibraryEntry> entries)
@@ -1379,7 +1421,7 @@ namespace Ru7100.Core.Ui
                     ToggleMyList(tile);
                     return;
                 case PopButton.Rate:
-                    RateDialog.Show(Shell, Services.Feedback, new MetaSummary { Id = tile.Id, Type = tile.Type, Name = tile.Title, Poster = tile.Poster });
+                    RateDialog.Show(Shell, Services.Feedback, new MetaSummary { Id = tile.Id, Type = tile.Type, Name = tile.Title, Poster = tile.Poster }, hide: HideAction(tile));
                     return;
             }
             ShrinkCard();
@@ -1687,10 +1729,11 @@ namespace Ru7100.Core.Ui
                     if (row.Items.Count > 0 && IsTitle(row.Items[column]))
                     {
                         var tile = row.Items[column];
-                        if (Services.Feedback == null)
+                        var hide = HideAction(tile);
+                        if (Services.Feedback == null && hide == null)
                             OpenDetails(tile);
                         else
-                            RateDialog.ShowCardActions(Shell, Services.Feedback, new MetaSummary { Id = tile.Id, Type = tile.Type, Name = tile.Title, Poster = tile.Poster }, () => OpenDetails(tile));
+                            RateDialog.ShowCardActions(Shell, Services.Feedback, new MetaSummary { Id = tile.Id, Type = tile.Type, Name = tile.Title, Poster = tile.Poster }, () => OpenDetails(tile), hide);
                     }
                     return true;
                 case RemoteKey.Back:

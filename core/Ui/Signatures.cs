@@ -172,19 +172,24 @@ namespace Ru7100.Core.Ui
     public static class RateDialog
     {
         /// Menu key on a focused card: title page plus the rate actions.
-        public static void ShowCardActions(TvShell shell, IFeedbackSink feedback, MetaSummary title, Action openDetails)
+        public static void ShowCardActions(TvShell shell, IFeedbackSink feedback, MetaSummary title, Action openDetails, Action hide = null)
         {
             var buttons = new List<DialogButton> { new DialogButton(Tr.T("rate.title-page", "Title page"), openDetails) };
             buttons.AddRange(RateButtons(shell, feedback, title, null));
+            if (hide != null) buttons.Add(HideButton(hide));
             buttons.Add(new DialogButton(Tr.T("common.cancel", "Cancel"), null));
             shell.ShowDialog(new ConfirmDialog(title.Name, null, buttons.ToArray()));
         }
 
-        public static void Show(TvShell shell, IFeedbackSink feedback, MetaSummary title, Action<string> rated = null)
+        private static DialogButton HideButton(Action hide) =>
+            new DialogButton(Tr.T("home.continue.hide", "Hide from Continue watching"), hide);
+
+        public static void Show(TvShell shell, IFeedbackSink feedback, MetaSummary title, Action<string> rated = null, Action hide = null)
         {
             if (feedback == null || title?.Id == null)
                 return;
             var buttons = RateButtons(shell, feedback, title, rated).ToList();
+            if (hide != null) buttons.Add(HideButton(hide));
             buttons.Add(new DialogButton(Tr.T("common.cancel", "Cancel"), null));
             shell.ShowDialog(new ConfirmDialog(Tr.F("rate.title", "Rate {0}", title.Name), Tr.T("rate.message", "Ratings tune your For You row."), buttons.ToArray()));
         }

@@ -408,6 +408,7 @@ namespace Ru7100.Core.Ui
         /// Rate actions (thumbs up/down, not interested). Optional: the actions hide when null.
         public IFeedbackSink Feedback { get; set; }
         /// Optional persistent store for lightweight UI caches (e.g. cached new-episode badges across cold starts).
+        internal Playback.ViewingHistory Viewing { get; set; } = new Playback.ViewingHistory(null, Playback.SystemClock.Instance);
         public IKeyValueStore Store { get; set; }
         public IUiDispatcher Dispatcher { get; set; } = new ImmediateDispatcher();
         /// What the viewer left behind this session (not persisted): Browse filters and position, the search query,

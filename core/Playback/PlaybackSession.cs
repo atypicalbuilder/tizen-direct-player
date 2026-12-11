@@ -21,6 +21,8 @@ namespace Ru7100.Core.Playback
         private readonly ISubtitleCapablePlayer subtitlePlayer;
         private readonly StallBlacklist blacklist;
         private readonly TrackPreferenceStore preferences;
+        internal ViewingHistory Viewing { get; }
+        private bool releaseRecorded;
         private readonly SubtitleCuePump pump = new SubtitleCuePump();
         private readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);
         private readonly object revisionGate = new object();
@@ -66,6 +68,7 @@ namespace Ru7100.Core.Playback
             player = services.Player ?? throw new ArgumentNullException(nameof(services.Player));
             subtitlePlayer = player as ISubtitleCapablePlayer;
             blacklist = new StallBlacklist(services.Store, clock, this.options.StallTtl);
+            Viewing = new ViewingHistory(services.Store, clock);
             preferences = new TrackPreferenceStore(services.Store, clock);
             pump.CueChanged += (_, cue) => SubtitleCue?.Invoke(this, cue);
             if (subtitlePlayer != null)
@@ -98,7 +101,7 @@ namespace Ru7100.Core.Playback
             if (initialized)
                 return;
             initialized = true;
-            await blacklist.LoadAsync(token).ConfigureAwait(false);
+            await Task.WhenAll(blacklist.LoadAsync(token), Viewing.LoadAsync(token)).ConfigureAwait(false);
             await EnsureQueueAsync(token).ConfigureAwait(false);
             var saved = await JsonStore.ReadAsync<SessionRecord>(services.Store, PlaybackKeys.Session, token).ConfigureAwait(false);
             if (saved != null && saved.EndedAt == null)
@@ -877,6 +880,15 @@ namespace Ru7100.Core.Playback
                 if (credible)
                 {
                     session.CredibleSamples++;
+                    // A successful open alone says little. Wait for sustained playback, and
+                    // never learn a release from a paused, stalled or immediately abandoned start.
+                    if (!releaseRecorded && session.MediaType == MediaType.Series && state == PlayerState.Playing
+                        && session.CredibleSamples >= 2 && position > session.LastPositionMs
+                        && position - session.ResumeMs >= 30000 && now - session.StartedAt >= TimeSpan.FromSeconds(30))
+                    {
+                        releaseRecorded = true;
+                        Viewing.Worked(session.MetaId, session.VideoId, ViewingHistory.Group(activeCandidate));
+                    }
                     session.DurationMs = duration;
                     session.LastPositionMs = position;
                     var ratio = (double)position / duration;
@@ -1424,8 +1436,9 @@ namespace Ru7100.Core.Playback
                         (ranked, anime) = await RankSourcesAsync(meta, video, sourceOptions, signal).ConfigureAwait(false);
                         Log($"timing: sources {resolveTimer.ElapsedMilliseconds} ms, {ranked.Count} ranked" + (anime && !sourceOptions.IsAnime ? ", anime by its streams" : ""));
                     }
+                    HashSet<string> mismatches = null;
                     if (plan.Forced?.Identity == null)
-                        MoveToFront(ranked, preloadedIdentity ?? plan.PreferIdentity, anime, sourceOptions.EnglishOriginal);
+                        mismatches = await AudioMismatchesAsync(meta, video, ranked, anime, signal).ConfigureAwait(false);
                     var attempts = 0;
                     while (attempts < options.MaxAttempts)
                     {
@@ -1437,6 +1450,14 @@ namespace Ru7100.Core.Playback
                         var pool = responsive.Count > 0 ? responsive : available;
                         if (pool.Count == 0)
                             break;
+                        if (mismatches != null)
+                        {
+                            // Keep known mismatches out of both the main race and the reserve.
+                            // Try them again only if every alternative has failed.
+                            PreferAlternatives(pool, mismatches);
+                            PreferRelease(pool, meta, video, anime, sourceOptions.EnglishOriginal);
+                            MoveToFront(pool, preloadedIdentity ?? plan.PreferIdentity, anime, sourceOptions.EnglishOriginal);
+                        }
                         var top = pool[0];
                         // One candidate per info hash in a race: the torrent engine has one stream per torrent, so two
                         // files of the same hash would preempt each other. Duplicates stay in the pool for later rounds.
@@ -1722,13 +1743,18 @@ namespace Ru7100.Core.Playback
                         hints.EnglishOriginal = plan.Forced == null && SourceOptions.IsEnglishOriginal(meta);
                         var audio = TrackRules.DecideAudio(SafePlayer(() => player.AudioTracks, Array.Empty<TrackInfo>()), anime, hints,
                             preference?.AudioLanguage);
+                        var audioKey = ViewingHistory.AudioKey(anime, preference?.AudioLanguage);
                         if (!audio.Accept)
                         {
+                            Viewing.AudioChecked(video.Id, candidate, audioKey, mismatch: true);
                             SafeStop();
                             throw new OpenFailure(audio.Reason);
                         }
                         if (audio.SelectIndex.HasValue)
+                        {
+                            Viewing.AudioChecked(video.Id, candidate, audioKey, mismatch: false);
                             SelectAudioIfSupported(audio.SelectIndex.Value);
+                        }
                         // Nothing starts playing unseen (a replacement or advance that lands while the app is in the
                         // background), and a recovery of a paused session stays paused.
                         var startPaused = background || (plan.RecoveringSession?.UserPaused ?? false);
@@ -1769,6 +1795,8 @@ namespace Ru7100.Core.Playback
                             },
                         };
                         active = session;
+                        releaseRecorded = false;
+                        Viewing.Hide(session.MetaId, false);
                         activeMeta = meta;
                         activeVideo = video;
                         activeCandidate = candidate;
@@ -2140,7 +2168,7 @@ namespace Ru7100.Core.Playback
         public Task FlushHistoryAsync()
         {
             lock (historyGate)
-                return historyTail;
+                return Task.WhenAll(historyTail, Viewing.Flushed);
         }
 
         private struct HistorySnapshot
