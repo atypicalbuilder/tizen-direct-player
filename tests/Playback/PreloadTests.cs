@@ -35,6 +35,40 @@ namespace Ru7100.Tests.Playback
         private static Task<PlayResult> PlayAsync(Harness h, int episode) =>
             h.Session.PlayAsync(new PlayRequest { MetaId = "tt100", Season = 1, Episode = episode }, None);
 
+        [Theory]
+        [InlineData("Show (2006 - 2013) S02E08.mkv", true)]
+        [InlineData("Show.Revival.S02E09.mkv", true)]
+        [InlineData("Show.Revival.1x08.mkv", true)]
+        [InlineData("Show.Revival.S02E07-E08.mkv", false)]
+        [InlineData("Show.Revival.S02.Complete.mkv", false)]
+        [InlineData("Alternate.Name.S02E08.mkv", false)]
+        [InlineData(null, false)]
+        public void OnlyClearFileConflictsBlockAutomaticSelection(string file, bool conflict)
+        {
+            var meta = FakeCatalog.Series("tt100", "Show: Revival", 2, 8);
+            Assert.Equal(conflict, EpisodeSource.Conflicts(meta, meta.Videos.Last(), new StreamCandidate { Filename = file }));
+        }
+
+        [Fact]
+        public async Task WrongSeriesAndEpisodeAreExcludedBeforePreloadingAndRacing()
+        {
+            using (var h = await ShowAsync())
+            {
+                h.Catalog.Metas["tt100"].Summary.Name = "Show: Revival";
+                var original = Harness.Torrent("original");
+                original.Filename = "Show (2006 - 2013) S01E02.mkv";
+                var wrong = Harness.Torrent("other");
+                wrong.Filename = "Show.Revival.S01E03.mkv";
+                var right = Harness.Torrent("right");
+                right.Filename = "Show.Revival.S01E02.mkv";
+                h.Resolver.Streams = id => new[] { original, wrong, right };
+                await PreloadAsync(h, "tt100:1:2");
+                Assert.Equal(right, Assert.Single(h.Opener.Prefetches).Candidate);
+                Assert.Equal(PlayStatus.Playing, (await PlayAsync(h, 2)).Status);
+                Assert.Equal(right, Assert.Single(h.Opener.Calls).Candidate);
+            }
+        }
+
         [Fact]
         public async Task PrefetchesTheSourceAStartWouldPickAndTheStartOpensItAlone()
         {

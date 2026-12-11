@@ -40,8 +40,6 @@ namespace Ru7100.Core.App
             catch (Exception error) { throw new ApiException("upstream_unavailable", "The catalog has no episodes for " + id + ": " + error.Message, 502); }
             if (meta == null || meta.Videos.Count == 0) throw ApiException.NotFound("No episodes for " + id);
 
-            // The catalog's date can be late: the next dated episodes count as out once the add-ons have them.
-            await Ru7100.Core.Playback.EarlyReleases.CheckAsync(sources, meta, now, token).ConfigureAwait(false);
             var entry = library == null ? null : await library.GetAsync(id, token).ConfigureAwait(false);
             MetaExtras more = null;
             if (extras != null)
@@ -54,7 +52,8 @@ namespace Ru7100.Core.App
             // Numbered seasons first, specials (season 0) last.
             var seasons = meta.Videos.Select(v => v.Season).Distinct().OrderBy(s => s == 0 ? int.MaxValue : s).ToList();
             var primary = EpisodePick.Primary(meta, entry, library, now, out var resumeMs);
-            var chosen = season ?? primary?.Season ?? seasons[0];
+            var current = meta.Videos.FirstOrDefault(v => v.Id == entry?.State?.VideoId);
+            var chosen = season ?? primary?.Season ?? current?.Season ?? seasons[0];
             if (!seasons.Contains(chosen)) throw ApiException.Invalid("Season " + chosen + " has no episodes; seasons: " + string.Join(", ", seasons));
 
             var state = entry?.State;

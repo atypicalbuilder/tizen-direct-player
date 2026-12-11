@@ -39,21 +39,10 @@ namespace Ru7100.Core.Playback
                 }
 
                 // H2: bare series title.
-                var current = state?.VideoId != null ? meta.Videos.FirstOrDefault(v => v.Id == state.VideoId) : null;
-                VideoInfo chosen = null;
-                long resumeMs = 0;
-                if (current != null && state.DurationMs > 0 && state.TimeOffsetMs > 1000 && state.TimeOffsetMs < state.DurationMs * 0.9)
-                {
-                    chosen = current;
-                    resumeMs = state.TimeOffsetMs;
-                }
-                else if (current != null && state.DurationMs > 0 && state.TimeOffsetMs >= state.DurationMs * 0.9)
-                    chosen = NextReleasedVideoAfter(meta, current, now);
-                if (chosen == null)
-                    chosen = existing != null ? library.NextVideo(existing, meta) : NextUnwatchedFallback(meta, now);
+                var chosen = Ui.EpisodePick.Primary(meta, existing, library, now, out var resumeMs);
                 if (chosen == null)
                 {
-                    var upcoming = meta.Videos.FirstOrDefault(v => v.Released.HasValue && v.Released.Value > now);
+                    var upcoming = Ui.EpisodePick.Upcoming(meta, now);
                     return new PlayResolution { Status = PlayStatus.CaughtUp, NextScheduled = upcoming };
                 }
                 if (!confirmed)
@@ -81,13 +70,6 @@ namespace Ru7100.Core.Playback
 
         public static bool IsResumable(LibraryState state) =>
             state.TimeOffsetMs > 1000 && state.TimeOffsetMs < state.DurationMs * 0.9;
-
-        // Used only when the show is not in the library at all: first released regular episode.
-        private static VideoInfo NextUnwatchedFallback(MetaDetail meta, DateTimeOffset now)
-        {
-            var released = ReleasedVideos(meta, now);
-            return released.FirstOrDefault(v => v.Season > 0) ?? released.FirstOrDefault();
-        }
 
         public static VideoInfo EpisodeForRequest(MetaDetail meta, int season, int episode) =>
             meta.Videos.FirstOrDefault(v => v.Season == season && v.Episode == episode)

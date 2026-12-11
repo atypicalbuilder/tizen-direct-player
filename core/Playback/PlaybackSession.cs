@@ -1229,6 +1229,8 @@ namespace Ru7100.Core.Playback
             {
                 var meta = await services.Catalog.GetMetaAsync(item.MediaType, item.MetaId, token).ConfigureAwait(false);
                 var video = PlayResolver.EpisodeForRequest(meta, item.Season, item.Episode);
+                if (video.Released > clock.UtcNow)
+                    throw new InvalidOperationException("The queued episode has not aired yet.");
                 result = await StartAsync(new StartPlan
                 {
                     Meta = meta, Video = video, Mode = PlaybackMode.Queue, ResumeMs = 0, Quality = q.Quality, MaxSizeGb = q.MaxSizeGb,

@@ -40,7 +40,7 @@ namespace Ru7100.Core.Ui
         /// True when the text's first strong character is Hebrew/Arabic, i.e. the paragraph reads right-to-left.
         public static bool IsRtl(string text) => UiBidi.FirstStrong(text) < 0;
 
-        /// Out: no date, a date that has passed, or found out early by the source add-ons (Playback.EarlyReleases).
+        /// Automatic playback follows the catalog schedule.
         public static bool IsReleased(VideoInfo video, DateTimeOffset now) => Ru7100.Core.Playback.EarlyReleases.IsReleased(video, now);
 
         /// Parity F11, without the stream-based check for ambiguous animation.

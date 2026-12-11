@@ -86,6 +86,34 @@ namespace Ru7100.Tests.Ui
         }
 
         [Fact]
+        public void CaughtUpWithOlderGapsShowsDateAndDoesNotRestart()
+        {
+            var h = new UiHarness();
+            var original = h.Catalog.Metas["tt0903747"];
+            var meta = h.Catalog.Metas["tt0903747"] = new MetaDetail
+            {
+                Summary = original.Summary,
+                Videos = original.Videos.Take(3).Append(new VideoInfo { Id = "tt0903747:2:1", Season = 2, Episode = 1 }).ToArray()
+            };
+            var last = meta.Videos[2];
+            meta.Videos[3].Released = h.Clock.UtcNow.AddDays(3);
+            h.Library.Entries[meta.Summary.Id] = new LibraryEntry
+            {
+                Id = meta.Summary.Id, Type = MediaType.Series, State = new LibraryState { VideoId = last.Id }
+            };
+            h.Library.WatchedIds.Add(last.Id);
+            var page = new DetailsViewModel(MediaType.Series, meta.Summary.Id) { PlayWhenLoaded = true };
+            h.Shell.Start(page);
+            Assert.Null(page.PrimaryVideo);
+            Assert.Contains("Caught up", page.EpisodeStatus);
+            Assert.Contains(Tr.Date(meta.Videos[3].Released.Value.ToLocalTime()), page.EpisodeStatus);
+            h.Press(RemoteKey.Play);
+            Assert.Null(h.Player.LastRequest);
+            Assert.Single(h.Library.WatchedIds);
+            Assert.Empty(Asked(h));
+        }
+
+        [Fact]
         public void TheTitlePagePreloadsWhatItsPrimaryButtonPlays()
         {
             var (h, page) = OnTitlePage();

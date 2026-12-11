@@ -7,11 +7,7 @@ using System.Threading.Tasks;
 
 namespace Ru7100.Core.Playback
 {
-    /// Episodes that are out before the catalog's date. Cinemeta's dates can be wrong (Overgeared S1E10 was dated a week
-    /// late while 31 sources already had it), so an episode dated in the near future counts as out once the source
-    /// add-ons have it. Only the next few dated episodes are asked about, at most once per RecheckAfter each, and what
-    /// was found lasts for the process. Everything that decides "is it out" (episode lists, Next episode, play by
-    /// request, the phone's episode list) goes through IsReleased.
+    /// A source listing can support manual early playback, never automatic progression.
     public static class EarlyReleases
     {
         /// How far ahead of its date an episode is worth asking about.
@@ -30,9 +26,9 @@ namespace Ru7100.Core.Playback
 
         public static bool IsOut(string videoId) => videoId != null && Out.ContainsKey(videoId);
 
-        /// Out: no date, a date that has passed, or found out early.
+        /// Unknown dates remain playable for catalogs without an air schedule.
         public static bool IsReleased(VideoInfo video, DateTimeOffset now) =>
-            video != null && (!video.Released.HasValue || video.Released.Value <= now || IsOut(video.Id));
+            video != null && (!video.Released.HasValue || video.Released.Value <= now);
 
         public static void MarkOut(string videoId)
         {
@@ -79,7 +75,7 @@ namespace Ru7100.Core.Playback
         /// Asks about one episode the viewer picked (dated in the future): true when it has sources.
         public static async Task<bool> CheckOneAsync(ISourceResolver sources, MetaDetail meta, VideoInfo video, DateTimeOffset now, CancellationToken token)
         {
-            if (IsReleased(video, now))
+            if (IsReleased(video, now) || IsOut(video?.Id))
                 return true;
             if (sources == null || video == null)
                 return false;

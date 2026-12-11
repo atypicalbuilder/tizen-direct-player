@@ -29,21 +29,26 @@ namespace Ru7100.Core.Ui
             if (meta == null) return null;
             var state = entry?.State;
             var current = state == null ? null : meta.Videos.FirstOrDefault(v => v.Id == state.VideoId);
-            if (current != null && InResumeWindow(state))
+            if (UiFormat.IsReleased(current, now) && InResumeWindow(state))
             {
                 resumeMs = state.TimeOffsetMs;
                 return current;
             }
-            if (current != null && state.DurationMs > 0 && state.TimeOffsetMs >= 0.9 * state.DurationMs)
+            if (entry != null && library != null)
             {
-                var next = NextReleasedAfter(meta, current, now);
-                if (next != null) return next;
+                if (current != null && (library.IsWatched(entry, meta, current.Id)
+                    || state.DurationMs > 0 && state.TimeOffsetMs >= state.DurationMs * 0.9))
+                    return meta.Videos.FirstOrDefault(v => v.Season > 0
+                        && (v.Season > current.Season || v.Season == current.Season && v.Episode > current.Episode)
+                        && UiFormat.IsReleased(v, now) && !library.IsWatched(entry, meta, v.Id));
+                var primary = library.NextVideo(entry, meta);
+                return UiFormat.IsReleased(primary, now) ? primary : null;
             }
-            VideoInfo primary = null;
-            if (entry != null && library != null) primary = library.NextVideo(entry, meta);
-            if (primary != null) return primary;
             var released = meta.Videos.Where(v => UiFormat.IsReleased(v, now)).ToList();
             return released.FirstOrDefault(v => v.Season > 0) ?? released.FirstOrDefault();
         }
+
+        public static VideoInfo Upcoming(MetaDetail meta, DateTimeOffset now) =>
+            meta.Videos.Where(v => v.Season > 0 && v.Released > now).OrderBy(v => v.Released).FirstOrDefault();
     }
 }

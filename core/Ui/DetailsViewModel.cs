@@ -156,6 +156,7 @@ namespace Ru7100.Core.Ui
         protected internal override void OnPushed()
         {
             openedMs = NowMs;
+            entryPending = type == MediaType.Series && Services.Library != null;
             if (Services.Extras != null)
                 Load(token => Services.Extras.GetAsync(type, id, token), extras =>
                 {
@@ -167,15 +168,7 @@ namespace Ru7100.Core.Ui
                 Meta = meta;
                 Error = null;
                 Rebuild(selectPrimarySeason: true);
-                // The catalog's date can be late: ask the add-ons whether the next dated episode is out already.
-                if (EarlyReleases.Candidates(meta, Now).Count > 0)
-                    Load(token => EarlyReleases.CheckAsync(Services.Sources, meta, Now, token), found => { if (found && Meta == meta) Rebuild(false); }, _ => { });
-                if (PlayWhenLoaded && Shell.Current == this && Shell.Dialog == null)
-                {
-                    PlayWhenLoaded = false;
-                    if (type == MediaType.Movie || primaryVideo != null)
-                        PlayPrimary(PlaybackMode.Single);
-                }
+                TryPlayWhenReady();
             }, error => Error = Tr.F("details.error", "Could not load details: {0}", error.Message));
             ReloadEntry(true);
         }
@@ -188,16 +181,30 @@ namespace Ru7100.Core.Ui
             ReloadEntry(true);
         }
 
+        private bool entryPending;
+        public string EpisodeStatus { get; private set; }
+
+        private void TryPlayWhenReady()
+        {
+            if (!PlayWhenLoaded || Meta == null || entryPending) return;
+            PlayWhenLoaded = false;
+            if (Shell.Current == this && Shell.Dialog == null && (type == MediaType.Movie || primaryVideo != null))
+                PlayPrimary(PlaybackMode.Single);
+        }
+
         private void ReloadEntry(bool selectSeason)
         {
             // Signed out too: the TV's own library holds watch state and My List (Stremio is optional sync).
             if (Services.Library == null)
                 return;
+            entryPending = type == MediaType.Series;
             Load(token => Services.Library.GetAsync(id, token), entry =>
             {
+                entryPending = false;
                 Entry = entry;
                 Rebuild(selectSeason);
-            }, _ => { });
+                TryPlayWhenReady();
+            }, _ => { entryPending = false; PlayWhenLoaded = false; Rebuild(selectSeason); });
         }
 
         private DateTimeOffset Now => Services.Clock.UtcNow;
@@ -210,6 +217,14 @@ namespace Ru7100.Core.Ui
             if (Meta == null)
                 return;
             ComputePrimary();
+            EpisodeStatus = null;
+            if (type == MediaType.Series && primaryVideo == null && !entryPending)
+            {
+                var upcoming = EpisodePick.Upcoming(Meta, Now);
+                var caught = Entry != null && Meta.Videos.Any(v => v.Season > 0 && UiFormat.IsReleased(v, Now));
+                EpisodeStatus = UiFormat.Facts(caught ? Tr.T("details.caught-up", "Caught up") : null,
+                    upcoming == null ? null : Tr.F("details.next-date", "Next episode · {0}", Tr.Date(upcoming.Released.Value.ToLocalTime())));
+            }
             var actions = new List<DetailsButton>();
             var more = new List<DetailsButton>();
             var state = Entry?.State;
@@ -270,8 +285,9 @@ namespace Ru7100.Core.Ui
             {
                 var seasons = Meta.Videos.Select(v => v.Season).Distinct().ToList();
                 Seasons = seasons.Where(s => s > 0).OrderBy(s => s).Concat(seasons.Where(s => s <= 0)).ToList();
-                if (selectPrimarySeason && primaryVideo != null)
-                    SeasonIndex = Math.Max(0, Seasons.ToList().IndexOf(primaryVideo.Season));
+                var anchor = primaryVideo ?? Meta.Videos.FirstOrDefault(v => v.Id == state?.VideoId);
+                if (selectPrimarySeason && anchor != null)
+                    SeasonIndex = Math.Max(0, Seasons.ToList().IndexOf(anchor.Season));
                 SeasonIndex = Math.Min(SeasonIndex, Math.Max(0, Seasons.Count - 1));
                 BuildEpisodes(selectPrimarySeason);
             }
@@ -298,8 +314,8 @@ namespace Ru7100.Core.Ui
                 Progress = state != null && state.VideoId == v.Id && state.DurationMs > 0 && state.TimeOffsetMs > 1000
                     ? Math.Min(1.0, state.TimeOffsetMs / (double)state.DurationMs) : 0
             }).ToList();
-            if (focusPrimary && primaryVideo != null)
-                EpisodeIndex = Math.Max(0, Episodes.ToList().FindIndex(e => e.Video.Id == primaryVideo.Id));
+            if (focusPrimary)
+                EpisodeIndex = Math.Max(0, Episodes.ToList().FindIndex(e => e.Video.Id == (primaryVideo?.Id ?? state?.VideoId)));
             EpisodeIndex = Math.Min(EpisodeIndex, Math.Max(0, Episodes.Count - 1));
         }
 
@@ -315,6 +331,7 @@ namespace Ru7100.Core.Ui
                     primaryResumeMs = state.TimeOffsetMs;
                 return;
             }
+            if (entryPending) return;
             primaryVideo = EpisodePick.Primary(Meta, Entry, Services.Library, Now, out primaryResumeMs);
         }
 
@@ -588,7 +605,7 @@ namespace Ru7100.Core.Ui
         {
             if (type == MediaType.Series && primaryVideo == null)
             {
-                Shell.ShowToast(Tr.T("details.no-released", "No released episodes"));
+                Shell.ShowToast(string.IsNullOrEmpty(EpisodeStatus) ? Tr.T("details.no-released", "No released episodes") : EpisodeStatus);
                 return;
             }
             Play(primaryVideo, primaryResumeMs, mode);

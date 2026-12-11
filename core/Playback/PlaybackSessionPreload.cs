@@ -111,7 +111,7 @@ namespace Ru7100.Core.Playback
             try
             {
                 var (meta, video) = await resolve(token).ConfigureAwait(false);
-                if (video == null)
+                if (!EarlyReleases.IsReleased(video, clock.UtcNow))
                     return;
                 record.VideoId = video.Id;
                 var sourceOptions = SourceOptionsFor(meta, quality, maxSizeGb, Array.Empty<string>());
@@ -234,7 +234,7 @@ namespace Ru7100.Core.Playback
             }
             else
                 ranked = await services.Resolver.GetRankedAsync(meta.Summary.Type, video.Id, options, token).ConfigureAwait(false);
-            return ((ranked ?? Array.Empty<StreamCandidate>()).Where(c => c?.Identity != null).ToList(), anime);
+            return ((ranked ?? Array.Empty<StreamCandidate>()).Where(c => c?.Identity != null && !EpisodeSource.Conflicts(meta, video, c)).ToList(), anime);
         }
 
         private async Task<HashSet<string>> AudioMismatchesAsync(MetaDetail meta, VideoInfo video,

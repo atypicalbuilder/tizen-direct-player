@@ -920,7 +920,10 @@ namespace Ru7100.Core.Ui
                 series ? Tr.P("facts.seasons-lower", seasons, one: "{0} season", other: "{0} seasons") : UiFormat.RuntimeText(e?.Runtime), Rating(e), vm.InLibrary ? Tr.T("details.in-library", "In your library") : null, DetailsFactsW);
             Line(f, "details:facts", M, y, DetailsFactsW, facts, UiScale.Facts, UiTheme.TextDim);
             y += UiScale.LineH(UiScale.Facts) + 6;
-            SignatureLine(f, "details:signature", M, y, vm.Signature, vm.SignatureEntry);
+            if (!string.IsNullOrEmpty(vm.EpisodeStatus))
+                Line(f, "details:episode-status", M, y, DetailsFactsW, vm.EpisodeStatus, UiScale.Secondary, UiTheme.Text);
+            else
+                SignatureLine(f, "details:signature", M, y, vm.Signature, vm.SignatureEntry);
             y += UiScale.LineH(UiScale.Secondary) + 16;
             // Browsing episodes collapses the header (description and buttons fade out, the list slides up).
             var collapsed = series && vm.Focus == DetailsFocus.Episodes;

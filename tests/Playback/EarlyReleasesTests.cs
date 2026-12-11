@@ -50,7 +50,7 @@ namespace Ru7100.Tests.Playback
         }
 
         [Fact]
-        public async Task An_episode_dated_next_week_that_the_addons_have_counts_as_out()
+        public async Task An_early_listing_never_advances_automatic_playback()
         {
             try
             {
@@ -59,8 +59,8 @@ namespace Ru7100.Tests.Playback
                 Assert.False(UiFormat.IsReleased(e10, Now));
                 var sources = new Sources("tt9900001:1:10");
                 Assert.True(await EarlyReleases.CheckAsync(sources, show, Now, CancellationToken.None));
-                Assert.True(UiFormat.IsReleased(e10, Now));
-                Assert.Equal("tt9900001:1:10", PlayResolver.NextReleasedVideoAfter(show, show.Videos.Single(v => v.Episode == 9), Now).Id);
+                Assert.False(UiFormat.IsReleased(e10, Now));
+                Assert.Null(PlayResolver.NextReleasedVideoAfter(show, show.Videos.Single(v => v.Episode == 9), Now));
                 Assert.Equal(new[] { "tt9900001:1:10", "tt9900001:1:11" }, sources.Asked);   // E11 has none: stop there
                 Assert.False(UiFormat.IsReleased(show.Videos.Single(v => v.Episode == 11), Now));
             }
@@ -182,7 +182,7 @@ namespace Ru7100.Tests.Playback
                 EarlyReleases.Clear();
                 var liveSources = new Sources("tt9900001:1:10", "tt9900001:1:11");
                 Assert.True(await EarlyReleases.CheckAsync(liveSources, show, Now, CancellationToken.None));
-                Assert.Contains(LibraryRules.ReleasedVideos(show, Now), v => v.Id == "tt9900001:1:10");
+                Assert.DoesNotContain(LibraryRules.ReleasedVideos(show, Now), v => v.Id == "tt9900001:1:10");
                 var checks = await HomeViewModel.CheckShowsAsync(catalog, library, new[] { entry }, Now, CancellationToken.None, liveSources);
                 Assert.Null(Assert.Single(checks).Fresh);
                 Assert.Equal(10, checks[0].Upcoming.Episode);

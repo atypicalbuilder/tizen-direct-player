@@ -192,6 +192,11 @@ namespace Ru7100.Core.Tests.Account
             Assert.Equal("tt1:2:1", library.NextVideo(Entry("tt1:1:2", Watched("tt1:1:1", "tt1:1:2", "tt1:1:3")), meta).Id);
             // No current → first unwatched regular episode (specials skipped).
             Assert.Equal("tt1:1:1", library.NextVideo(Entry(null, null), meta).Id);
+            // Finishing the latest episode never fills earlier gaps automatically.
+            var gap = Entry("tt1:2:2", Watched("tt1:2:2"));
+            Assert.Null(library.NextVideo(gap, meta));
+            Assert.Equal(LibraryStatus.CaughtUp, library.GetStatus(gap, meta));
+            Assert.Null(library.NextVideo(Entry(null, gap.State.Watched), meta));
             // Everything regular watched → caught up (specials are not offered while regular episodes exist).
             var all = Watched("tt1:1:1", "tt1:1:2", "tt1:1:3", "tt1:2:1", "tt1:2:2");
             Assert.Null(library.NextVideo(Entry("tt1:2:2", all), meta));

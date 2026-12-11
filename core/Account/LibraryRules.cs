@@ -23,7 +23,7 @@ namespace Ru7100.Core.Account
                 .ToList();
         }
 
-        /// Released means !released || released <= now || found out early by source add-ons (EarlyReleases).
+        /// Automatic progression follows the catalog date, even after an explicit early play.
         public static IReadOnlyList<VideoInfo> ReleasedVideos(MetaDetail meta, DateTimeOffset now)
         {
             return SortVideos(meta?.Videos).Where(v => Ru7100.Core.Playback.EarlyReleases.IsReleased(v, now)).ToList();
@@ -85,10 +85,16 @@ namespace Ru7100.Core.Account
         {
             var watched = EpisodeState(meta, serializedWatched);
             var current = currentVideoId == null ? null : FindVideo(meta, currentVideoId);
-            if (current != null && !watched.GetVideo(current.Id)) return current;
-            var next = current != null ? NextReleasedVideoAfter(meta, current, now) : null;
+            if (current == null) current = EpisodeFromId(currentVideoId);
+            else if (!watched.GetVideo(current.Id) && !(current.Released > now)) return current;
+            if (current == null)
+            {
+                var latest = ReleasedVideos(meta, now).LastOrDefault(v => v.Season > 0);
+                return latest != null && watched.GetVideo(latest.Id) ? null : NextUnwatchedVideo(meta, watched, now);
+            }
+            var next = NextReleasedVideoAfter(meta, current, now);
             while (next != null && watched.GetVideo(next.Id)) next = NextReleasedVideoAfter(meta, next, now);
-            return next ?? NextUnwatchedVideo(meta, watched, now);
+            return next;   // Older gaps are available in the episode list.
         }
 
         // ---- status (C4, C9) ----
@@ -242,6 +248,7 @@ namespace Ru7100.Core.Account
                 else if (watched)
                 {
                     state["timeOffset"] = 0;
+                    state["video_id"] = video.Id;
                 }
             }
             else

@@ -1756,7 +1756,13 @@ namespace Ru7100.Core.Ui
                 return;
             playPending = true;
             var shell = Shell;
-            Load(token => Services.Catalog.GetMetaAsync(tile.Type, tile.Id, token), meta =>
+            var entry = activeEntries.FirstOrDefault(e => e.Id == tile.Id);
+            Load(async token =>
+            {
+                if (tile.Type == MediaType.Series && string.IsNullOrEmpty(tile.VideoId) && entry == null && Services.Library != null)
+                    entry = await Services.Library.GetAsync(tile.Id, token).ConfigureAwait(false);
+                return await Services.Catalog.GetMetaAsync(tile.Type, tile.Id, token).ConfigureAwait(false);
+            }, meta =>
             {
                 playPending = false;
                 if (shell.Current != this || shell.Dialog != null)
@@ -1785,9 +1791,14 @@ namespace Ru7100.Core.Ui
                     }
                     else
                     {
-                        video = meta.Videos.FirstOrDefault(v => v.Season > 0);
+                        if (!string.IsNullOrEmpty(tile.VideoId))
+                        {
+                            OpenDetails(tile);
+                            return;
+                        }
+                        video = EpisodePick.Primary(meta, entry, Services.Library, Services.Clock.UtcNow, out resumeMs);
                     }
-                    if (video == null)
+                    if (!UiFormat.IsReleased(video, Services.Clock.UtcNow))
                     {
                         OpenDetails(tile);
                         return;
