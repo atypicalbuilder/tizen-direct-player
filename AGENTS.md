@@ -2,6 +2,10 @@
 
 ## Standing decisions
 
+- 2026-12-11 — Distinguish advertised audio from verified tracks. Remember confirmed audio mismatches locally for 24 hours per video, file and requested language. Prefer alternatives on automatic starts and preloads, preserving manual choice and unknown tracks. See core/Playback/TrackRules.cs.
+- 2026-12-11 — Allow hiding titles from Continue watching with Undo. Playing the title again restores it. Keep library membership, progress and episode notifications intact. See core/Ui/HomeViewModel.cs.
+- 2026-12-11 — Prefer the last successful release group on subsequent episodes of the same show among equally suitable healthy sources. Preserve quality, language and same-pack preference. See core/Playback/PlaybackSessionPreload.cs.
+
 - 2026-11-18 — Keep the TV app in this repository beside the existing Stremio integration. Reuse compatible interfaces without making that integration a playback dependency.
 - 2026-11-18 — The Samsung RU7100 must fetch and play media directly from the source, including subtitles, seeking, and resume. The Mac may sync data and relay control commands. Casting, FFmpeg, transcoding, remuxing, and serving media on the Mac are outside the playback path.
 - 2026-11-18 — Standard BitTorrent is in scope for version 1. Resolve Stremio-compatible sources and run the torrent engine on the TV. Prove playback with the Mac asleep, including an uncached seek, subtitles, and resume, before treating the requirement as met.
