@@ -2,6 +2,9 @@
 
 ## Standing decisions
 
+- 2026-12-12 — When the latest aired episode is finished, show caught up and the next scheduled date when known. Keep older gaps and rewatches available by explicit choice. See core/Account/LibraryRules.cs.
+- 2026-12-12 — Automatic playback must skip future episodes and sources that clearly conflict with the requested series or episode. Keep early releases a manual choice. See core/Playback.
+
 - 2026-12-11 — Distinguish advertised audio from verified tracks. Remember confirmed audio mismatches locally for 24 hours per video, file and requested language. Prefer alternatives on automatic starts and preloads, preserving manual choice and unknown tracks. See core/Playback/TrackRules.cs.
 - 2026-12-11 — Allow hiding titles from Continue watching with Undo. Playing the title again restores it. Keep library membership, progress and episode notifications intact. See core/Ui/HomeViewModel.cs.
 - 2026-12-11 — Prefer the last successful release group on subsequent episodes of the same show among equally suitable healthy sources. Preserve quality, language and same-pack preference. See core/Playback/PlaybackSessionPreload.cs.
