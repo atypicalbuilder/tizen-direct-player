@@ -227,6 +227,42 @@ namespace Ru7100.Tests.Ui
         }
 
         [Fact]
+        public void ABacklogEpisodeIsUpNextWithoutANewBadge()
+        {
+            var h = Harness();
+            var entry = CaughtUp(h, Invincible, "Invincible", activeDaysAgo: 1, newestDaysAgo: 300);
+            entry.State.VideoId = Invincible + ":1:4";
+            entry.State.TimeOffsetMs = 1;
+            var home = new HomeViewModel();
+            h.Shell.Start(home);
+            var tile = home.Rows.Single(r => r.Key == "continue").Items.Single(t => t.Id == Invincible);
+            Assert.Null(tile.Badge);
+            Assert.Equal(entry.State.VideoId, tile.VideoId);
+            Assert.DoesNotContain(Invincible, Ids(home, "new"));
+        }
+
+        [Theory]
+        [InlineData(-10, -5)]
+        [InlineData(-5, 2)]
+        [InlineData(2, 9)]
+        public void CachedBatchMustStartAfterActivityAndEndByNow(int firstDays, int lastDays)
+        {
+            var h = Harness();
+            var now = h.Clock.UtcNow;
+            var entry = CaughtUp(h, Invincible, "Invincible", activeDaysAgo: 6, newestDaysAgo: 1);
+            var cached = new Dictionary<string, HomeViewModel.FreshEpisodes>
+            {
+                [Invincible] = new HomeViewModel.FreshEpisodes
+                {
+                    First = new VideoInfo { Season = 1, Episode = 4, Released = now.AddDays(firstDays) },
+                    Latest = new VideoInfo { Season = 1, Episode = 5, Released = now.AddDays(lastDays) },
+                    Count = 2
+                }
+            };
+            Assert.Empty(HomeViewModel.FilterCachedFreshShows(cached, new[] { entry }, now));
+        }
+
+        [Fact]
         public void AFailedNewEpisodeCheckKeepsTheShowInContinueWatching()
         {
             var h = Harness();
@@ -271,7 +307,7 @@ namespace Ru7100.Tests.Ui
                     Id = "tt90000" + i.ToString("00"), Name = "Other " + i, Type = MediaType.Series, Modified = now.AddDays(-60),
                     State = new LibraryState { LastWatched = now.AddDays(-1).AddHours(-i) }
                 });
-            entries.Add(CaughtUp(h, Invincible, "Invincible", activeDaysAgo: 0.05, newestDaysAgo: 2));
+            entries.Add(CaughtUp(h, Invincible, "Invincible", activeDaysAgo: 0.05, newestDaysAgo: 0));
             var checks = HomeViewModel.CheckShowsAsync(h.Catalog, h.Library, entries, now, CancellationToken.None).Result;
             Assert.True(checks.Count <= HomeViewModel.NewEpisodeSeriesLimit);
             var invincible = checks.Single(c => c.Entry.Id == Invincible);

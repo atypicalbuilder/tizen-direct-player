@@ -155,7 +155,7 @@ namespace Ru7100.Tests.Playback
         }
 
         [Fact]
-        public async Task Home_and_library_new_episodes_pick_up_early_releases_and_update_library_rules()
+        public async Task EarlyPlaybackNeverTurnsFutureListingsIntoNewEpisodeAlerts()
         {
             try
             {
@@ -177,28 +177,22 @@ namespace Ru7100.Tests.Playback
                 Assert.Null(row0.Fresh);
                 Assert.Equal("tt9900001:1:10", row0.Upcoming.Id);
 
-                // Reset throttle window as if 30+ minutes elapsed and E10 now has streams on source add-ons.
+                // Two future episodes have listings. Even after the detail page has found
+                // them, the Home badge and the alert API must wait for their air dates.
                 EarlyReleases.Clear();
-                var liveSources = new Sources("tt9900001:1:10");
-                var checks = await HomeViewModel.CheckShowsAsync(catalog, library, new[] { entry }, Now, CancellationToken.None, liveSources);
-                var row1 = Assert.Single(checks);
-                Assert.NotNull(row1.Fresh);
-                Assert.Equal("tt9900001:1:10", row1.Fresh.First.Id);
-                Assert.Equal(1, row1.Fresh.Count);
-                Assert.Null(row1.Upcoming);
-
-                // LibraryRules.ReleasedVideos now includes E10 too.
+                var liveSources = new Sources("tt9900001:1:10", "tt9900001:1:11");
+                Assert.True(await EarlyReleases.CheckAsync(liveSources, show, Now, CancellationToken.None));
                 Assert.Contains(LibraryRules.ReleasedVideos(show, Now), v => v.Id == "tt9900001:1:10");
-
-                // LibraryCommands.NewEpisodesAsync also finds E10 even starting from a clean EarlyReleases cache.
-                EarlyReleases.Clear();
+                var checks = await HomeViewModel.CheckShowsAsync(catalog, library, new[] { entry }, Now, CancellationToken.None, liveSources);
+                Assert.Null(Assert.Single(checks).Fresh);
+                Assert.Equal(10, checks[0].Upcoming.Episode);
                 var apiSources = new Sources("tt9900001:1:10");
                 var commands = new LibraryCommands(catalog, library, apiSources, null, () => Now);
-                var apiResult = await commands.NewEpisodesAsync(null, sinceLastCheck: false, acknowledge: false, CancellationToken.None);
-                var ep = Assert.Single(apiResult.Episodes);
-                Assert.Equal("tt9900001:1:10", ep.Video.Id);
-                Assert.True(EarlyReleases.IsOut("tt9900001:1:10"));
-                Assert.DoesNotContain("tt9900001:1:12", apiSources.Asked);
+                Assert.Empty((await commands.NewEpisodesAsync(null, false, false, CancellationToken.None)).Episodes);
+                Assert.Empty(apiSources.Asked);
+                var aired = await HomeViewModel.CheckShowsAsync(catalog, library, new[] { entry }, Now.AddDays(6), CancellationToken.None);
+                Assert.Equal(10, Assert.Single(aired).Fresh.First.Episode);
+                Assert.Equal(1, aired[0].Fresh.Count);
             }
             finally { EarlyReleases.Clear(); }
         }

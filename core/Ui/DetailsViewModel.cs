@@ -323,8 +323,7 @@ namespace Ru7100.Core.Ui
 
         private bool IsNewSinceLastWatch(VideoInfo video)
         {
-            var baseline = Entry?.State?.LastWatched;
-            return baseline != null && video.Released != null && video.Released > baseline;
+            return Entry?.State?.LastWatched != null && Account.LibraryRules.IsNewEpisode(video, Entry, Now);
         }
 
         /// "21m left" for the current library video, when its duration is known.

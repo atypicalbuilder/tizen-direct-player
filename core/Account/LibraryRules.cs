@@ -112,12 +112,14 @@ namespace Ru7100.Core.Account
             return Math.Round((double)state.TimeOffsetMs / state.DurationMs * 1000, MidpointRounding.AwayFromZero) / 10;
         }
 
-        /// C9: released > (lastWatched || _ctime).
-        public static bool IsNewEpisode(VideoInfo video, LibraryEntry entry)
+        // lastWatched may be the air date of a years-old episode. Episodes already
+        // available when the viewer last visited are backlog, even if still unwatched.
+        public static bool IsNewEpisode(VideoInfo video, LibraryEntry entry, DateTimeOffset now)
         {
-            if (video?.Released == null) return false;
-            var baseline = entry?.State?.LastWatched ?? entry?.Created ?? DateTimeOffset.FromUnixTimeMilliseconds(0);
-            return video.Released.Value > baseline;
+            if (entry == null || video?.Released == null || video.Released > now || video.Season <= 0)
+                return false;
+            var baseline = entry.State?.LastWatched ?? entry.Created;
+            return video.Released > baseline && video.Released > entry.Modified;
         }
 
         // ---- libraryItem JSON (C2, D2) ----

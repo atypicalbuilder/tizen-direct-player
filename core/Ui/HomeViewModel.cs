@@ -589,10 +589,10 @@ namespace Ru7100.Core.Ui
                         if (libraryEntries[i].Id != null)
                             libraryIds.Add(libraryEntries[i].Id);
                     if (freshShows.Count > 0)
-                        freshShows = FilterCachedFreshShows(freshShows, activeEntries);
+                        freshShows = FilterCachedFreshShows(freshShows, activeEntries, now);
                     if (freshShows.Count == 0 && result.CachedFresh != null && result.CachedFresh.Count > 0)
                     {
-                        var hydrated = FilterCachedFreshShows(result.CachedFresh, activeEntries);
+                        var hydrated = FilterCachedFreshShows(result.CachedFresh, activeEntries, now);
                         if (hydrated.Count > 0)
                         {
                             freshShows = hydrated;
@@ -1090,7 +1090,7 @@ namespace Ru7100.Core.Ui
             SetRowIfChanged("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r?.Entry != null && (r.Fresh == null || !inContinue.Contains(r.Entry.Id)))), TileStyle.Landscape);
         }
 
-        internal static IReadOnlyDictionary<string, FreshEpisodes> FilterCachedFreshShows(IReadOnlyDictionary<string, FreshEpisodes> cached, IReadOnlyList<LibraryEntry> entries)
+        internal static IReadOnlyDictionary<string, FreshEpisodes> FilterCachedFreshShows(IReadOnlyDictionary<string, FreshEpisodes> cached, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now)
         {
             var result = new Dictionary<string, FreshEpisodes>(StringComparer.Ordinal);
             if (cached == null || cached.Count == 0 || entries == null)
@@ -1099,10 +1099,11 @@ namespace Ru7100.Core.Ui
             {
                 if (entry?.Id == null || entry.Type != MediaType.Series || (entry.State?.NoNotif ?? false))
                     continue;
-                if (!cached.TryGetValue(entry.Id, out var fresh) || fresh?.Latest?.Released == null)
-                    continue;
-                var baseline = entry.State?.LastWatched ?? entry.Created;
-                if (fresh.Latest.Released.Value <= baseline)
+                // Validate both ends. A partially stale batch must be recomputed before
+                // its first episode can become a Play target, including after an offline launch.
+                if (!cached.TryGetValue(entry.Id, out var fresh)
+                    || !Account.LibraryRules.IsNewEpisode(fresh?.First, entry, now)
+                    || !Account.LibraryRules.IsNewEpisode(fresh.Latest, entry, now))
                     continue;
                 result[entry.Id] = fresh;
             }
@@ -1146,13 +1147,13 @@ namespace Ru7100.Core.Ui
         }
 
         /// Parity C8/C9 without the stream-viability check: series with notifications on whose released,
-        /// unwatched episodes came out after lastWatched (or the library add date), newest first; then shows with
+        /// unwatched episodes came out since the latest activity, newest first; then shows with
         /// an episode coming within a week ("Next episode · Fri").
         public static async Task<IReadOnlyList<Tile>> FindNewEpisodesAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token, ISourceResolver sources = null) =>
             NewEpisodeTiles(await CheckShowsAsync(catalog, library, entries, now, token, sources).ConfigureAwait(false));
 
         /// Checks the most recently active series (notifications on; library titles and Stremio's temp continue-watching
-        /// items) for released, unwatched episodes that came out after lastWatched (or the library add date), and for an
+        /// items) for released, unwatched episodes that came out since the latest activity, and for an
         /// episode due within a week. Ordered by LastActive: by lastWatched (an episode's release date) a show watched
         /// today but released years ago fell behind the limit and was never checked. A failed check comes back as Failed.
         public static async Task<IReadOnlyList<ShowCheck>> CheckShowsAsync(ICatalog catalog, ILibrary library, IReadOnlyList<LibraryEntry> entries, DateTimeOffset now, CancellationToken token, ISourceResolver sources = null)
@@ -1170,18 +1171,9 @@ namespace Ru7100.Core.Ui
                     {
                         var meta = await catalog.GetMetaAsync(MediaType.Series, entry.Id, token).ConfigureAwait(false);
                         var videos = meta?.Videos ?? Array.Empty<VideoInfo>();
-                        var baseline = entry.State?.LastWatched ?? entry.Created;
-                        List<VideoInfo> FindFresh() =>
-                            videos.Where(v => v.Season > 0 && v.Released != null && v.Released > baseline && UiFormat.IsReleased(v, now) && !library.IsWatched(entry, meta, v.Id)).ToList();
-                        var fresh = FindFresh();
-                        // When a show's next episode is dated in the near future (e.g. Cinemeta several days behind the
-                        // air date), ask source add-ons once per EarlyReleases.RecheckAfter so Home sees it as soon as
-                        // streams drop.
-                        if (fresh.Count == 0 && sources != null && meta != null && Ru7100.Core.Playback.EarlyReleases.Candidates(meta, now).Count > 0)
-                        {
-                            if (await Ru7100.Core.Playback.EarlyReleases.CheckAsync(sources, meta, now, token).ConfigureAwait(false))
-                                fresh = FindFresh();
-                        }
+                        // A stream listing can make a title playable early, but is not an air date.
+                        var fresh = videos.Where(v => Account.LibraryRules.IsNewEpisode(v, entry, now)
+                            && !library.IsWatched(entry, meta, v.Id)).ToList();
                         if (fresh.Count > 0)
                             return new ShowCheck
                             {
@@ -1193,7 +1185,7 @@ namespace Ru7100.Core.Ui
                                     Count = fresh.Count
                                 }
                             };
-                        var next = videos.Where(v => v.Season > 0 && v.Released != null && !UiFormat.IsReleased(v, now) && v.Released <= now.AddDays(7)).OrderBy(v => v.Released).FirstOrDefault();
+                        var next = videos.Where(v => v.Season > 0 && v.Released != null && v.Released > now && v.Released <= now.AddDays(7) && !library.IsWatched(entry, meta, v.Id)).OrderBy(v => v.Released).FirstOrDefault();
                         return next != null ? new ShowCheck { Entry = entry, Upcoming = next } : null;
                     }
                     catch (Exception) when (!token.IsCancellationRequested)

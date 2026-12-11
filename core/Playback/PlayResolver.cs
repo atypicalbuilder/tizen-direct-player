@@ -62,7 +62,7 @@ namespace Ru7100.Core.Playback
                         Status = PlayStatus.ConfirmationRequired, Video = chosen, ResumeMs = resumeMs,
                         Proposal = resumeMs > 0
                             ? $"Resume S{chosen.Season}E{chosen.Episode} at {FormatDuration(resumeMs)}?"
-                            : $"Play S{chosen.Season}E{chosen.Episode}{(IsNewEpisode(chosen, existing) ? " (new episode)" : "")}?",
+                            : $"Play S{chosen.Season}E{chosen.Episode}{(Account.LibraryRules.IsNewEpisode(chosen, existing, now) ? " (new episode)" : "")}?",
                     };
                 return new PlayResolution { Status = PlayStatus.Playing, Video = chosen, ResumeMs = resumeMs };
             }
@@ -108,14 +108,6 @@ namespace Ru7100.Core.Playback
             if (current == null)
                 return null;
             return candidates.FirstOrDefault(v => v.Season > current.Season || (v.Season == current.Season && v.Episode > current.Episode));
-        }
-
-        public static bool IsNewEpisode(VideoInfo video, LibraryEntry existing)
-        {
-            if (!video.Released.HasValue)
-                return false;
-            var baseline = existing?.State?.LastWatched ?? existing?.Created ?? DateTimeOffset.MinValue;
-            return video.Released.Value > baseline;
         }
 
         public static string FormatDuration(long ms)

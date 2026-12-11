@@ -360,7 +360,7 @@ namespace Ru7100.Core.Account
         public static bool NotificationsEnabled(LibraryEntry entry) => !(entry?.State?.NoNotif ?? false);
 
         /// C9.
-        public bool IsNewEpisode(VideoInfo video, LibraryEntry entry) => LibraryRules.IsNewEpisode(video, entry);
+        public bool IsNewEpisode(VideoInfo video, LibraryEntry entry) => LibraryRules.IsNewEpisode(video, entry, now());
 
         // ---- new episodes (C8) ----
 
@@ -401,14 +401,13 @@ namespace Ru7100.Core.Account
                         catch (Exception) when (!token.IsCancellationRequested) { return; }
                         if (meta == null) return;
                         var watched = LibraryRules.EpisodeState(meta, entry.State?.Watched);
-                        var baseline = entry.State?.LastWatched ?? entry.Created;
                         foreach (var video in LibraryRules.ReleasedVideos(meta, current))
                         {
                             lock (foundSync)
                             {
                                 if (found.Count >= limit) { exhausted = true; return; }
                             }
-                            if (watched.GetVideo(video.Id) || (video.Released.HasValue && video.Released.Value <= baseline)) continue;
+                            if (watched.GetVideo(video.Id) || !LibraryRules.IsNewEpisode(video, entry, current)) continue;
                             if (sinceLastCheck) { lock (foundSync) { if (announced[video.Id] != null) continue; } }
                             bool available;
                             try { available = await isAvailable(meta, video, token).ConfigureAwait(false); }
