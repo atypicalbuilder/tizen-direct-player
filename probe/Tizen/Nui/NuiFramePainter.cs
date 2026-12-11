@@ -82,7 +82,7 @@ namespace Ru7100.TvUi
             public bool ResourcePending;
             public bool CountedPending;
             public long ResourceDeadlineMs;
-            public int LoadGeneration;
+            public bool AwaitingTexture;
             public string ImageUrl;
             public string LocalPath;
             public bool? Loaded;
@@ -139,7 +139,7 @@ namespace Ru7100.TvUi
         private readonly Dictionary<string, LinkedListNode<KeyValuePair<string, Entry>>> parked = new Dictionary<string, LinkedListNode<KeyValuePair<string, Entry>>>();
         private readonly LinkedList<KeyValuePair<string, Entry>> parkOrder = new LinkedList<KeyValuePair<string, Entry>>();
         private readonly HashSet<string> seenKeys = new HashSet<string>();
-        private readonly HashSet<string> restacked = new HashSet<string>();
+        private readonly NuiStackOrder stackOrder = new NuiStackOrder();
         private readonly List<View> stageOrder = new List<View>(256);
         private readonly List<string> departed = new List<string>();
         private readonly HashSet<string> coveredKeys = new HashSet<string>();
@@ -524,6 +524,14 @@ namespace Ru7100.TvUi
                 entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                 entry.FinishAtMs = 0;
             }
+            // During a shrink the backing still covers the control panel below the image.
+            // Cull it only after both rectangles have reached their matching sizes.
+            for (var i = 0; i < activeAnimEntries.Count; i++)
+            {
+                var image = activeAnimEntries[i];
+                if (image.Role == ViewRole.Image && image.Loaded == true && image.Visible && !image.Exiting)
+                    HideOccludedFallbacks(image.Key);
+            }
             activeAnimEntries.Clear();
 
             for (var i = 0; i < pendingHideList.Count; i++)
@@ -665,8 +673,10 @@ namespace Ru7100.TvUi
                     if (n.Key == null)
                         continue;
                     var touches = n.X < hr && hx < n.X + n.W && n.Y < hb && hy < n.Y + n.H;
-                    var inside = n.X >= hx - 2 && n.Y >= hy - 2 && n.X + n.W <= hr + 2 && n.Y + n.H <= hb + 2;
-                    if (cardHole ? inside : touches)
+                    // A pop-out can cover neighbours' badges, captions and small logos. Only its
+                    // own matching stills belong above the video during the dissolve.
+                    var still = n.Kind == UiNodeKind.Image && n.X == hx && n.Y == hy && n.X + n.W == hr && n.Y + n.H == hb;
+                    if (cardHole ? still : touches)
                         coveredKeys.Add(n.Key);
                 }
             }
@@ -1094,6 +1104,10 @@ namespace Ru7100.TvUi
                 entry.Fresh = true;   // exiting entries left lastOrder; ensure Restack places it cleanly
             }
 
+            // Trailer opacity callbacks repaint the same frame. Only the cover nodes are cloned
+            // with a new alpha. Leave the rest of the page and its animations alone.
+            if (!isNew && !screenChanged && !entry.Fresh && ReferenceEquals(entry.Applied, node))
+                return;
             Update(entry, node, isNew, screenChanged, now);
         }
 
@@ -1481,7 +1495,7 @@ namespace Ru7100.TvUi
                         entry.FinishAtMs = 0;
                         entry.AnimPaintId = paintSerial;
                     }
-                    else if (!wantsVisible && !entry.Visible)
+                    else if (!wantsVisible && !entry.Visible && !TracksRowMotion(node))
                     {
                         // Already hidden and stays hidden (e.g. occluded :ph/:alt or Opacity=0 caption): jump cleanly with zero GPU animation.
                         if ((entry.AnimPos || entry.AnimSize || entry.AnimAlpha) && batchRunning && !batchCancelledThisPaint)
@@ -1624,6 +1638,12 @@ namespace Ru7100.TvUi
 
             entry.Applied = node;
         }
+
+        // A hidden ring or row heading can gain focus halfway through a scroll. Its origin
+        // must be the live card position, not the previous key's final destination.
+        private static bool TracksRowMotion(UiNode node) =>
+            node.Key.StartsWith("row:", StringComparison.Ordinal) &&
+            (node.Key.EndsWith(":ring", StringComparison.Ordinal) || node.Key.EndsWith(":title", StringComparison.Ordinal));
 
         private bool ShouldBeVisible(Entry entry, UiNode node, float targetAlpha)
         {
@@ -1795,6 +1815,8 @@ namespace Ru7100.TvUi
 
             if (sourceChanged || (tintChanged && (UiGlyphs.IsGlyph(node.ImageUrl, out _) || UiGlyphs.IsShadow(node.ImageUrl, out _, out _))))
             {
+                FinishResourcePending(entry);
+                entry.AwaitingTexture = false;
                 entry.ImageUrl = node.ImageUrl;
 
                 if (UiGlyphs.IsGlyph(node.ImageUrl, out var glyph))
@@ -1821,7 +1843,6 @@ namespace Ru7100.TvUi
                 }
                 else
                 {
-                    FinishResourcePending(entry);
                     entry.ImageW = entry.ImageH = 0;
                     entry.Opaque = null;
                     entry.HasPixelArea = false;
@@ -1884,10 +1905,8 @@ namespace Ru7100.TvUi
                 return;
             EventHandler<ImageView.ResourceReadyEventArgs> handler = (s, e) =>
             {
-                if (!entry.ResourcePending)
-                    return;
-                FinishResourcePending(entry);
-                if (lifetime.IsCancellationRequested || entry.Parked || entry.Exiting)
+                // A timeout releases the launch counter, but a late texture can still become ready.
+                if (!entry.AwaitingTexture || lifetime.IsCancellationRequested || entry.Parked || entry.Exiting)
                     return;
                 // NEVER show an ImageView whose texture did not reach Ready (showing an unready ImageView on
                 // Tizen 5.0 Mali samples whatever texture was last bound on GL unit 0!).
@@ -1896,6 +1915,7 @@ namespace Ru7100.TvUi
                     SetVisible(entry, false);
                     return;
                 }
+                FinishResourcePending(entry);
                 RevealReadyImage(entry, img);
             };
             entry.ResourceReadyHandler = handler;
@@ -1904,6 +1924,10 @@ namespace Ru7100.TvUi
 
         private void RevealReadyImage(Entry entry, ImageView img)
         {
+            // Only a Ready texture may be shown or reused from the parked views. A cache hit
+            // means the file is local, not that DALi has finished uploading it.
+            entry.AwaitingTexture = false;
+            entry.Loaded = true;
             var current = entry.Node;
             if (current == null || entry.TargetAlpha <= 0.001f)
             {
@@ -1942,7 +1966,7 @@ namespace Ru7100.TvUi
 
         private void ApplyLocalImage(Entry entry, ImageView img, string path, UiNode node, bool waitResourceReady, bool countPending = false)
         {
-            var dims = ReadDimensions(path);
+            var dims = waitResourceReady ? (W: entry.ImageW, H: entry.ImageH) : ReadDimensions(path);
             entry.ImageW = dims.W;
             entry.ImageH = dims.H;
 
@@ -1956,7 +1980,7 @@ namespace Ru7100.TvUi
                     entry.CountedPending = true;
                     Interlocked.Increment(ref pendingImages);
                 }
-                entry.LoadGeneration++;
+                entry.AwaitingTexture = true;
                 // Keep the ImageView attached & shown at Opacity=0 while DALi decodes (hidden ImageViews on
                 // Tizen 5.0 can defer texture upload and never fire ResourceReady).
                 img.Opacity = 0f;
@@ -2027,19 +2051,18 @@ namespace Ru7100.TvUi
             if (string.IsNullOrEmpty(url))
                 return false;
             var trackPending = OnScreen(node);
-            // Fast path: non-logo image already in PosterCache's in-memory index — apply directly on the main thread
-            // with zero Task allocation, ThreadPool hop, or FileInfo.Length syscall. Logos still run FittedLogo /
-            // OpaqueBounds off the UI thread.
-            if (!node.Contain && posters.TryGetCached(url, out var cachedPath, out var cachedBytes))
+            // First use of a disk-cached poster still requires reading its image header. Only take
+            // the main-loop shortcut if both the path and dimensions are already in memory.
+            if (!node.Contain && posters.TryGetCached(url, out var cachedPath, out var cachedBytes)
+                && imageSizes.TryGetValue(cachedPath, out var cachedSize))
             {
                 if (lifetime.IsCancellationRequested || entry.ImageUrl != url || entry.View == null)
                     return false;
                 entry.LocalPath = cachedPath;
                 entry.Opaque = null;
-                entry.Loaded = true;
-                var current = entry.Node ?? node;
-                var waitReady = !entry.Parked;
-                ApplyLocalImage(entry, img, cachedPath, current, waitResourceReady: waitReady, countPending: trackPending && waitReady);
+                entry.ImageW = cachedSize.W;
+                entry.ImageH = cachedSize.H;
+                ApplyLocalImage(entry, img, cachedPath, entry.Node ?? node, waitResourceReady: true, countPending: trackPending);
                 TvUiDiagnostics.ImageLoaded(entry.Key, cachedPath, entry.ImageW, entry.ImageH, cachedBytes);
                 if (!entry.Parked && img.LoadingStatus == ImageView.LoadingStatusType.Ready)
                 {
@@ -2085,7 +2108,6 @@ namespace Ru7100.TvUi
                         entry.ImageW = dims.W;
                         entry.ImageH = dims.H;
                         entry.Opaque = opaque;
-                        entry.Loaded = true;
                         var current = entry.Node ?? node;
                         if (current.Contain && dims.W > 0 && dims.H > 0)
                         {
@@ -2096,9 +2118,14 @@ namespace Ru7100.TvUi
                         }
                         // Keep pendingImages non-zero until DALi's async loader finishes decoding (ResourceReady),
                         // so the launch intro waits until visible Home textures are actually ready on the GPU.
-                        var waitReady = !entry.Parked;
-                        ApplyLocalImage(entry, img, path, current, waitResourceReady: waitReady, countPending: trackPending && waitReady);
-                        if (trackPending) Interlocked.Decrement(ref pendingImages);
+                        try
+                        {
+                            ApplyLocalImage(entry, img, path, current, waitResourceReady: true, countPending: trackPending);
+                        }
+                        finally
+                        {
+                            if (trackPending) Interlocked.Decrement(ref pendingImages);
+                        }
                         // Show immediately if DALi already had the texture cached (Ready synchronously).
                         if (!entry.Parked && img.LoadingStatus == ImageView.LoadingStatusType.Ready)
                         {
@@ -2117,8 +2144,12 @@ namespace Ru7100.TvUi
                     {
                         if (trackPending)
                             Interlocked.Decrement(ref pendingImages);
-                        if (entry.Key == activeHeroBgKey)
-                            post(RetireHeldHeroBg);
+                        if (entry.Key.StartsWith("hero:bg:", StringComparison.Ordinal))
+                            post(() =>
+                            {
+                                if (activeHeroBgKey == entry.Key && entry.ImageUrl == url && entry.View != null)
+                                    RetireHeldHeroBg();
+                            });
                     }
                 }
             }, TaskScheduler.Default);
@@ -2141,6 +2172,7 @@ namespace Ru7100.TvUi
             }
             // Only hide :ph when the art fully covers it — a popped card's :ph is taller than :art (it IS the bottom panel!).
             if (entries.TryGetValue(prefix + ":ph", out var ph)
+                && !ph.AnimSize && !art.AnimSize
                 && Math.Abs(ph.TargetW - art.TargetW) <= 2 && Math.Abs(ph.TargetH - art.TargetH) <= 2)
             {
                 ph.Occluded = true;
@@ -2483,11 +2515,11 @@ namespace Ru7100.TvUi
         /// Defers a card :art CornerOverlay past immediately-following rounded gradients (:tint, :ink, :scrim).
         private void Restack(List<string> order)
         {
-            var old = lastOrder;
-            var j = 0;
+            stackOrder.Begin(order.Count);
+            for (var i = 0; i < order.Count; i++)
+                stackOrder.Add(i, entries.TryGetValue(order[i], out var e) && !e.Fresh ? e.ZOrder : -1);
+            var keep = stackOrder.Finish();
             View below = background;
-            restacked.Clear();
-            var seen = seenKeys;
             Entry deferredCorner = null;
             string deferredPrefix = null;
             bool deferredMoved = false;
@@ -2512,19 +2544,11 @@ namespace Ru7100.TvUi
                     continue;
                 if (deferredCorner != null && !IsCardRoundedGradient(entry, deferredPrefix))
                     FlushDeferredCorner();
-                while (j < old.Count && (restacked.Contains(old[j]) || !seen.Contains(old[j]) || !entries.TryGetValue(old[j], out var other) || other.Fresh))
-                    j++;
-                var moved = false;
-                if (!entry.Fresh && j < old.Count && old[j] == key)
-                {
-                    j++;
-                }
-                else
+                var moved = !keep[i];
+                if (moved)
                 {
                     RaiseViewAbove(entry.View, below);
-                    restacked.Add(key);
                     counters.Restacked++;
-                    moved = true;
                 }
                 entry.Fresh = false;
                 entry.ZOrder = i;
@@ -2551,7 +2575,7 @@ namespace Ru7100.TvUi
                 }
             }
             FlushDeferredCorner();
-            spareOrder = old;
+            spareOrder = lastOrder;
             lastOrder = order;
         }
 

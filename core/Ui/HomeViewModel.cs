@@ -331,6 +331,7 @@ namespace Ru7100.Core.Ui
 
         private long lastKeyMs;
         private long poppedAtMs;
+        internal bool CardOpening { get; private set; }
         private bool cardDismissed;      // Back closed it: it waits until focus moves
         private bool popAfterNavigation; // set on return to Home: the next focus check keeps the card dismissed
         private bool cardTrailerPlayed;  // played to its end for this title: the card keeps the still art
@@ -1380,6 +1381,7 @@ namespace Ru7100.Core.Ui
             if (PoppedTile == null && CardTrailerTitleId == null)
                 return;
             PoppedTile = null;
+            CardOpening = false;
             PoppedRowKey = null;
             CardButton = null;
             CardTrailerTitleId = null;
@@ -1410,6 +1412,13 @@ namespace Ru7100.Core.Ui
                 PoppedTile = tile;
                 PoppedRowKey = row.Key;
                 poppedAtMs = nowMs;
+                CardOpening = Services.Player?.Settings?.ReducedMotion != true;
+                Changed();
+            }
+            // One extra layout after the grow. Never place fixed-size controls outside a moving panel.
+            if (CardOpening && nowMs - poppedAtMs >= UiLayout.CardGrowMs)
+            {
+                CardOpening = false;
                 Changed();
             }
             // The player reports the end by the YouTube id it played; an IMDb-only trailer has none, so its end comes as

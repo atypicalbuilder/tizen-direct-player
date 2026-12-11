@@ -73,13 +73,13 @@ namespace Ru7100.Core.Ui
             // Soft lift under the card, then the white focus ring (when focus is on the card itself), then the card panel.
             f.Shadow(key + ":shadow", c.X, c.Y, c.W, c.H, UiTheme.RadiusCard);
             if (vm.CardButton == null)
-                f.Box(key + ":ring", c.X - UiScale.FocusRing, c.Y - UiScale.FocusRing, c.W + 2 * UiScale.FocusRing, c.H + 2 * UiScale.FocusRing, UiTheme.Focus).R(UiTheme.RadiusCard + UiScale.FocusRing).ExitMs = 150;
+                f.Box(key + ":ring", c.X - UiScale.FocusRing, c.Y - UiScale.FocusRing, c.W + 2 * UiScale.FocusRing, c.H + 2 * UiScale.FocusRing, UiTheme.Focus).R(UiTheme.RadiusCard + UiScale.FocusRing);
             f.Box(key + ":ph", c.X, c.Y, c.W, c.H, CardPanel).R(UiTheme.RadiusCard);
             // The title once: its logo when there is one, else text (seen while the art loads or when there is none).
             var logoUrl = landscape ? tile.Logo : extras?.Logo ?? UiFormat.LogoFor(tile.Id);
             if (UiMissingImages.IsMissing(logoUrl))
                 logoUrl = null;
-            if (logoUrl == null)
+            if (logoUrl == null && !vm.CardOpening)
                 Line(f, key + ":alt", c.X + CardPad, c.Y + c.VideoH - UiScale.LineH(UiScale.Heading) - 20, c.W - 2 * CardPad, tile.Title, UiScale.Heading, UiTheme.Text, true);
             if (landscape)
             {
@@ -90,7 +90,7 @@ namespace Ru7100.Core.Ui
                 // billboard shows the same file, so it is already decoded) or the full-size still.
                 var source = LandscapeArt(tile);
                 var sharpUrl = UiFormat.IsCardArt(source) ? UiFormat.BackgroundFor(tile.Id) : cardArt != source ? source : null;
-                if (sharpUrl != null)
+                if (sharpUrl != null && !vm.CardOpening)
                 {
                     var sharp = CardStill(f, key + ":card-art", c, sharpUrl, 0.5);
                     if (sharp != null)
@@ -104,7 +104,7 @@ namespace Ru7100.Core.Ui
             {
                 // A poster grows into the video area (cropped to its upper part), and the title's backdrop fades in over it.
                 CardStill(f, key + ":poster", c, UiFormat.CardPoster(tile.Poster), 0.2);
-                var backdrop = CardStill(f, key + ":card-art", c, UiFormat.BackgroundFor(tile.Id), BackdropCropY);
+                var backdrop = vm.CardOpening ? null : CardStill(f, key + ":card-art", c, UiFormat.BackgroundFor(tile.Id), BackdropCropY);
                 if (backdrop != null)
                 {
                     backdrop.CropX = 0.5;
@@ -115,7 +115,12 @@ namespace Ru7100.Core.Ui
             for (var n = glide; n < f.Nodes.Count; n++)
                 f.Nodes[n].MoveMs = CardGrowMs;
 
-            if (vm.CardTrailerPlaying && vm.CardTrailerTitleId == tile.Id)
+            // The extra still, trailer hole and controls use the final rectangle. Only the tile's
+            // own layers can be drawn safely until it reaches that rectangle.
+            if (vm.CardOpening && (!landscape || tile.ArtHasTitle || logoUrl == null))
+                return;
+
+            if (!vm.CardOpening && vm.CardTrailerPlaying && vm.CardTrailerTitleId == tile.Id)
             {
                 // Final rect from its first frame and no exit fade: the TV positions its video plane once per trailer
                 // and closes the hole the moment the card shrinks.
@@ -141,6 +146,9 @@ namespace Ru7100.Core.Ui
                 if (!landscape)
                     f.Nodes[n].ExitMs = 0;
             }
+
+            if (vm.CardOpening)
+                return;
 
             // Top 10: the card covers its numeral, so it carries the rank itself.
             if (tile.Rank > 0)

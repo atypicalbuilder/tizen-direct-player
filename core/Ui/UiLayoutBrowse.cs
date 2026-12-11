@@ -95,7 +95,7 @@ namespace Ru7100.Core.Ui
         internal const int CompactMoveMs = 380;
 
         /// Rounded poster card. Corner masks (TV painter) use the page background behind the card.
-        private static void Poster(UiFrame f, string key, int x, int y, int w, int h, string poster, string title, bool focused, double progress, string badge)
+        private static void Poster(UiFrame f, string key, int x, int y, int w, int h, string poster, string title, bool focused, double progress, string badge, bool inRow = false)
         {
             if (focused)
             {
@@ -106,8 +106,8 @@ namespace Ru7100.Core.Ui
                 y -= dh / 2;
                 w += dw;
                 h += dh;
-                FocusDecor(f, key, x, y, w, h);
             }
+            FocusDecor(f, key, x, y, w, h, focused, inRow);
             f.Box(key + ":ph", x, y, w, h, UiTheme.Placeholder).R(UiTheme.RadiusCard);
             f.Text(key + ":alt", x + 16, y + 16, w - 32, h - 32, title, UiScale.Small, UiTheme.TextDim, wrap: true);
             var image = f.Image(key + ":poster", x, y, w, h, UiFormat.CardPoster(poster));
@@ -147,12 +147,18 @@ namespace Ru7100.Core.Ui
         private const string BadgePlate = "#0B0E14D9";
 
         /// Focus on a card: a soft shadow under it and one white ring hugging it (no glow band, no dark border).
-        private static void FocusDecor(UiFrame f, string key, int x, int y, int w, int h, bool rapid = false)
+        private static void FocusDecor(UiFrame f, string key, int x, int y, int w, int h, bool focused, bool inRow)
         {
+            if (!focused && !inRow)
+                return;
             const int ring = UiScale.FocusRing;
-            var exitMs = rapid ? 0 : 90;
-            f.Shadow(key + ":shadow", x, y, w, h, UiTheme.RadiusCard).ExitMs = exitMs;
-            f.Box(key + ":ring", x - ring, y - ring, w + 2 * ring, h + 2 * ring, UiTheme.Focus).R(UiTheme.RadiusCard + ring).ExitMs = exitMs;
+            if (focused)
+                f.Shadow(key + ":shadow", x, y, w, h, UiTheme.RadiusCard).ExitMs = inRow ? 0 : 90;
+            // The ring is a solid white plate behind the card. Give it the card's whole motion track,
+            // including while unfocused, so a reversal never exposes a rectangle at the destination.
+            var plate = f.Box(key + ":ring", x - ring, y - ring, w + 2 * ring, h + 2 * ring, UiTheme.Focus).R(UiTheme.RadiusCard + ring);
+            plate.Opacity = focused ? 1 : 0;
+            plate.ExitMs = inRow ? 0 : 90;
         }
 
         private static void EdgeFades(UiFrame f, string key, int top, int topH, int bottom, int bottomH, int x = 0, int w = UiFrame.Width)
@@ -248,6 +254,8 @@ namespace Ru7100.Core.Ui
             // anchor, the next row peeks at the bottom and the bottom slice of the row above peeks over it, dimmed,
             // so there is always a sense of more above. The last row sits at the bottom of the screen, which shows
             // more of the row above instead of an empty half screen. Trailer view: rows slide down to a strip.
+            var rapid = (vm.Shell?.RepeatCount ?? 0) > 0;
+            var rowMoveMs = rapid ? 105 : CardGrowMs;
             var anchor = immersive ? UiFrame.Height - ImmersiveStrip - RowTitleH : scrolled ? RowAnchor : initialZone;
             PopAnchor pop = null;
             var popTitleY = 0;
@@ -266,9 +274,12 @@ namespace Ru7100.Core.Ui
                     var numeralBleed = hidden.Style == TileStyle.Ranked ? RankSize / 5 + 8 : 0;
                     HomeRowCards(f, vm, hidden, Math.Min(aboveY - RowHeight(hidden.Style), ScrolledHeroBottom - TileH(hidden.Style) - 8 - numeralBleed), false, false, false, false);
                 }
-                // Rows above show cards only: a title leaves the moment its row stops being the focused one, so it
-                // never travels across other text.
+                // Keep the heading above its cards behind the banner. On Up it must come down with
+                // them instead of fading in at the destination while its captions pass through it.
                 HomeRowCards(f, vm, above, aboveY, false, false, false, false);
+                var heading = Line(f, "row:" + above.Key + ":title", M, aboveY - RowTitleSpace(above.Style), 1400, above.Title, UiScale.RowTitle, UiTheme.TextDim, true);
+                heading.Opacity = 0;
+                heading.MoveMs = rowMoveMs;
                 // One scrim dims the whole peeking row (cheaper than fading every card, and nothing shows through).
                 f.Box("home:peek-dim", 0, ScrolledHeroBottom, UiFrame.Width, anchor - PeekGap + 8 - ScrolledHeroBottom, Ink(f) + "99").Enter = UiEnter.None;
             }
@@ -278,8 +289,6 @@ namespace Ru7100.Core.Ui
                 Billboard(f, hero.Id, HeroBackground(hero), vm.TrailerId, vm.TrailerMuted, UiFrame.Height, immersive: true, compact: vm.TrailerCompact);
 
             var top = anchor;
-            var rapid = (vm.Shell?.RepeatCount ?? 0) > 0;
-            var rowMoveMs = rapid ? 105 : 170;
             // One row beyond the bottom edge is laid out too, so the next row glides in from below.
             for (var r = focusedShelf; r < shelves.Count && top < UiFrame.Height + 500; r++)
             {
@@ -349,7 +358,7 @@ namespace Ru7100.Core.Ui
                 {
                     logo.Contain = true;
                     logo.AnchorBottom = true;   // a wide, thin logo sits on the facts line instead of floating mid-box
-                    logo.ExitMs = 200;
+                    logo.ExitMs = immersive ? 200 : 0;
                     logo.MoveMs = immersive ? CompactMoveMs : heroMove;   // the same image glides and shrinks (no reload)
                 }
                 else
@@ -362,7 +371,7 @@ namespace Ru7100.Core.Ui
                 {
                     var factsNode = Line(f, k + ":facts", M, factsY, HeroFactsW, facts, UiScale.Facts, UiTheme.TextDim);
                     factsNode.MoveMs = heroMove;
-                    factsNode.ExitMs = 400;   // fades out when the trailer view turns compact
+                    factsNode.ExitMs = immersive ? 400 : 0;   // fades out when the trailer view turns compact
                 }
                 if (immersive)
                 {
@@ -441,7 +450,7 @@ namespace Ru7100.Core.Ui
                 dim.Enter = UiEnter.Fade;
                 dim.EnterMs = 200;
                 dim.ExitMs = 120;
-                Line(f, "row:" + vm.PoppedRowKey + ":title", M, titleY, 1400, pop.RowTitle, UiScale.RowTitle, UiTheme.Text, true).MoveMs = 280;
+                Line(f, "row:" + vm.PoppedRowKey + ":title", M, titleY, 1400, pop.RowTitle, UiScale.RowTitle, UiTheme.Text, true).MoveMs = CardGrowMs;
                 PopCard(f, vm, pop);
             }
         }
@@ -497,8 +506,9 @@ namespace Ru7100.Core.Ui
                 for (var n = start; n < f.Nodes.Count; n++)
                 {
                     f.Nodes[n].MoveMs = glideMs;   // rows glide; rapid held-key scrolling snaps tighter
-                    if (f.Nodes[n].Kind != UiNodeKind.Text)
-                        f.Nodes[n].ExitMs = rapid ? 0 : Math.Max(f.Nodes[n].ExitMs, 100);   // text leaves at once, so it never crosses new text
+                    // Culled cards and decorations leave immediately. An exit fade would stay
+                    // at the old position while the rest of the row moves away.
+                    f.Nodes[n].ExitMs = 0;
                 }
             }
             return pop;
@@ -530,7 +540,7 @@ namespace Ru7100.Core.Ui
             {
                 case TileStyle.Ranked:
                     RankNumeral(f, key, tile, x, y);
-                    Poster(f, key, x + (tile.Rank >= 10 ? RankSlotWide : RankSlot) - RankOverlap, y, PosterW, PosterH, tile.Poster, tile.Title, focused, 0, null);
+                    Poster(f, key, x + (tile.Rank >= 10 ? RankSlotWide : RankSlot) - RankOverlap, y, PosterW, PosterH, tile.Poster, tile.Title, focused, 0, null, inRow: true);
                     break;
                 case TileStyle.Landscape:
                     Landscape(f, key, x, y, tile, focused);
@@ -545,7 +555,7 @@ namespace Ru7100.Core.Ui
                     }
                     break;
                 default:
-                    Poster(f, key, x, y, PosterW, PosterH, tile.Poster, tile.Title, focused, tile.Progress, tile.Badge);
+                    Poster(f, key, x, y, PosterW, PosterH, tile.Poster, tile.Title, focused, tile.Progress, tile.Badge, inRow: true);
                     break;
             }
         }
@@ -575,8 +585,8 @@ namespace Ru7100.Core.Ui
                 y -= dh / 2;
                 w += dw;
                 h += dh;
-                FocusDecor(f, key, x, y, w, h);
             }
+            FocusDecor(f, key, x, y, w, h, focused, inRow: true);
             f.Box(key + ":ph", x, y, w, h, UiTheme.Placeholder).R(UiTheme.RadiusCard);
             // The card names its title once: with the logo when there is one, else in text under the art (seen while the
             // art loads or when there is none). Never both, which overlapped when a still was missing.
@@ -676,8 +686,8 @@ namespace Ru7100.Core.Ui
                 y -= dh / 2;
                 w += dw;
                 h += dh;
-                FocusDecor(f, key, x, y, w, h);
             }
+            FocusDecor(f, key, x, y, w, h, focused, inRow: true);
             f.Box(key + ":bg", x, y, w, h, focused ? UiTheme.Panel : UiTheme.Glass).R(UiTheme.RadiusCard);
             LineIn(f, key + ":label", x, y, h, w, Tr.T("service.see-all", "See all"), UiScale.Body, UiTheme.Text, true, UiAlign.Center);
         }

@@ -46,7 +46,7 @@ namespace Ru7100.Tests.Ui
             FrameChecks.TextOnStage(frame, context, Scrolls);
             FrameChecks.TextInSafeArea(frame, context, Scrolls);
             // A focused card, grown and ringed, stays above the bottom safe line (rows below it may be cut).
-            foreach (var ring in frame.Nodes.Where(n => n.Key.EndsWith(":ring", StringComparison.Ordinal)))
+            foreach (var ring in frame.Nodes.Where(n => n.Opacity > 0 && n.Key.EndsWith(":ring", StringComparison.Ordinal)))
                 Assert.True(ring.Y + ring.H <= UiScale.Bottom + 8, context + ": focus ring " + ring.Key + " ends at y " + (ring.Y + ring.H));
             // Button, key and menu labels are never cut to "…" (titles may be).
             foreach (var n in frame.Nodes.Where(n => n.Kind == UiNodeKind.Text && n.Key.EndsWith(":label", StringComparison.Ordinal) && !string.IsNullOrEmpty(n.Text)))

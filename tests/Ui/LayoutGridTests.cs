@@ -75,8 +75,8 @@ namespace Ru7100.Tests.Ui
         /// No two visible texts overlap. `allow` exempts pairs that are meant to stack (key prefixes).
         public static void NoTextOverlap(UiFrame frame, string context, Func<UiNode, UiNode, bool> allow = null)
         {
-            // Known gap (open): a poster's fallback title (":alt", shown only when its image is missing) can pass
-            // behind its row title for a few frames when a row glides down out of the peek. Not checked here.
+            // Poster fallback titles sit behind the artwork. HomeTransitionTests checks the entire
+            // card rectangle against the heading, including when no artwork is available.
             var texts = VisibleText(frame).Where(n => !n.Key.EndsWith(":rank", StringComparison.Ordinal) && !n.Key.EndsWith(":alt", StringComparison.Ordinal)).Select(n => (Node: n, Ink: Ink(n))).ToList();
             for (var i = 0; i < texts.Count; i++)
                 for (var j = i + 1; j < texts.Count; j++)
@@ -201,15 +201,6 @@ namespace Ru7100.Tests.Ui
         private static readonly Func<UiNode, bool> RowNode = n => n.Key.StartsWith("row:", StringComparison.Ordinal);
 
         /// Hero zone [0, H) and rows zone [H, 1080): nothing crosses the line between them.
-        /// Both nodes belong to the same Home row (see the known gap in AssertFrame).
-        private static bool SameRow(UiNode a, UiNode b)
-        {
-            string Row(UiNode n) => n.Key.StartsWith("row:", StringComparison.Ordinal) && n.Key.LastIndexOf(":title", StringComparison.Ordinal) > 4
-                ? n.Key.Substring(0, n.Key.LastIndexOf(":title", StringComparison.Ordinal)) : null;
-            var title = Row(a) ?? Row(b);
-            return title != null && a.Key.StartsWith(title + ":", StringComparison.Ordinal) && b.Key.StartsWith(title + ":", StringComparison.Ordinal);
-        }
-
         private static void AssertHomeZones(UiFrame frame, HomeViewModel home, string context)
         {
             if (home.Immersive)
@@ -239,10 +230,7 @@ namespace Ru7100.Tests.Ui
         /// settled: a layout frame (not a mid-animation sample, where box sizes are still gliding).
         private static void AssertFrame(UiFrame frame, string context, bool settled = false)
         {
-            // Known gap (open): when a row glides down out of the peek, its title fades in at the anchor while its
-            // own captions are still arriving, so two half-faded texts of that row can cross for a few frames.
-            // Mid-animation samples therefore only fail on fully opaque text; settled frames are strict.
-            FrameChecks.NoTextOverlap(frame, context, settled ? (Func<UiNode, UiNode, bool>)null : (a, b) => a.Opacity < 0.999 || b.Opacity < 0.999 || SameRow(a, b));
+            FrameChecks.NoTextOverlap(frame, context);
             FrameChecks.TextIsReadable(frame, context);
             if (settled)
             {

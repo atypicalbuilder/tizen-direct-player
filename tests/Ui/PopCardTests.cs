@@ -57,6 +57,8 @@ namespace Ru7100.Tests.Ui
             Assert.Equal("tt1727587", home.PoppedTile?.Id);   // Sintel: the most recent Continue watching card
             Assert.False(home.Immersive);   // the billboard's trailer view never starts with cards on
             Assert.Null(home.TrailerId);
+            Assert.DoesNotContain(UiLayout.Build(h.Shell).Nodes, n => n.Kind == UiNodeKind.Trailer);
+            h.Wait(UiLayout.CardGrowMs);
             var frame = UiLayout.Build(h.Shell);
             var trailer = Assert.Single(frame.Nodes, n => n.Kind == UiNodeKind.Trailer);
             Assert.Equal("tt1727587", trailer.TitleId);   // IMDb first; the YouTube id is only the fallback
@@ -85,7 +87,7 @@ namespace Ru7100.Tests.Ui
             Assert.Equal("Animation", frame.Nodes.Single(n => n.Key.EndsWith(":card:tags", StringComparison.Ordinal)).Text);
 
             h.Press(RemoteKey.Right);
-            h.Wait(h.Shell.Services.CardPopDelayMs);
+            h.Wait(h.Shell.Services.CardPopDelayMs + UiLayout.CardGrowMs);
             frame = UiLayout.Build(h.Shell);
             Assert.Matches(@"^S1:E2  ·  \d+m left  ·  ★ 9\.5$", frame.Nodes.Single(n => n.Key.EndsWith(":card:facts", StringComparison.Ordinal)).Text);
             Assert.Equal("Crime  ·  Drama  ·  Thriller", frame.Nodes.Single(n => n.Key.EndsWith(":card:tags", StringComparison.Ordinal)).Text);

@@ -245,7 +245,9 @@ namespace Ru7100Probe.Trailer
                 {
                     // Superseded while preparing. Stop may already have released it (it frees the decoder at once for
                     // main playback); release it here only if it has not been.
-                    if (player != created && !released.Remove(created))
+                    if (player == created)
+                        Stop(null);   // Hide invalidated this prepare; never start its picture or sound
+                    else if (!released.Remove(created))
                         Release(created);
                     return;
                 }
@@ -335,6 +337,16 @@ namespace Ru7100Probe.Trailer
             }
             if (fadingOut)
                 return;   // already on its way out
+            if (player != null && preparing.Contains(player))
+            {
+                // Unprepare/Dispose during native prepare can block the arrow-key paint for hundreds
+                // of milliseconds. Invalidate it now and release in its completion on the main loop.
+                // Keep ownership so Show, main playback and Dispose can still release it immediately.
+                generation++;
+                CancelResolve();
+                state = "hidden";
+                return;
+            }
             Stop(null);
             if (videoId != null && state != "ended" && !state.StartsWith("error", StringComparison.Ordinal))
                 state = "hidden";
