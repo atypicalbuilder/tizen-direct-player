@@ -110,7 +110,7 @@ namespace Ru7100.Core.Playback
         public void Dispose() => http.Dispose();
     }
 
-    /// SRT / WebVTT cue list for external subtitles.
+    /// External cue list. Styled files keep their script and share the timeline used for alignment.
     public sealed class SubtitleText
     {
         // "-->" with or without spaces; 1-3 fraction digits ("00:00:01,5" is 1.5 s).
@@ -133,8 +133,30 @@ namespace Ru7100.Core.Playback
         private readonly long[] segmentEnd;
         private readonly SubtitleCue[] segmentCue;
 
+        internal Ass.AssScript Script { get; }
+        private readonly Ass.AssEvent[] events;
+        private readonly long[] latestEnd;
+
         public SubtitleText(string content)
         {
+            // Add-on URLs often have no extension. Index overlapping events once at load time so
+            // playback and arbitrary seeks never scan or sort the whole script on the UI thread.
+            if (content != null && content.IndexOf("[Events]", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var script = Ass.AssScript.Parse(content);
+                if (script.Events.Count > 0)
+                {
+                    Script = script;
+                    events = script.Events.OrderBy(e => e.StartMs).ToArray();
+                    starts = events.Select(e => e.StartMs).ToArray();
+                    latestEnd = new long[events.Length];
+                    for (int i = 0; i < events.Length; i++)
+                        latestEnd[i] = Math.Max(i == 0 ? 0 : latestEnd[i - 1], events[i].EndMs);
+                    segmentStart = segmentEnd = Array.Empty<long>();
+                    segmentCue = Array.Empty<SubtitleCue>();
+                    return;
+                }
+            }
             var normalized = Newlines.Replace((content ?? "").TrimStart('\uFEFF'), "\n");
             var parsed = new List<SubtitleCue>();
             var text = new List<string>();
@@ -186,7 +208,23 @@ namespace Ru7100.Core.Playback
         /// Cue start times in order (for alignment).
         public IReadOnlyList<long> Starts => starts;
 
-        /// What is on screen at a media position (overlapping cues stacked into one), or null.
+        internal IEnumerable<Ass.AssEvent> StyledEventsAt(long positionMs)
+        {
+            if (events == null)
+                yield break;
+            int low = 0, high = starts.Length;
+            while (low < high)
+            {
+                int mid = (low + high) / 2;
+                if (starts[mid] <= positionMs) low = mid + 1;
+                else high = mid;
+            }
+            for (int i = low - 1; i >= 0 && latestEnd[i] > positionMs; i--)
+                if (events[i].EndMs > positionMs)
+                    yield return events[i];
+        }
+
+        /// What is on screen at a media position (overlapping plain cues stacked into one), or null.
         public SubtitleCue At(long positionMs)
         {
             int low = 0, high = segmentStart.Length - 1, found = -1;

@@ -73,6 +73,18 @@ namespace Ru7100.Tests.Playback
         }
 
         [Fact]
+        public async Task SwitchingSourcesKeepsTheAnimeAudioRulesDiscoveredAtStartup()
+        {
+            using var h = new Harness();
+            var (session, _, player) = await StartAsync(h, new TitleResolver());
+            await session.PlayAsync(new PlayRequest { MetaId = "tt300", Season = 1, Episode = 1 }, None);
+            Assert.Equal(1, player.SelectedAudio);
+            var result = await session.SwitchSourceAsync(Harness.Torrent("other", tier: 5), None);
+            Assert.Equal(PlayStatus.Playing, result.Status);
+            Assert.Equal(1, player.SelectedAudio);
+        }
+
+        [Fact]
         public async Task AnAmbiguousAnimationWithoutJapaneseAudioKeepsTheGeneralRules()
         {
             using (var h = new Harness())

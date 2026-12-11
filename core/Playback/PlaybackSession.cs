@@ -251,6 +251,7 @@ namespace Ru7100.Core.Playback
                 }
                 catch (OperationCanceledException) when (!IsCurrent(rev) || token.IsCancellationRequested)
                 {
+                    RestorePhase(rev);
                     return new PlayResult { Status = PlayStatus.Superseded };
                 }
                 catch (ArgumentException error)
@@ -563,6 +564,12 @@ namespace Ru7100.Core.Playback
             }, token).ConfigureAwait(false);
         }
 
+        private void SelectAudioIfSupported(int index)
+        {
+            try { player.SelectAudio(index); }
+            catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { Log("audio select: " + error.Message); }
+        }
+
         public async Task SelectAudioAsync(int index, CancellationToken token)
         {
             string metaId = null;
@@ -590,7 +597,7 @@ namespace Ru7100.Core.Playback
         {
             choice = choice ?? new SubtitleDecision { Kind = SubtitleKind.None };
             reason = reason ?? "user";
-            string metaId = null;
+            Task remember = Task.CompletedTask;
             SessionRecord chosenFor = null;
             await WithSessionAsync(async session =>
             {
@@ -602,19 +609,20 @@ namespace Ru7100.Core.Playback
                 if (choice.Kind == SubtitleKind.External && choice.Language == null)
                     choice.Language = TrackRules.Normalize(choice.External?.Language);
                 choice.Reason = reason;
+                choice.UserSelected = reason == "user";
                 if (!SameSubtitle(session.Subtitle, choice))
                     ResetViewerOffset();   // the offset was set for the other subtitle
                 session.Subtitle = choice;
-                metaId = session.MetaId;
+                // Record choices in selection order. File downloads can finish in any order.
+                var language = choice.Kind == SubtitleKind.None ? "off" : choice.Language;
+                if (language != null && reason == "user")
+                    remember = preferences.UpdateAsync(session.MetaId, null, language, token);
                 chosenFor = session;
                 ApplyEmbeddedLocked(choice);
                 await PersistAsync(token).ConfigureAwait(false);
             }, token).ConfigureAwait(false);
             // The download and parse run off the session gate, so a slow subtitle server never holds Stop or recovery.
-            await LoadExternalAsync(chosenFor, choice, token).ConfigureAwait(false);
-            var remembered = choice.Kind == SubtitleKind.None ? "off" : choice.Language;
-            if (remembered != null && reason == "user")
-                await preferences.UpdateAsync(metaId, null, remembered, token).ConfigureAwait(false);
+            await Task.WhenAll(remember, LoadExternalAsync(chosenFor, choice, token)).ConfigureAwait(false);
         }
 
         /// Subtitle timing offset, clamped to ±30 s. External cues shift app-side; embedded cues via the backend.
@@ -825,8 +833,11 @@ namespace Ru7100.Core.Playback
         {
             if (Interlocked.Exchange(ref monitorBusy, 1) == 1)
                 return;
-            SettleOffsetPoint();
-            try { await TickCoreAsync().ConfigureAwait(false); }
+            try
+            {
+                SettleOffsetPoint();
+                await TickCoreAsync().ConfigureAwait(false);
+            }
             catch (OperationCanceledException) { }
             catch (Exception error) { Log("monitor: " + error.Message); }
             finally { Interlocked.Exchange(ref monitorBusy, 0); }
@@ -871,7 +882,7 @@ namespace Ru7100.Core.Playback
                     var ratio = (double)position / duration;
                     if (session.CredibleSamples >= 2 && ratio >= options.CompletionRatio && !session.MarkedWatched)
                         MarkWatched(session);
-                    else if (position - session.LastSavedMs >= options.ProgressSaveEveryMs)
+                    else if (!session.MarkedWatched && Math.Abs(position - session.LastSavedMs) >= options.ProgressSaveEveryMs)
                     {
                         session.LastSavedMs = position;
                         var snapshot = Snapshot(session);
@@ -1350,6 +1361,9 @@ namespace Ru7100.Core.Playback
             public StreamCandidate Forced;
             /// Set once a commit attempt replaced the previous session's media in the player.
             public bool PlayerReplaced;
+            // Capture the exact track before the first attempt takes over the decoder. Two tracks
+            // can have the same language (e.g. dialogue and commentary).
+            public int? PreviousAudio;
             /// Set once a commit attempt opened anything in the player (a failed start must release it).
             public bool PlayerTouched;
             /// A recovery from a starved player: its caller ends the session on failure, so nothing is restored.
@@ -1375,7 +1389,9 @@ namespace Ru7100.Core.Playback
         {
             var meta = plan.Meta;
             var video = plan.Video;
-            var anime = PlayResolver.IsJapaneseAnime(meta);
+            // Forced switches and decoder reopens skip ranking. Keep any anime detection
+            // the resolver made from the streams when the title metadata was ambiguous.
+            var anime = plan.RecoveringSession?.IsAnime ?? PlayResolver.IsJapaneseAnime(meta);
             SetPhase(plan.Recovery != null ? "recovering" : "starting", Describe(meta, video));
             var failures = new List<SourceFailure>();
             var tried = new HashSet<string>(plan.Recovery?.Attempted ?? new List<string>());
@@ -1491,12 +1507,19 @@ namespace Ru7100.Core.Playback
                     if (IsCurrent(rev))
                     {
                         SetError(message);
-                        SetPhase(active == null ? "idle" : "playing", null);
+                        RestorePhase(rev);
                     }
                     return new PlayResult { Status = PlayStatus.Failed, Error = message, FallbacksTried = failures, Mode = plan.Mode };
                 }
                 catch (OperationCanceledException)
                 {
+                    // A caller can cancel independently of Stop or another Play. In that case
+                    // nobody else owns the decoder or will clear the pending phase.
+                    if (IsCurrent(rev) && !lifetime.IsCancellationRequested)
+                    {
+                        await AfterFailedStartAsync(plan, rev, "cancelled").ConfigureAwait(false);
+                        RestorePhase(rev);
+                    }
                     return new PlayResult { Status = PlayStatus.Superseded, FallbacksTried = failures, Mode = plan.Mode };
                 }
             }
@@ -1515,7 +1538,7 @@ namespace Ru7100.Core.Playback
                 if (plan.Recovery == null && plan.Reason != "episode_advance")
                     await EndIfCurrentAsync(session, rev, "start_failed").ConfigureAwait(false);
                 else if (plan.Recovery != null && !plan.Starved)
-                    await RestoreOrEndAsync(session, rev, message).ConfigureAwait(false);
+                    await RestoreOrEndAsync(session, rev, message, plan.PreviousAudio).ConfigureAwait(false);
                 // An advance that failed is ended by its caller (advance_failed).
                 return;
             }
@@ -1533,7 +1556,7 @@ namespace Ru7100.Core.Playback
         }
 
         /// Reopens the session's own source at its last confirmed position after a failed replacement released it.
-        private async Task RestoreOrEndAsync(SessionRecord session, long rev, string why)
+        private async Task RestoreOrEndAsync(SessionRecord session, long rev, string why, int? previousAudio)
         {
             CancellationToken opToken;
             lock (revisionGate) opToken = operation.Token;
@@ -1553,8 +1576,15 @@ namespace Ru7100.Core.Playback
                         using (var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, opToken))
                         using (var budget = TaskHelpers.Budget(clock, options.PlayerOpenBudget, linked.Token))
                             await player.OpenAsync(source.PlayerUrl, session.LastPositionMs, budget.Token).WithCancellation(budget.Token).ConfigureAwait(false);
-                        if (!session.UserPaused)
+                        if (previousAudio.HasValue)
+                            SelectAudioIfSupported(previousAudio.Value);
+                        // Leave a loaded external subtitle and its timing intact.
+                        if (session.Subtitle?.Kind == SubtitleKind.Embedded)
+                            ApplyEmbeddedLocked(session.Subtitle);
+                        if (!session.UserPaused && !background)
                             player.Play();
+                        else
+                            session.UserPaused = true;
                         session.Health = null;
                         Log("recovery: replacement failed; the previous source is back at " + session.LastPositionMs / 1000 + " s");
                         Timeline("recovery", "restored");
@@ -1646,15 +1676,24 @@ namespace Ru7100.Core.Playback
                     if (plan.RecoveringSession != null && active != plan.RecoveringSession)
                         throw new OperationCanceledException("The recovering session already ended.");
                     var resumeMs = plan.ResumeMs;
-                    if (plan.RecoveringSession != null)
-                        resumeMs = Math.Max(0, plan.RecoveringSession.LastPositionMs);
+                    var recovering = plan.RecoveringSession;
+                    if (recovering != null)
+                    {
+                        // The viewer can change these while the replacement source connects.
+                        resumeMs = Math.Max(0, recovering.LastPositionMs);
+                        plan.Mode = recovering.Mode;
+                        plan.StopAfterCurrent = recovering.StopAfterCurrent;
+                    }
                     var preference = await preferences.GetAsync(meta.Summary.Id, token).ConfigureAwait(false);
                     var previous = active;
                     var previousSource = activeSource;
                     // The previous session stays active until the new source has opened and passed the audio check,
                     // so a failed replacement or advance is still ended by its own handler (stream_failed, advance_failed).
-                    if (previous != null)
+                    if (previous != null && !plan.PlayerReplaced)
+                    {
+                        plan.PreviousAudio = SafePlayer(() => subtitlePlayer?.SelectedAudio, null);
                         plan.PlayerReplaced = true;
+                    }
                     plan.PlayerTouched = true;
                     {
                         using (var budget = TaskHelpers.Budget(clock, options.PlayerOpenBudget, token))
@@ -1689,10 +1728,7 @@ namespace Ru7100.Core.Playback
                             throw new OpenFailure(audio.Reason);
                         }
                         if (audio.SelectIndex.HasValue)
-                        {
-                            try { player.SelectAudio(audio.SelectIndex.Value); }
-                            catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { Log("audio select: " + error.Message); }
-                        }
+                            SelectAudioIfSupported(audio.SelectIndex.Value);
                         // Nothing starts playing unseen (a replacement or advance that lands while the app is in the
                         // background), and a recovery of a paused session stays paused.
                         var startPaused = background || (plan.RecoveringSession?.UserPaused ?? false);
@@ -1723,7 +1759,7 @@ namespace Ru7100.Core.Playback
                             SourceInfoHash = candidate.InfoHash?.ToLowerInvariant(),
                             SourceSizeBytes = opened.LengthBytes > 0 ? opened.LengthBytes : candidate.SizeBytes ?? 0,
                             StartedAt = clock.UtcNow, ResumeMs = resumeMs, LastPositionMs = resumeMs, LastSavedMs = resumeMs,
-                            MarkedWatched = recoveredWatched,
+                            MarkedWatched = recoveredWatched, CreditsHeld = recovering?.CreditsHeld ?? false,
                             AudioLanguage = audio.Language, UserPaused = startPaused,
                             Recovery = new RecoveryState
                             {
@@ -1824,19 +1860,31 @@ namespace Ru7100.Core.Playback
                 await gate.WaitAsync(lifetime.Token).ConfigureAwait(false);
                 try
                 {
-                    if (active != session || session.Subtitle?.Reason == "user" || session.Subtitle?.Reason == "preference")
-                        return;   // the viewer, or the UI applying their saved language, chose first
-                    session.Subtitle = decision;
-                    ApplyEmbeddedLocked(decision);
-                    await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (active != session)
+                        return;
+                    if (session.Subtitle == null)
+                    {
+                        session.Subtitle = decision;
+                        ApplyEmbeddedLocked(decision);
+                        await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    else
+                        decision = null;   // an earlier choice wins, but still populate the menu
                 }
                 finally { gate.Release(); }
-                await LoadExternalAsync(session, decision, lifetime.Token).ConfigureAwait(false);
-                // Keep the full list for the subtitle menu once it arrives.
+                var loading = decision == null ? Task.CompletedTask : LoadExternalAsync(session, decision, lifetime.Token);
                 var all = await subtitlesTask.ConfigureAwait(false);
-                if (active == session)
-                    externalSubtitles = all;
-                RaiseStatus();
+                await gate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+                try
+                {
+                    if (active == session)
+                    {
+                        externalSubtitles = all;
+                        RaiseStatus();
+                    }
+                }
+                finally { gate.Release(); }
+                await loading.ConfigureAwait(false);
             }
             catch (OperationCanceledException) { }
             catch (Exception error) { Log("subtitle decision: " + error.Message); }
@@ -1848,11 +1896,18 @@ namespace Ru7100.Core.Playback
             try { subtitlePlayer?.SelectEmbeddedSubtitle(decision.Kind == SubtitleKind.Embedded ? decision.EmbeddedIndex : null); }
             catch (Exception error) when (error is InvalidOperationException || error is NotSupportedException) { Log("embedded subtitle: " + error.Message); }
             pump.SetSource((Func<long, SubtitleCue>)null);
+            lock (syncGate)
+            {
+                currentSubtitleText = null;
+                loadedSubtitle = null;
+                subtitleTiming = SubtitleTiming.Identity;
+            }
         }
 
         /// Downloads and parses an external subtitle outside the gate (bounded by ExternalSubtitleLoadBudget), then
         /// applies it only if it is still the session's current choice.
-        private async Task LoadExternalAsync(SessionRecord session, SubtitleDecision decision, CancellationToken token)
+        private async Task LoadExternalAsync(SessionRecord session, SubtitleDecision decision, CancellationToken token,
+            SubtitleDecision replacing = null)
         {
             if (session == null || decision.Kind != SubtitleKind.External || decision.External == null || services.Subtitles == null)
                 return;
@@ -1865,6 +1920,8 @@ namespace Ru7100.Core.Playback
                     {
                         var text = await services.Subtitles.LoadTextAsync(decision.External.Url, budget.Token).WithCancellation(budget.Token).ConfigureAwait(false);
                         parsed = new SubtitleText(text);
+                        if (parsed.Count == 0)
+                            throw new FormatException("No readable subtitle cues.");
                     }
                     catch (OperationCanceledException) when (!token.IsCancellationRequested)
                     {
@@ -1876,15 +1933,25 @@ namespace Ru7100.Core.Playback
             catch (Exception error)
             {
                 Log("external subtitle: " + error.Message);
-                decision.Reason = "load_failed: " + error.Message;
-                RaiseStatus();
+                if (replacing == null && active == session && ReferenceEquals(session.Subtitle, decision))
+                {
+                    decision.Reason = "load_failed: " + error.Message;
+                    RaiseStatus();
+                }
                 return;
             }
             await gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                if (active != session || !ReferenceEquals(session.Subtitle, decision))
+                if (active != session || !ReferenceEquals(session.Subtitle, replacing ?? decision))
                     return;   // a newer choice or another session won while this loaded
+                if (replacing != null)
+                {
+                    // Only commit an automatic upgrade after the replacement has usable cues.
+                    session.Subtitle = decision;
+                    ResetViewerOffset();
+                    await PersistAsync(CancellationToken.None).ConfigureAwait(false);
+                }
                 pump.SetSource(parsed);
                 pump.Timing = SubtitleTiming.Identity;
                 pump.Update(SafePlayer(() => player.PositionMs, 0L));

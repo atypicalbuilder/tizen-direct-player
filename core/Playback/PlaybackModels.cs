@@ -234,6 +234,8 @@ namespace Ru7100.Core.Playback
         public SubtitleCandidate External { get; set; }
         public string Language { get; set; }   // eng | jpn | other code
         public string Reason { get; set; }
+        // A download error changes Reason but must never turn a manual pick into an automatic one.
+        internal bool UserSelected { get; set; }
     }
 
     /// One subtitle cue for the app-drawn subtitle layer. StartMs is media time (offset not applied).

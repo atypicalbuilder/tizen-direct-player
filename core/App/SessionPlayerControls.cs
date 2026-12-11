@@ -112,6 +112,14 @@ namespace Ru7100.Core.App
                             snapshot.SubtitleText = Ru7100.Core.Playback.SubtitleText.CleanCue(snapshot.SubtitleText);
                         }
                     }
+                    else if (chosen?.Kind == SubtitleKind.External && session.StyledFileFor(chosen) is SubtitleText file)
+                    {
+                        var scriptTime = tracks.SubtitleSync.ToSubtitle(snapshot.PositionMs - snapshot.SubtitleOffsetMs);
+                        var lines = AssLayout.Render(file.Script, file.StyledEventsAt(scriptTime), scriptTime);
+                        snapshot.StyledSubtitles = lines;
+                        snapshot.StyledSignature = AssLayout.Signature(lines);
+                        snapshot.SubtitleText = null;
+                    }
                     snapshot.SourceLabel = PlaybackMapping.SourceLabel(session.CurrentCandidate, status.Source?.SizeBytes ?? 0);
                 }
                 return snapshot;

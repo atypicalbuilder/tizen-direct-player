@@ -49,6 +49,7 @@ namespace Ru7100.Core.Playback
         private readonly object syncGate = new object();
         private SubtitleTiming subtitleTiming = SubtitleTiming.Identity;
         private SubtitleText currentSubtitleText;
+        private SubtitleDecision loadedSubtitle;
         private string activeFileHash;
         private readonly Dictionary<string, SubtitleText> referenceTexts = new Dictionary<string, SubtitleText>(StringComparer.Ordinal);
         private OffsetPoint pendingPoint, settledPoint;
@@ -129,6 +130,7 @@ namespace Ru7100.Core.Playback
             {
                 subtitleTiming = SubtitleTiming.Identity;
                 currentSubtitleText = null;
+                loadedSubtitle = null;
                 activeFileHash = null;
                 referenceTexts.Clear();
                 pendingPoint = default;
@@ -141,12 +143,12 @@ namespace Ru7100.Core.Playback
             StreamCandidate candidate, IOpenedSource opened)
         {
             await DecideSubtitlesAsync(session, preferredLanguage, subtitlesTask).ConfigureAwait(false);
-            await RefineSubtitlesAsync(session, candidate, opened).ConfigureAwait(false);
+            await RefineSubtitlesAsync(session, candidate, opened, preferredLanguage).ConfigureAwait(false);
         }
 
         /// Step 1: hash, ask again with the file's details, score and re-order, and swap an automatic choice for a
         /// subtitle made for this release when one exists in the same language.
-        private async Task RefineSubtitlesAsync(SessionRecord session, StreamCandidate candidate, IOpenedSource opened)
+        private async Task RefineSubtitlesAsync(SessionRecord session, StreamCandidate candidate, IOpenedSource opened, string preferredLanguage)
         {
             try
             {
@@ -166,7 +168,7 @@ namespace Ru7100.Core.Playback
                     catch (OperationCanceledException) when (!lifetime.IsCancellationRequested) { Log("subtitles: file query timed out"); }
                     catch (Exception error) when (!(error is OperationCanceledException)) { Log("subtitles: file query: " + error.Message); }
                 }
-                SubtitleDecision switchTo = null;
+                SubtitleDecision switchTo = null, current;
                 await gate.WaitAsync(lifetime.Token).ConfigureAwait(false);
                 try
                 {
@@ -178,32 +180,45 @@ namespace Ru7100.Core.Playback
                     activeFileHash = hash;
                     var matching = externalSubtitles.Count(s => s.Match >= SubtitleMatch.Release);
                     Log($"subtitles: {externalSubtitles.Count} for {fileName ?? "the file"} (hash {hash ?? "unknown"}), {matching} made for this release");
-                    var current = session.Subtitle;
-                    if (current?.Kind == SubtitleKind.External && current.External != null && current.Reason != "user")
+                    current = session.Subtitle;
+                    if (current?.Reason == "no_preferred_language")
+                    {
+                        // Some add-ons only return results for the second (file-specific) query.
+                        // Never reverse an explicit Off decision.
+                        var late = TrackRules.DecideSubtitle(null, externalSubtitles, session.IsAnime, preferredLanguage);
+                        if (late.Kind == SubtitleKind.External)
+                            switchTo = late;
+                    }
+                    else if (current?.Kind == SubtitleKind.External && current.External != null && !current.UserSelected)
                     {
                         var language = SubtitleSelection.NormalizeLanguage(current.External.Language);
                         var currentMatch = externalSubtitles.FirstOrDefault(s => s.Url == current.External.Url)?.Match ?? SubtitleMatch.None;
-                        var best = externalSubtitles.FirstOrDefault(s => SubtitleSelection.NormalizeLanguage(s.Language) == language);
-                        if (best != null && best.Url != current.External.Url && best.Match > currentMatch)
-                        {
-                            switchTo = new SubtitleDecision { Kind = SubtitleKind.External, External = best, Language = current.Language, Reason = "release_match" };
-                            session.Subtitle = switchTo;
-                            ResetViewerOffset();   // an offset set for the replaced file does not fit this one
-                            Log($"subtitles: switched to one made for this release ({best.Release})");
-                        }
+                        // Bound the automatic retry to one other file in the requested language.
+                        var failed = current.Reason?.StartsWith("load_failed", StringComparison.Ordinal) == true;
+                        var best = externalSubtitles.FirstOrDefault(s => !string.IsNullOrEmpty(s.Url)
+                            && s.Url != current.External.Url && SubtitleSelection.NormalizeLanguage(s.Language) == language);
+                        if (best != null && (failed || best.Match > currentMatch))
+                            switchTo = new SubtitleDecision
+                            {
+                                Kind = SubtitleKind.External, External = best, Language = current.Language,
+                                Reason = failed ? "fallback" : "release_match",
+                            };
                     }
                     RaiseStatus();
                 }
                 finally { gate.Release(); }
                 if (switchTo != null)
-                    await LoadExternalAsync(session, switchTo, lifetime.Token).ConfigureAwait(false);
-                else
+                    await LoadExternalAsync(session, switchTo, lifetime.Token, current).ConfigureAwait(false);
+                if (current?.Kind == SubtitleKind.External)
                 {
-                    SubtitleText text;
-                    lock (syncGate) text = currentSubtitleText;
-                    var decision = session.Subtitle;
-                    if (text != null && decision?.Kind == SubtitleKind.External)
-                        PendingAlignment = AlignAsync(session, decision, text);
+                    await gate.WaitAsync(lifetime.Token).ConfigureAwait(false);
+                    try
+                    {
+                        // Realign only the original file, including when a better match failed to load.
+                        if (active == session && ReferenceEquals(session.Subtitle, current) && currentSubtitleText != null)
+                            PendingAlignment = AlignAsync(session, current, currentSubtitleText);
+                    }
+                    finally { gate.Release(); }
                 }
                 await PendingAlignment.ConfigureAwait(false);
             }
@@ -254,12 +269,19 @@ namespace Ru7100.Core.Playback
             return null;
         }
 
+        internal SubtitleText StyledFileFor(SubtitleDecision decision)
+        {
+            lock (syncGate)
+                return currentSubtitleText?.Script != null && ReferenceEquals(loadedSubtitle, decision) ? currentSubtitleText : null;
+        }
+
         /// Called when an external subtitle has been parsed and applied.
         private void OnExternalApplied(SessionRecord session, SubtitleDecision decision, SubtitleText parsed)
         {
             lock (syncGate)
             {
                 currentSubtitleText = parsed;
+                loadedSubtitle = decision;
                 pendingPoint = default;
                 settledPoint = default;
             }

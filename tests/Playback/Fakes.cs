@@ -371,6 +371,8 @@ namespace Ru7100.Tests.Playback
                 Opens.Add((url, startMs));
             if (OpenHook != null)
                 return OpenHook(url, startMs, token);
+            // Opening a new decoder loses the previous track selections.
+            SelectedAudio = SelectedSubtitle = null;
             AudioTracks = AudioFor(url);
             EmbeddedSubtitleTracks = SubtitlesFor(url);
             PositionMs = LandsAt(startMs);
