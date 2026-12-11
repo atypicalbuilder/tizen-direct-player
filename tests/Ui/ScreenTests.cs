@@ -93,7 +93,9 @@ namespace Ru7100.Tests.Ui
             };
             var tiles = HomeViewModel.FindNewEpisodesAsync(h.Catalog, h.Library, h.Library.Entries.Values.ToList(), h.Clock.UtcNow, CancellationToken.None).Result;
             var tile = Assert.Single(tiles);
-            Assert.Equal("S2:E1 · 2 new episodes", tile.Subtitle);
+            // The season premiere is the newest release, but Play starts with the episode before it.
+            Assert.Equal("tt0903747:1:3", tile.VideoId);
+            Assert.Equal("S1:E3 · 2 new episodes", tile.Subtitle);
         }
 
         [Fact]
