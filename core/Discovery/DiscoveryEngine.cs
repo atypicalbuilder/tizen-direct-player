@@ -26,6 +26,7 @@ namespace Ru7100.Core.Discovery
     public sealed class DiscoveryReport
     {
         public string GeneratedAt { get; set; }
+        internal long FeedbackThrough { get; set; }
         public double Seconds { get; set; }
         public int ProfileTitles { get; set; }
         public int Positive { get; set; }
@@ -103,7 +104,8 @@ namespace Ru7100.Core.Discovery
             var builder = new ProfileBuilder(Settings, at);
             builder.AddNetflixSeed(await Read(inputs.NetflixSeed, "netflix seed", errors, token).ConfigureAwait(false));
             builder.AddLibrary(await Read(inputs.Library, "library", errors, token).ConfigureAwait(false));
-            builder.AddFeedback(await Read(inputs.Feedback, "feedback", errors, token).ConfigureAwait(false));
+            var feedback = await Read(inputs.Feedback, "feedback", errors, token).ConfigureAwait(false);
+            builder.AddFeedback(feedback);
             var profile = builder.Finish();
             log("discovery: profile " + profile.Titles.Count + " titles (" + watch.Elapsed.TotalSeconds.ToString("0.0", CultureInfo.InvariantCulture) + " s)");
 
@@ -189,6 +191,7 @@ namespace Ru7100.Core.Discovery
             var report = new DiscoveryReport
             {
                 GeneratedAt = at.ToString("o", CultureInfo.InvariantCulture),
+                FeedbackThrough = feedback.Select(e => e?.Sequence ?? 0).DefaultIfEmpty(0).Max(),
                 Seconds = Math.Round(watch.Elapsed.TotalSeconds, 1),
                 ProfileTitles = profile.Titles.Count,
                 Positive = profile.Titles.Values.Count(s => s.Weight > 0),

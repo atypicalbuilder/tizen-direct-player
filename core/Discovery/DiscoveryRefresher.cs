@@ -27,7 +27,8 @@ namespace Ru7100.Core.Discovery
         private readonly Action<string> log;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly SemaphoreSlim running = new SemaphoreSlim(1, 1);
-        private long tasteSequenceSeen = -1;
+        private long feedbackThrough = -1;
+        private DateTimeOffset? retryAt;
         private Task loop;
 
         public TimeSpan Interval { get; set; } = TimeSpan.FromHours(6);
@@ -68,6 +69,11 @@ namespace Ru7100.Core.Discovery
                     var result = await engine.RefreshAsync(linked.Token).ConfigureAwait(false);
                     LastRun = now();
                     LastReport = result.Report;
+                    // An empty build keeps the last useful snapshot. Give outages a bounded
+                    // retry instead of leaving the stale rows in place for another six hours.
+                    retryAt = result.Rows.Count == 0 ? LastRun + TasteDebounce : null;
+                    if (result.Rows.Count > 0)
+                        Interlocked.Exchange(ref feedbackThrough, result.Report.FeedbackThrough);
                     try { Refreshed?.Invoke(result.Report); } catch (Exception e) { log("discovery: refreshed handler: " + e.Message); }
                     return result.Report;
                 }
@@ -94,9 +100,8 @@ namespace Ru7100.Core.Discovery
                     }
                     catch (Exception e) when (!token.IsCancellationRequested)
                     {
-                        // A failed run counts as a run, so a broken source is retried at the next interval, not every check.
                         log("discovery: refresh failed: " + e.Message);
-                        LastRun = now();
+                        retryAt = now() + TasteDebounce;
                     }
                     await delay(CheckEvery, token).ConfigureAwait(false);
                 }
@@ -105,22 +110,23 @@ namespace Ru7100.Core.Discovery
             catch (ObjectDisposedException) { }
         }
 
-        private async Task<bool> DueAsync(CancellationToken token)
+        internal async Task<bool> DueAsync(CancellationToken token)
         {
             var at = now();
-            if (LastRun == null || at - LastRun.Value >= Interval) return true;
-            if (store == null || at - LastRun.Value < TasteDebounce) return false;
-            var latest = await LatestTasteSequenceAsync(token).ConfigureAwait(false);
-            if (tasteSequenceSeen < 0) { tasteSequenceSeen = latest; return false; }
-            if (latest <= tasteSequenceSeen) return false;
-            tasteSequenceSeen = latest;
-            return true;
-        }
+            if (retryAt.HasValue) return at >= retryAt.Value;
+            var last = LastRun;
+            if (last == null || at - last.Value >= Interval) return true;
+            if (store == null || at - last.Value < TasteDebounce) return false;
 
-        private async Task<long> LatestTasteSequenceAsync(CancellationToken token)
-        {
-            var page = await store.ListFeedbackAsync(0, int.MaxValue, token).ConfigureAwait(false);
-            return page.Events.Where(e => TasteKinds.Contains(e.Kind)).Select(e => e.Sequence).DefaultIfEmpty(0).Max();
+            // On a cold launch compare the first page to the saved feed time, rather than
+            // treating all feedback since launch as already processed. For live runs the
+            // sequence is the one the builder actually read, even if a rating arrived mid-run.
+            var cursor = Interlocked.Read(ref feedbackThrough);
+            var page = await store.ListFeedbackAsync(Math.Max(0, cursor), int.MaxValue, token).ConfigureAwait(false);
+            if (page.Events.Any(e => TasteKinds.Contains(e.Kind) && (cursor >= 0 || e.At > last.Value)))
+                return true;
+            Interlocked.CompareExchange(ref feedbackThrough, page.LastSequence, cursor);
+            return false;
         }
 
         private async Task<DateTimeOffset?> LastGeneratedAsync(CancellationToken token)

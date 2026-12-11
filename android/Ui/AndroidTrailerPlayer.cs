@@ -43,6 +43,7 @@ namespace Ru7100.Droid.Ui
         private readonly Action releaseMainIfIdle;
         private readonly Action<string> log;
         private readonly ImdbTrailerResolver imdb = new ImdbTrailerResolver();
+        internal ImdbTrailerResolver TrailerLookup => imdb;
         private readonly Handler main = new Handler(Looper.MainLooper);
         private readonly Stopwatch clock = new Stopwatch();
         private readonly Stopwatch soundClock = new Stopwatch();

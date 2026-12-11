@@ -298,6 +298,51 @@ namespace Ru7100.Tests.Discovery
 
         // ---- refresher ----
 
+        [Fact]
+        public void WatchingAnOldEpisodeRecentlyStillCountsAsRecentInterest()
+        {
+            var old = Now.AddYears(-5);
+            var profile = new ProfileBuilder(new DiscoverySettings(), Now).AddLibrary(new[]
+            {
+                new LibraryFact { Id = "tt0000701", Type = "series", LastWatched = old, Modified = Now, TimesWatched = 1 },
+                new LibraryFact { Id = "tt0000702", Type = "series", LastWatched = old, Modified = old, TimesWatched = 1 }
+            }).Finish();
+            Assert.Equal(Now, profile.Get("tt0000701").LastAt);
+            Assert.True(profile.Get("tt0000701").Weight > profile.Get("tt0000702").Weight);
+        }
+
+        [Fact]
+        public async Task FirstRatingAfterASavedFeedIsNotSwallowedAtStartup()
+        {
+            var rig = Engine(new[] { Ev(1, "tt0000701", FeedbackKinds.ThumbsUp, 1) }, _ => true);
+            var saved = await rig.Engine.RefreshAsync(CancellationToken.None);
+            Assert.NotEmpty(saved.Rows);
+            var rating = Ev(0, "tt0000702", FeedbackKinds.ThumbsDown, 0);
+            rating.At = Now.AddMinutes(2);
+            await rig.Recs.RecordFeedbackAsync(rating, CancellationToken.None);
+            var refreshed = new TaskCompletionSource<DiscoveryReport>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var refresher = new DiscoveryRefresher(rig.Engine, rig.Recs, () => Now.AddHours(1),
+                delay: (d, t) => d == TimeSpan.Zero ? Task.CompletedTask : Task.Delay(Timeout.Infinite, t)) { StartDelay = TimeSpan.Zero };
+            refresher.Refreshed += r => refreshed.TrySetResult(r);
+            refresher.Start();
+            Assert.Same(refreshed.Task, await Task.WhenAny(refreshed.Task, Task.Delay(3000)));
+        }
+
+        [Fact]
+        public async Task EmptyRefreshRetriesAfterHalfAnHourWithoutHammeringTheCatalog()
+        {
+            var store = new MemoryStore();
+            var recs = new KeyValueRecommendationsStore(store, () => Now);
+            var engine = new DiscoveryEngine(new FlakyCatalog(), store, recs, new DiscoveryInputs(), () => Now);
+            var now = Now;
+            using var refresher = new DiscoveryRefresher(engine, recs, () => now);
+            await refresher.RefreshNowAsync(CancellationToken.None);
+            now = Now.AddMinutes(29);
+            Assert.False(await refresher.DueAsync(CancellationToken.None));
+            now = Now.AddMinutes(30);
+            Assert.True(await refresher.DueAsync(CancellationToken.None));
+        }
+
         private sealed class FlakyCatalog : IDiscoveryCatalog
         {
             public int Calls;

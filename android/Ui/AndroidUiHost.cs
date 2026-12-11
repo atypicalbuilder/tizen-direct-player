@@ -81,6 +81,7 @@ namespace Ru7100.Droid.Ui
             // Without a real trailer player the trailer view would only slide the rows away over still art.
             TrailersSupported = trailers != null;
             services.TrailerPlayback = TrailersSupported;
+            services.HomeTrailers = trailers?.TrailerLookup;
             AndroidUiDiagnostics.Trace = line => Trace?.Invoke(line);
             AndroidDispatcher.Log = line => Trace?.Invoke(line);
             posters = new PosterCache(posterCacheDirectory, webp: true, migrateInBackground: true) { OnError = AndroidUiDiagnostics.DownloadFailed };

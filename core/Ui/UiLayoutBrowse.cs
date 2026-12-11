@@ -280,6 +280,7 @@ namespace Ru7100.Core.Ui
                 var heading = Line(f, "row:" + above.Key + ":title", M, aboveY - RowTitleSpace(above.Style), 1400, above.Title, UiScale.RowTitle, UiTheme.TextDim, true);
                 heading.Opacity = 0;
                 heading.MoveMs = rowMoveMs;
+                RowPosition(f, vm, above, aboveY - RowTitleSpace(above.Style), rowMoveMs, false);
                 // One scrim dims the whole peeking row (cheaper than fading every card, and nothing shows through).
                 f.Box("home:peek-dim", 0, ScrolledHeroBottom, UiFrame.Width, anchor - PeekGap + 8 - ScrolledHeroBottom, Ink(f) + "99").Enter = UiEnter.None;
             }
@@ -304,6 +305,7 @@ namespace Ru7100.Core.Ui
                 {
                     var title = Line(f, "row:" + row.Key + ":title", M, top, 1400, row.Title, UiScale.RowTitle, isFocusedRow ? UiTheme.Text : UiTheme.TextDim, true);
                     title.MoveMs = rowMoveMs;
+                    RowPosition(f, vm, row, top, rowMoveMs, isFocusedRow);
                     // Under a popped card the next rows' titles step out (their art stays, dimmed): the card would cut them.
                     if (pop != null)
                         title.Opacity = 0;
@@ -353,7 +355,7 @@ namespace Ru7100.Core.Ui
                 var logo = compact
                     ? f.Image(k + ":logo:" + hero.Id, M, buttonsY - 24 - (int)(logoH * CompactLogoScale), (int)(logoW * CompactLogoScale), (int)(logoH * CompactLogoScale), e?.Logo ?? hero.Logo)
                     : f.Image(k + ":logo:" + hero.Id, M, textTop, logoW, logoH, e?.Logo ?? hero.Logo);
-                const int heroMove = 170;   // the hero text moves with the rows
+                var heroMove = rowMoveMs;   // the hero text moves with the rows, even on repeat
                 if (logo != null)
                 {
                     logo.Contain = true;
@@ -451,6 +453,7 @@ namespace Ru7100.Core.Ui
                 dim.EnterMs = 200;
                 dim.ExitMs = 120;
                 Line(f, "row:" + vm.PoppedRowKey + ":title", M, titleY, 1400, pop.RowTitle, UiScale.RowTitle, UiTheme.Text, true).MoveMs = CardGrowMs;
+                RowPosition(f, vm, vm.FocusedRow, titleY, CardGrowMs, true);
                 PopCard(f, vm, pop);
             }
         }
@@ -472,37 +475,68 @@ namespace Ru7100.Core.Ui
             }
         }
 
+        // Travel with the heading from the adjacent row. Appearing directly at the final Y
+        // would put the count over the previous row's captions during vertical navigation.
+        private static void RowPosition(UiFrame f, HomeViewModel vm, HomeRow row, int top, int moveMs, bool focused)
+        {
+            if (vm.Service != null || !RowScrolls(row)) return;
+            var count = (vm.FocusedColumn(row) + 1).ToString(CultureInfo.InvariantCulture)
+                + " / " + row.Items.Count.ToString(CultureInfo.InvariantCulture);
+            var position = LineIn(f, "row:" + row.Key + ":position", RightEdge - 264, top,
+                UiScale.LineH(UiScale.RowTitle), 264, count, UiScale.Small, UiTheme.TextDim, align: UiAlign.End);
+            position.TextDir = UiTextDir.Ltr;
+            position.MoveMs = moveMs;
+            position.Opacity = focused ? 1 : 0;
+        }
+
+        private static bool RowScrolls(HomeRow row)
+        {
+            if (row.Style != TileStyle.Ranked)
+                return row.Items.Count * ((row.Style == TileStyle.Landscape ? LandW : PosterW) + TileGap) > CW + TileGap;
+            var width = -TileGap;
+            foreach (var tile in row.Items) width += TileW(row.Style, tile) + TileGap;
+            return width > CW;
+        }
+
         /// The cards of one row at y. `captions` off for the peeking row above and the trailer view. Returns where the
         /// popped card grows from when this row holds it (that tile is then left to PopCard, except a Top 10 numeral).
         private static PopAnchor HomeRowCards(UiFrame f, HomeViewModel vm, HomeRow row, int y, bool focusedRow, bool captions, bool immersive, bool scrolls)
         {
             var column = vm.FocusedColumn(row);
-            var xs = TileXs(row, column);
+            // Ordinary rows have a constant stride. Jump straight to the visible window, even
+            // for a library of thousands. Only Top 10 has variable widths for the rank numerals.
+            var ranked = row.Style == TileStyle.Ranked ? TileXs(row, column) : null;
+            var stride = (row.Style == TileStyle.Landscape ? LandW : PosterW) + TileGap;
+            var scroll = Math.Max(0, Math.Min((column - 1) * stride, row.Items.Count * stride - TileGap - CW));
             PopAnchor pop = null;
             // Only the focused row scrolls sideways (Left/Right); every other row keeps its column through Up/Down,
             // so its cards beyond the screen edges can never come into view with one key press and are left out
             // (they would cost the TV native objects and picture loads for nothing).
             var overscan = scrolls ? 500 : 0;
-            for (var i = 0; i < row.Items.Count; i++)
+            var first = ranked == null ? Math.Max(0, (scroll - M - overscan) / stride - 1) : 0;
+            var rapid = (vm.Shell?.RepeatCount ?? 0) > 0;
+            var glideMs = immersive ? 320 : rapid ? 105 : CardGrowMs;
+            for (var i = first; i < row.Items.Count; i++)
             {
+                var x = ranked == null ? M + i * stride - scroll : ranked[i];
+                if (scrolls ? x > UiFrame.Width + overscan : x >= UiFrame.Width)
+                    break;
                 var w = TileW(row.Style, row.Items[i]);
-                if (overscan > 0 ? xs[i] + w < -TileGap - overscan || xs[i] > UiFrame.Width + overscan : xs[i] + w <= 0 || xs[i] >= UiFrame.Width)
+                if (scrolls ? x + w < -TileGap - overscan : x + w <= 0)
                     continue;   // the focused row keeps one card beyond each edge, so cards glide in instead of popping
                 var start = f.Nodes.Count;
                 var key = "row:" + row.Key + ":" + i;
                 if (focusedRow && i == column && vm.PoppedTile != null && vm.PoppedTile.Id == row.Items[i].Id && vm.PoppedRowKey == row.Key)
                 {
                     var tile = row.Items[i];
-                    var artX = row.Style == TileStyle.Ranked ? xs[i] + (tile.Rank >= 10 ? RankSlotWide : RankSlot) - RankOverlap : xs[i];
-                    pop = new PopAnchor { Key = key, Style = row.Style, Tile = tile, X = artX, Y = y, W = TileH(row.Style) == LandH ? LandW : PosterW, H = TileH(row.Style), SlotX = xs[i], RowTitle = row.Title, RankScope = RankScope(row) };
+                    var artX = row.Style == TileStyle.Ranked ? x + (tile.Rank >= 10 ? RankSlotWide : RankSlot) - RankOverlap : x;
+                    pop = new PopAnchor { Key = key, Style = row.Style, Tile = tile, X = artX, Y = y, W = TileH(row.Style) == LandH ? LandW : PosterW, H = TileH(row.Style), SlotX = x, RowTitle = row.Title, RankScope = RankScope(row) };
                     if (row.Style == TileStyle.Ranked)
-                        RankNumeral(f, key, tile, xs[i], y);
+                        RankNumeral(f, key, tile, x, y);
                     continue;
                 }
                 // A row with a popped card shows no captions: the card would slice the neighbours' lines.
-                var rapid = (vm.Shell?.RepeatCount ?? 0) > 0;
-                var glideMs = immersive ? 320 : rapid ? 105 : 170;
-                HomeCard(f, key, row.Style, row.Items[i], xs[i], y, focusedRow && i == column, row.Key, captions && !(focusedRow && vm.PoppedTile != null && vm.PoppedRowKey == row.Key));
+                HomeCard(f, key, row.Style, row.Items[i], x, y, focusedRow && i == column, row.Key, captions && !(focusedRow && vm.PoppedTile != null && vm.PoppedRowKey == row.Key));
                 for (var n = start; n < f.Nodes.Count; n++)
                 {
                     f.Nodes[n].MoveMs = glideMs;   // rows glide; rapid held-key scrolling snaps tighter

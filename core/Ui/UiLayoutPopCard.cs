@@ -216,7 +216,16 @@ namespace Ru7100.Core.Ui
                 fx += qw + 16;
             }
             Line(f, key + ":card:facts", fx, fy, c.Right - CardPad - fx, CardFacts(tile, extras), UiScale.Secondary, UiTheme.TextDim);
-            var tags = extras == null ? "" : UiFormat.JoinNonEmpty("  ·  ", extras.Genres, 3);
+            // Reuse the genre line when navigating the icons. Even a narrow Top 10 card
+            // can describe the focused action without making the buttons or video jump.
+            var tags = vm.CardButton switch
+            {
+                PopButton.Play => tile.ResumeMs > 0 ? Tr.T("details.resume", "Resume") : Tr.T("home.hero.play", "Play"),
+                PopButton.MyList => vm.InLibrary(tile.Id) ? Tr.T("library.remove", "Remove from library") : Tr.T("details.library.add", "+ My library"),
+                PopButton.Rate => Tr.T("details.rate", "Rate"),
+                PopButton.Info => Tr.T("home.hero.more-info", "More info"),
+                _ => extras == null ? "" : UiFormat.JoinNonEmpty("  ·  ", extras.Genres, 3)
+            };
             Line(f, key + ":card:tags", c.X + CardPad, fy + UiScale.LineH(UiScale.Secondary) + 2, c.W - 2 * CardPad, tags, UiScale.Small, UiTheme.Text);
             for (var n = panel; n < f.Nodes.Count; n++)
             {

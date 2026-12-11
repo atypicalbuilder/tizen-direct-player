@@ -301,6 +301,9 @@ namespace Ru7100.Core.Ui
         /// trailer button or sound hint shows. The still art stays. The browser preview and the TV both play them.
         public bool TrailerPlayback { get; set; } = true;
 
+        /// The platform player's URL cache. Home can resolve metadata before the pop-out grows.
+        internal Trailers.ImdbTrailerResolver HomeTrailers { get; set; }
+
         /// Home rows: the focused title pops out into a Netflix-style card with its trailer once focus rests for
         /// CardPopDelayMs (HomeViewModel). Off: the older full-screen trailer view plays on the billboard instead.
         public bool TrailerCards { get; set; } = true;

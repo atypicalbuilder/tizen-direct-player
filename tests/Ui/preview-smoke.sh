@@ -28,6 +28,13 @@ expect() {
 }
 
 curl -sf -X POST "$base/reset" -d "" >/dev/null
+# The launch intro consumes the first key. Wait until the Home frame accepts it.
+i=0
+while curl -sf "$base/state" | grep -q 'intro:cover'; do
+  i=$((i + 1))
+  [ "$i" -gt 50 ] && { echo "intro did not finish"; exit 1; }
+  sleep 0.2
+done
 key Info >/dev/null              # Info on Continue watching -> title page
 sleep 0.5
 expect "[Resume S2:E3" "$(curl -sf "$base/text")"

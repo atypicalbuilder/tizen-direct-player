@@ -489,6 +489,7 @@ namespace Ru7100Probe
             app.Ui.SeekPreview = seekPreview;
             ui = new TvUiHost(window, app.Ui, Path.Combine(data, "posters"), ToBackground, trailers: trailers);
 #endif
+            app.Ui.HomeTrailers = trailers.TrailerLookup;
             app.AttachShell(ui.Shell);
             UiDevCommands.Register(app.Router, ui);
 

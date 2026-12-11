@@ -313,7 +313,11 @@ namespace Ru7100.Core.Discovery
                 if (item.Removed || item.Temp) continue;
                 var type = TitleTypes.IsKnown(item.Type) ? item.Type : null;
                 var state = State(item.Id, type, item.Name);
+                // For series LastWatched can be the air date of an old episode. Use the
+                // viewer's latest activity for recency decay, just like Continue watching.
                 var at = item.LastWatched ?? item.Modified ?? item.Created;
+                if (type == TitleTypes.Series && item.Modified > at)
+                    at = item.Modified;
                 state.InLibrary = true;
                 Add(state, "library_item", w.LibraryItem, at, "library", "library");
                 if (type == TitleTypes.Movie)
@@ -337,7 +341,7 @@ namespace Ru7100.Core.Discovery
                     if (item.TimesWatched > 0 || item.OverallTimeWatchedMs > 0 || episode != null)
                     {
                         state.Watched = true;
-                        state.Touch(item.LastWatched ?? item.Created);
+                        state.Touch(at);
                         var weight = w.LibraryWatchedSeries + Math.Min(2.0, Math.Log(1 + item.TimesWatched)) * 0.5;
                         Add(state, "library_watched", weight, at, "library", "library");
                         state.Reach(episode);

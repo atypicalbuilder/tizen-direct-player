@@ -65,6 +65,7 @@ namespace Ru7100Probe.Trailer
         private readonly Action<string> started;
         private readonly Action<string> log;
         private readonly ImdbTrailerResolver imdb = new ImdbTrailerResolver();
+        internal ImdbTrailerResolver TrailerLookup => imdb;
         private ImdbTrailer direct;   // the IMDb trailer playing, when IMDb had one
         private TizenPlayer player;
         /// Cancels the current preview's resolve requests (a Hide, a newer Show or main playback abandons it).

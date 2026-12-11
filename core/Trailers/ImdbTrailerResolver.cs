@@ -41,8 +41,44 @@ namespace Ru7100.Core.Trailers
             this.utcNow = utcNow ?? (() => DateTime.UtcNow);
         }
 
+        private string warmingId;
+        private Task<ImdbTrailer> warming;
+
+        // Home may look up one URL while focus rests. Do not queue a backlog, open media,
+        // or disturb the decoder. A slow speculative request never holds up a different title.
+        internal void Warm(string titleId)
+        {
+            if (string.IsNullOrEmpty(titleId) || !titleId.StartsWith("tt", StringComparison.Ordinal))
+                return;
+            lock (cache)
+            {
+                if (warming != null && !warming.IsCompleted || cache.TryGetValue(titleId, out var hit) && utcNow() - hit.at < CacheFor)
+                    return;
+                warmingId = titleId;
+                warming = Task.Run(() => FetchAsync(titleId, CancellationToken.None));
+                Playback.TaskHelpers.Observe(warming);
+            }
+        }
+
+        internal bool HasTrailer(string titleId)
+        {
+            lock (cache)
+                return titleId != null && cache.TryGetValue(titleId, out var hit) && hit.trailer != null && utcNow() - hit.at < CacheFor;
+        }
+
         /// The best trailer for an IMDb title id, or null when IMDb has none.
         public async Task<ImdbTrailer> ResolveAsync(string titleId, CancellationToken token)
+        {
+            Task<ImdbTrailer> pending;
+            lock (cache)
+                pending = titleId == warmingId ? warming : null;
+            if (pending != null && !pending.IsCompleted)
+                return await Playback.TaskHelpers.WithCancellation(pending, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            return await FetchAsync(titleId, token).ConfigureAwait(false);
+        }
+
+        private async Task<ImdbTrailer> FetchAsync(string titleId, CancellationToken token)
         {
             if (string.IsNullOrEmpty(titleId) || !titleId.StartsWith("tt", StringComparison.Ordinal))
                 return null;

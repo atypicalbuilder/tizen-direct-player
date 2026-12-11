@@ -88,6 +88,8 @@ namespace Ru7100.Core.Ui
         private static readonly string[] FixedOrder = { "menu", "continue", "new", "foryou", "services", "firsteps", "top:movie", "top:series", "short", "library" };
 
         private long focusChangedMs;
+        internal const int TrailerLookupDelayMs = 500;
+        private bool trailerLookupStarted;
         private string lastFocusKey;
         private string lastFocusedRowKey;
         private string lastFocusedTileId;
@@ -562,6 +564,8 @@ namespace Ru7100.Core.Ui
             // clears the account's copy), and it syncs to the account once one is linked.
             if (Services.Library != null)
             {
+                var batch = ++libraryBatch;
+                newEpisodesPending = false;
                 var store = freshShows.Count == 0 ? Services.Store : null;
                 Func<CancellationToken, Task<LibraryLoad>> fetch;
                 if (store == null)
@@ -576,12 +580,15 @@ namespace Ru7100.Core.Ui
                     };
                 Load(fetch, result =>
                 {
+                    if (batch != libraryBatch) return;
                     activeEntries = (result.Entries ?? Array.Empty<LibraryEntry>()).Where(InContinueScope).ToList();
                     libraryEntries = activeEntries.Where(e => !e.Removed && !e.Temp).ToList();
                     libraryIds.Clear();
                     for (var i = 0; i < libraryEntries.Count; i++)
                         if (libraryEntries[i].Id != null)
                             libraryIds.Add(libraryEntries[i].Id);
+                    if (freshShows.Count > 0)
+                        freshShows = FilterCachedFreshShows(freshShows, activeEntries);
                     if (freshShows.Count == 0 && result.CachedFresh != null && result.CachedFresh.Count > 0)
                     {
                         var hydrated = FilterCachedFreshShows(result.CachedFresh, activeEntries);
@@ -592,7 +599,7 @@ namespace Ru7100.Core.Ui
                         }
                     }
                     SetContinueRow();
-                    SetRow("library", Tr.T("home.row.library", "Your library"), libraryEntries.OrderByDescending(e => e.Modified).Select(e => new Tile
+                    SetRowIfChanged("library", Tr.T("home.row.library", "Your library"), libraryEntries.OrderByDescending(e => e.Modified).ThenBy(e => e.Id, StringComparer.Ordinal).Select(e => new Tile
                     {
                         Id = e.Id, Type = e.Type, Title = e.Name, Poster = e.Poster,
                         Image = UiFormat.CardArtFor(e.Id), Logo = UiFormat.LogoFor(e.Id),
@@ -608,6 +615,7 @@ namespace Ru7100.Core.Ui
         }
 
         private bool feedSubscribed;
+        private int feedBatch, libraryBatch;
 
         /// The recommendation feed: one "For you" row, or, when the feed keeps its rows (the TV's discovery engine),
         /// its first row in the "For you" place and the others after the Services row. Reloads when a new feed is stored.
@@ -622,16 +630,21 @@ namespace Ru7100.Core.Ui
                 Services.RecommendationsChanged += changed;
                 Lifetime.Register(() => Services.RecommendationsChanged -= changed);
             }
+            var batch = ++feedBatch;
             if (Services.Recommendations is IRecommendationRowsFeed rowsFeed)
             {
-                Load(token => rowsFeed.GetRowsAsync(token), list => ApplyFeedRows(list ?? Array.Empty<RecommendationRowView>()), _ => { });
+                Load(token => rowsFeed.GetRowsAsync(token), list =>
+                {
+                    if (batch == feedBatch) ApplyFeedRows(list ?? Array.Empty<RecommendationRowView>());
+                }, _ => { });
                 return;
             }
             Load(token => Services.Recommendations.GetAsync(token), items =>
             {
+                if (batch != feedBatch) return;
                 feedRows = null;
                 feed = (items ?? Array.Empty<RecommendationItem>()).Where(i => i?.Meta != null).ToList();
-                SetRow("foryou", Tr.T("home.row.for-you", "For you"), feed.Select(FeedTile).ToList(), TileStyle.Landscape);
+                SetRowIfChanged("foryou", Tr.T("home.row.for-you", "For you"), feed.Select(FeedTile).ToList(), TileStyle.Landscape);
                 BuildFirstEpisodes();
                 LoadShortEpisodes();
             }, _ => { });
@@ -739,7 +752,7 @@ namespace Ru7100.Core.Ui
 
         /// PlaceFeedRows runs on every Continue watching and New episodes change: a row whose cards did not change keeps
         /// its row object, so the layout and a popped card are not rebuilt for nothing.
-        private void SetRowIfChanged(string key, string title, List<Tile> items, TileStyle style)
+        private void SetRowIfChanged(string key, string title, IReadOnlyList<Tile> items, TileStyle style)
         {
             if (rows.TryGetValue(key, out var old) && old.Title == title && old.Style == style && old.Items.Count == items.Count)
             {
@@ -748,7 +761,10 @@ namespace Ru7100.Core.Ui
                     same = old.Items[i].Id == items[i].Id && old.Items[i].Title == items[i].Title
                         && old.Items[i].Subtitle == items[i].Subtitle && old.Items[i].Badge == items[i].Badge
                         && old.Items[i].VideoId == items[i].VideoId && old.Items[i].Poster == items[i].Poster
-                        && old.Items[i].Image == items[i].Image;
+                        && old.Items[i].Image == items[i].Image && old.Items[i].Logo == items[i].Logo
+                        && old.Items[i].Type == items[i].Type && old.Items[i].Action == items[i].Action
+                        && old.Items[i].Progress == items[i].Progress && old.Items[i].ResumeMs == items[i].ResumeMs
+                        && old.Items[i].Watched == items[i].Watched;
                 if (same)
                     return;
             }
@@ -861,7 +877,7 @@ namespace Ru7100.Core.Ui
             var seen = new HashSet<string>(StringComparer.Ordinal);
             return (entries ?? Enumerable.Empty<LibraryEntry>())
                 .Where(e => e?.Id != null && (IsContinue(e) || ReturnsWithNewEpisode(e, FreshFor(e))) && seen.Add(e.Id))
-                .OrderByDescending(SortKey).ToList();
+                .OrderByDescending(SortKey).ThenBy(e => e.Id, StringComparer.Ordinal).ToList();
         }
 
         public static IReadOnlyList<Tile> ContinueTiles(IEnumerable<LibraryEntry> entries, IReadOnlyDictionary<string, FreshEpisodes> fresh)
@@ -885,7 +901,7 @@ namespace Ru7100.Core.Ui
             e.Type == MediaType.Series && e.State.TimeOffsetMs > 0 && e.State.TimeOffsetMs <= 1000 && !string.IsNullOrEmpty(e.State.VideoId);
 
         private void SetContinueRow() =>
-            SetRow("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(activeEntries, freshShows), TileStyle.Landscape);
+            SetRowIfChanged("continue", Tr.T("home.row.continue", "Continue watching"), ContinueTiles(activeEntries, freshShows), TileStyle.Landscape);
 
         /// A caught-up show back in Continue watching at its new episode: "Up next", played from the start.
         private static Tile NewEpisodeContinueTile(LibraryEntry e, VideoInfo episode) => new Tile
@@ -935,7 +951,7 @@ namespace Ru7100.Core.Ui
             }).ToList(), TileStyle.Landscape);
         }
 
-        private int shortEpisodesBatch;
+        private CancellationTokenSource shortLookup;
 
         /// "Short episodes": library and feed series whose runtime is under 30 minutes (runtime from IMetaExtras). Shows
         /// in Continue watching are left out (they already have a card), and series not already at the front of the
@@ -944,7 +960,9 @@ namespace Ru7100.Core.Ui
         {
             // Each call supersedes the previous one (library, then feed, then the next reload): a batch that answers
             // after a newer one started is dropped, so an earlier library-only batch never replaces the fuller row.
-            var batch = ++shortEpisodesBatch;
+            shortLookup?.Cancel();
+            shortLookup?.Dispose();
+            shortLookup = null;
             if (Services.Extras == null)
                 return;
             var inContinue = RowIds("continue");
@@ -956,7 +974,11 @@ namespace Ru7100.Core.Ui
                 .GroupBy(c => c.Item1).Select(g => g.First()).ToList();
             var candidates = pool.Where(c => !shownAbove.Contains(c.Item1)).Concat(pool.Where(c => shownAbove.Contains(c.Item1))).Take(ShortCandidates).ToList();
             if (candidates.Count == 0)
+            {
+                if (rows.Remove("short")) Changed();
                 return;
+            }
+            shortLookup = new CancellationTokenSource();
             var extras = Services.Extras;
             Load(async token =>
             {
@@ -978,9 +1000,11 @@ namespace Ru7100.Core.Ui
                 }
             }, tiles =>
             {
-                if (batch != shortEpisodesBatch) return;
-                SetRow("short", Tr.T("home.row.short", "Short episodes"), tiles, TileStyle.Landscape);
-            }, _ => { });
+                // New-episode checks can move a title into Continue while runtime lookups run.
+                var current = RowIds("continue");
+                tiles.RemoveAll(t => current.Contains(t.Id));
+                SetRowIfChanged("short", Tr.T("home.row.short", "Short episodes"), tiles, TileStyle.Landscape);
+            }, _ => { }, shortLookup.Token);
         }
 
         private void LoadNewEpisodes(IReadOnlyList<LibraryEntry> live, DateTimeOffset now)
@@ -990,9 +1014,11 @@ namespace Ru7100.Core.Ui
             var library = Services.Library;
             var catalog = Services.Catalog;
             var sources = Services.Sources;
+            var batch = libraryBatch;
             newEpisodesPending = true;
             Load(token => CheckShowsAsync(catalog, library, live, now, token, sources), found =>
             {
+                if (batch != libraryBatch) return;
                 newEpisodesPending = false;
                 // A show whose check failed this time (Cinemeta timed out) keeps what the last check found, so it does
                 // not drop out of Continue watching for one failed request.
@@ -1015,9 +1041,11 @@ namespace Ru7100.Core.Ui
                 // A show in Continue watching carries its new-episode label there; this row keeps the others and the
                 // episodes coming this week.
                 var inContinue = RowIds("continue");
-                SetRow("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r?.Entry != null && (r.Fresh == null || !inContinue.Contains(r.Entry.Id)))), TileStyle.Landscape);
+                if (rows.TryGetValue("short", out var shorts) && shorts.Items.Any(t => inContinue.Contains(t.Id)))
+                    SetRow("short", shorts.Title, shorts.Items.Where(t => !inContinue.Contains(t.Id)).ToList(), shorts.Style);
+                SetRowIfChanged("new", Tr.T("home.row.new-episodes", "New episodes of your shows"), NewEpisodeTiles(found.Where(r => r?.Entry != null && (r.Fresh == null || !inContinue.Contains(r.Entry.Id)))), TileStyle.Landscape);
                 PlaceFeedRows();
-            }, _ => { newEpisodesPending = false; });
+            }, _ => { if (batch == libraryBatch) newEpisodesPending = false; });
         }
 
         internal static IReadOnlyDictionary<string, FreshEpisodes> FilterCachedFreshShows(IReadOnlyDictionary<string, FreshEpisodes> cached, IReadOnlyList<LibraryEntry> entries)
@@ -1090,7 +1118,7 @@ namespace Ru7100.Core.Ui
             var candidates = (entries ?? Array.Empty<LibraryEntry>())
                 .Where(e => e?.Id != null && e.Type == MediaType.Series && InContinueScope(e) && !(e.State?.NoNotif ?? false))
                 .GroupBy(e => e.Id).Select(g => g.First())
-                .OrderByDescending(LastActive).Take(NewEpisodeSeriesLimit).ToList();
+                .OrderByDescending(LastActive).ThenBy(e => e.Id, StringComparer.Ordinal).Take(NewEpisodeSeriesLimit).ToList();
             using (var gate = new SemaphoreSlim(NewEpisodeConcurrency, NewEpisodeConcurrency))
             {
                 var tasks = candidates.Select(async entry =>
@@ -1149,7 +1177,7 @@ namespace Ru7100.Core.Ui
                 Id = c.Entry.Id, Type = MediaType.Series, Title = c.Entry.Name, Poster = c.Entry.Poster,
                 Image = UiFormat.EpisodeStill(c.Entry.Id, c.Fresh.First.Season, c.Fresh.First.Episode) ?? UiFormat.CardArtFor(c.Entry.Id),
                 Logo = UiFormat.LogoFor(c.Entry.Id),
-                Subtitle = UiFormat.EpisodeColon(c.Fresh.Latest) + (c.Fresh.Count > 1 ? " · " + Tr.P("home.new-episodes-count", c.Fresh.Count, one: "{0} new episode", other: "{0} new episodes") : ""),
+                Subtitle = UiFormat.EpisodeColon(c.Fresh.First) + (c.Fresh.Count > 1 ? " · " + Tr.P("home.new-episodes-count", c.Fresh.Count, one: "{0} new episode", other: "{0} new episodes") : ""),
                 Badge = c.Fresh.Badge, VideoId = c.Fresh.First.Id
             });
             var upcoming = list.Where(c => c.Fresh == null && c.Upcoming != null).OrderBy(c => c.Upcoming.Released).Select(c => new Tile
@@ -1195,13 +1223,15 @@ namespace Ru7100.Core.Ui
         {
             // Keep focus on the same tile when a row reloads.
             string focusedId = null;
-            if (rows.TryGetValue(key, out var old) && columns.TryGetValue(key, out var col) && col < old.Items.Count)
-                focusedId = old.Items[col].Id;
+            if (rows.TryGetValue(key, out var old) && old.Items.Count > 0
+                && (columns.ContainsKey(key) || (focusedKey == key && (PoppedTile != null || Services.RecentlyInteracted(NowMs)))))
+                focusedId = old.Items[FocusedColumn(old)].Id;
             rows[key] = new HomeRow { Key = key, Title = title, Items = items, IsMenu = menu, Style = style, RankScope = rankScope };
             if (focusedId != null)
             {
-                var index = items.ToList().FindIndex(t => t.Id == focusedId);
-                columns[key] = index >= 0 ? index : Math.Min(columns[key], Math.Max(0, items.Count - 1));
+                var index = 0;
+                while (index < items.Count && items[index].Id != focusedId) index++;
+                columns[key] = index < items.Count ? index : Math.Min(FocusedColumn(old), Math.Max(0, items.Count - 1));
             }
             Changed();
         }
@@ -1406,8 +1436,16 @@ namespace Ru7100.Core.Ui
                 return;
             if (PoppedTile == null)
             {
-                var rested = nowMs - Math.Max(focusChangedMs, lastKeyMs) >= Services.CardPopDelayMs;
-                if (!rested || cardDismissed || Shell?.Dialog != null || !Services.RecentlyInteracted(nowMs))
+                if (cardDismissed || Shell?.Dialog != null || !Services.RecentlyInteracted(nowMs))
+                    return;
+                var dwell = nowMs - Math.Max(focusChangedMs, lastKeyMs);
+                if (!trailerLookupStarted && Service == null && Intro == null && dwell >= TrailerLookupDelayMs
+                    && Services.TrailerPlayback && Services.AutoplayPreviews && Services.HomeTrailers != null)
+                {
+                    trailerLookupStarted = true;
+                    Services.HomeTrailers.Warm(tile.Id);
+                }
+                if (dwell < Services.CardPopDelayMs)
                     return;
                 PoppedTile = tile;
                 PoppedRowKey = row.Key;
@@ -1433,7 +1471,8 @@ namespace Ru7100.Core.Ui
             }
             // The trailer starts once the title's extras are in (they carry the YouTube fallback id), or after a
             // second without them (IMDb needs only the title id).
-            var extrasReady = CardExtras != null || nowMs - poppedAtMs >= 1000;
+            var extrasReady = CardExtras != null || nowMs - poppedAtMs >= 1000
+                || (trailerLookupStarted && Services.HomeTrailers?.HasTrailer(tile.Id) == true);
             if (CardTrailerTitleId == null && !cardTrailerPlayed && extrasReady && Services.TrailerPlayback && Services.AutoplayPreviews && Services.RecentlyInteracted(nowMs))
             {
                 CardTrailerTitleId = PoppedTile.Id;
@@ -1452,7 +1491,7 @@ namespace Ru7100.Core.Ui
             HeroButton = 0;
         }
 
-        private string preloadedTile;
+        private Tile preloadedTile;
         private bool preloadedAtLaunch;
 
         /// The focused Continue watching card plays on OK, so it is prepared once focus has rested on it: after a key, or
@@ -1462,19 +1501,21 @@ namespace Ru7100.Core.Ui
             if (Service != null || !(Services.Player is IPreloadControls preloads))
                 return;
             var tile = FocusedTile;
-            var key = tile != null && tile.Action == TileAction.Resume ? tile.Type + "/" + tile.Id + "/" + tile.VideoId : null;
-            if (key == preloadedTile)
+            if (tile?.Action != TileAction.Resume)
+                tile = null;
+            if (tile == preloadedTile || (tile != null && preloadedTile != null && tile.Type == preloadedTile.Type
+                && tile.Id == preloadedTile.Id && tile.VideoId == preloadedTile.VideoId))
                 return;
             if (preloadedTile != null)
             {
                 preloadedTile = null;
                 preloads.CancelPreload();
             }
-            if (key == null || Intro != null || Shell?.Dialog != null || nowMs - Math.Max(focusChangedMs, lastKeyMs) < Services.CardPopDelayMs
+            if (tile == null || Intro != null || Shell?.Dialog != null || nowMs - Math.Max(focusChangedMs, lastKeyMs) < Services.CardPopDelayMs
                 || preloadedAtLaunch && !Services.RecentlyInteracted(nowMs))
                 return;
             preloadedAtLaunch = true;
-            preloadedTile = key;
+            preloadedTile = tile;
             preloads.Preload(tile.Type, tile.Id, tile.Type == MediaType.Movie ? null : tile.VideoId, tile.ResumeMs > 0 && tile.Progress >= 0.9);
         }
 
@@ -1489,6 +1530,7 @@ namespace Ru7100.Core.Ui
             lastFocusKey = "";
             lastFocusedRowKey = rowKey;
             lastFocusedTileId = tileId;
+            trailerLookupStarted = false;
             focusChangedMs = nowMs;
             HeroButton = 0;
             TrailerId = null;
