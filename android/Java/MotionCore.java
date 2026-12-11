@@ -15,7 +15,7 @@ import java.util.Arrays;
  * Any change to UiAnimator must be mirrored here (the parity script catches drift).
  */
 final class MotionCore {
-    static final int SCREEN_TRANSITION_MS = 260;
+    static final int SCREEN_TRANSITION_MS = 180;
     static final int SCREEN_SLIDE_PX = 48;
 
     // UiEnter ordinals.
