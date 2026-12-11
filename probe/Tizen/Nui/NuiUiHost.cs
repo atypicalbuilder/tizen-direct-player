@@ -84,6 +84,7 @@ namespace Ru7100.TvUi
 
             if (trailers is Ru7100Probe.Trailer.TizenTrailerPlayer video)
             {
+                video.Navigating = () => clock.ElapsedMilliseconds - lastKeyAt < RapidKeyGapMs;
                 // Always queue via PostDeferred (never synchronously inline) so trailers.Hide()/Show() inside Paint()
                 // never re-enters NuiFramePainter.Paint() mid-frame.
                 video.VideoChanged += () => dispatcher.PostDeferred(() =>

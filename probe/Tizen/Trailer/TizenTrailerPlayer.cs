@@ -136,6 +136,9 @@ namespace Ru7100Probe.Trailer
         /// Preview sound level, 0..1 of full player volume.
         public float PreviewLevel { get; set; } = DefaultPreviewLevel;
 
+        /// Native teardown may block the main loop. Let a short burst of arrows finish first.
+        public Func<bool> Navigating { get; set; }
+
         /// Raised on the main loop whenever the painter must repaint: the hole opened or closed, or a fade stepped.
         public event Action VideoChanged;
 
@@ -330,11 +333,6 @@ namespace Ru7100Probe.Trailer
 
         public void Hide()
         {
-            if (player != null && ShowingVideo && !fadingOut)
-            {
-                FadeOut(null, false);
-                return;
-            }
             if (fadingOut)
                 return;   // already on its way out
             if (player != null && preparing.Contains(player))
@@ -345,6 +343,13 @@ namespace Ru7100Probe.Trailer
                 generation++;
                 CancelResolve();
                 state = "hidden";
+                return;
+            }
+            // Start succeeds before the first frame is visible. Even in that silent window,
+            // do not synchronously stop a running decoder inside the first arrow-key paint.
+            if (player != null)
+            {
+                FadeOut(null, false);
                 return;
             }
             Stop(null);
@@ -394,15 +399,20 @@ namespace Ru7100Probe.Trailer
             var cover = coverFrom + (coverTo - coverFrom) * c;
             var pictureChanged = cover != CoverOpacity;
             CoverOpacity = cover;
+            var previousVolume = volume;
             volume = volumeFrom + (volumeTo - volumeFrom) * v;
             // Muted: the level keeps ramping (SetMuted applies it on unmute) without a native write every step.
-            if (player != null && !muted)
+            if (player != null && !muted && previousVolume != volume)
                 SetVolume(player, (float)volume);
             // Only a picture step needs the painter. The sound fade runs ~1.2 s past the picture's and used to force a
             // full repaint (sample, lower, paint) on every 33 ms step.
             if (pictureChanged)
                 Changed();
             if (c < 1 || v < 1)
+                return true;
+            // The picture is covered and volume is zero. Never hold the decoder past the next
+            // preview or main playback (both call Stop), or indefinitely during a held key.
+            if (fadingOut && !reportOnRelease && t < 1600 && Navigating?.Invoke() == true)
                 return true;
             stopFadeTimer = null;
             if (fadingOut)
