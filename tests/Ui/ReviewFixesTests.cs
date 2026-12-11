@@ -65,8 +65,8 @@ namespace Ru7100.Tests.Ui
             h.Shell.Start(new HomeViewModel());
             h.Press(RemoteKey.Menu);
             var buttons = UiLayout.Build(h.Shell).Nodes.Where(n => n.Key.StartsWith("dialog:button:", StringComparison.Ordinal) && n.Key.EndsWith(":bg", StringComparison.Ordinal)).ToList();
-            Assert.Equal(5, buttons.Count);
-            Assert.All(buttons, b => Assert.True(b.X + b.W <= UiLayout.DialogX + UiLayout.DialogW));
+            Assert.Equal(6, buttons.Count);   // Title page, three ratings, Hide, Cancel
+            Assert.All(buttons, b => Assert.True(b.X + b.W <= UiLayout.DialogX + UiLayout.DialogW && b.Y + b.H <= UiScale.Bottom));
             Assert.Equal(buttons.Count, buttons.Select(b => b.Y).Distinct().Count());
         }
 
