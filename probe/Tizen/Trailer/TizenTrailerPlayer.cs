@@ -249,7 +249,14 @@ namespace Ru7100Probe.Trailer
                     // Superseded while preparing. Stop may already have released it (it frees the decoder at once for
                     // main playback); release it here only if it has not been.
                     if (player == created)
-                        Stop(null);   // Hide invalidated this prepare; never start its picture or sound
+                    {
+                        // Hide invalidated this prepare. Never start it, and give an ongoing scroll
+                        // the same quiet period before teardown as an already-playing preview.
+                        if (Navigating?.Invoke() == true)
+                            FadeOut(null, false);
+                        else
+                            Stop(null);
+                    }
                     else if (!released.Remove(created))
                         Release(created);
                     return;
@@ -412,7 +419,7 @@ namespace Ru7100Probe.Trailer
                 return true;
             // The picture is covered and volume is zero. Never hold the decoder past the next
             // preview or main playback (both call Stop), or indefinitely during a held key.
-            if (fadingOut && !reportOnRelease && t < 1600 && Navigating?.Invoke() == true)
+            if (fadingOut && !reportOnRelease && t < 2200 && Navigating?.Invoke() == true)
                 return true;
             stopFadeTimer = null;
             if (fadingOut)
