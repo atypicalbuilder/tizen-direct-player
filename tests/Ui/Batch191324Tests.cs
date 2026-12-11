@@ -21,7 +21,7 @@ namespace Ru7100.Tests.Ui
                     videos.Add(new VideoInfo
                     {
                         Id = Id + ":" + s + ":" + e, Season = s, Episode = e, Title = "S" + s + "E" + e,
-                        Released = s == 2 && e == 10 ? now.AddDays(7) : now.AddDays(-400 + s * 200 + e)
+                        Released = s == 2 && e == 10 ? now.AddDays(7) : now.AddDays(-410 + s * 200 + e)
                     });
             return new MetaDetail
             {
@@ -97,6 +97,17 @@ namespace Ru7100.Tests.Ui
             h.Press(RemoteKey.Down);
             Assert.Equal(2, vm.Seasons[vm.SeasonIndex]);
             Assert.Equal(Id + ":2:1", vm.FocusedEpisode.Video.Id);
+        }
+
+        [Fact]
+        public void LatestAiredEpisodeDoesNotLoopBackAcrossASeasonGap()
+        {
+            var (h, vm) = Open(x => Entry(x, Id + ":2:9", 0, 2_800_000, Watched(2, 9)));
+            Assert.Null(vm.PrimaryVideo);
+            Assert.Contains("Caught up", h.Text);
+            Assert.Contains(UiLayout.Build(h.Shell).Nodes, n => n.Key == "details:episode-status" && n.Text == vm.EpisodeStatus);
+            Assert.Equal(2, vm.Seasons[vm.SeasonIndex]);
+            Assert.Equal(Id + ":2:9", vm.FocusedEpisode.Video.Id);
         }
 
         [Fact]

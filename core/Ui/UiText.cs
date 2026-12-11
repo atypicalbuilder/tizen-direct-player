@@ -52,6 +52,7 @@ namespace Ru7100.Core.Ui
                         b.Append("Loading\n");
                         break;
                     }
+                    if (!string.IsNullOrEmpty(details.EpisodeStatus)) b.AppendLine(details.EpisodeStatus);
                     if (details.TrailerId != null)
                         b.Append("[trailer ").Append(details.TrailerId).Append(details.TrailerMuted ? " muted]\n" : " sound]\n");
                     b.Append(details.Focus == DetailsFocus.Actions ? "> " : "  ");

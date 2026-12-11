@@ -1757,12 +1757,14 @@ namespace Ru7100.Core.Ui
             playPending = true;
             var shell = Shell;
             var entry = activeEntries.FirstOrDefault(e => e.Id == tile.Id);
-            Load(async token =>
-            {
-                if (tile.Type == MediaType.Series && string.IsNullOrEmpty(tile.VideoId) && entry == null && Services.Library != null)
+            Func<CancellationToken, Task<MetaDetail>> fetch = token => Services.Catalog.GetMetaAsync(tile.Type, tile.Id, token);
+            if (tile.Type == MediaType.Series && string.IsNullOrEmpty(tile.VideoId) && entry == null && Services.Library != null)
+                fetch = async token =>
+                {
                     entry = await Services.Library.GetAsync(tile.Id, token).ConfigureAwait(false);
-                return await Services.Catalog.GetMetaAsync(tile.Type, tile.Id, token).ConfigureAwait(false);
-            }, meta =>
+                    return await Services.Catalog.GetMetaAsync(tile.Type, tile.Id, token).ConfigureAwait(false);
+                };
+            Load(fetch, meta =>
             {
                 playPending = false;
                 if (shell.Current != this || shell.Dialog != null)

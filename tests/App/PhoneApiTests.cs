@@ -463,7 +463,7 @@ namespace Ru7100.Tests.App
         }
 
         [Fact]
-        public async Task An_episode_the_addons_have_before_its_catalog_date_is_listed_as_out()
+        public async Task Early_listings_stay_scheduled_on_the_phone()
         {
             using (var rig = new Rig())
             {
@@ -471,7 +471,8 @@ namespace Ru7100.Tests.App
                 const string id = "tt1000019";
                 rig.Catalog.Metas[id] = Series(id, "Dated Late", (1, 1, now.AddDays(-7)), (1, 2, now.AddDays(3)));
                 var list = await rig.Api("title.episodes", new { titleId = id, season = 1 });
-                Assert.True((bool)list["episodes"][1]["isReleased"]);   // sources exist although the catalog says in 3 days
+                Assert.False((bool)list["episodes"][1]["isReleased"]);
+                Assert.False((bool)list["episodes"][1]["isPrimary"]);
             }
         }
 

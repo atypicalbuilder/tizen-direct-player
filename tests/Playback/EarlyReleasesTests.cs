@@ -12,7 +12,7 @@ using Xunit;
 
 namespace Ru7100.Tests.Playback
 {
-    /// An episode the catalog dates in the future counts as out once the source add-ons have it (Cinemeta dated
+    /// An early listing allows explicit playback only (Cinemeta dated
     /// Overgeared S1E10 a week late while 31 sources had it). EarlyReleases is process-wide, so these run on their own.
     [Collection(EarlyReleasesCollection.Name)]
     public class EarlyReleasesTests
