@@ -2815,8 +2815,16 @@ namespace Ru7100.TvUi
                 var key = lastOrder[i];
                 if (!entries.TryGetValue(key, out var e))
                     continue;
+                // Read native geometry only on an explicit diagnostic dump. A cancelled
+                // transition can leave the managed target different from the displayed view.
+                using (var pos = e.View.Position)
+                using (var size = e.View.Size)
                 list.Add(new
                 {
+                    nativeZ = e.View.SiblingOrder,
+                    expectedZ = stageOrder.IndexOf(e.View),
+                    liveX = (int)Math.Round(pos.X), liveY = (int)Math.Round(pos.Y),
+                    liveW = (int)Math.Round(size.Width), liveH = (int)Math.Round(size.Height),
                     z = e.ZOrder,
                     key,
                     role = e.Role.ToString(),

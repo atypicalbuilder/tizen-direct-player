@@ -94,6 +94,33 @@ namespace Ru7100.Tests.Ui
         }
 
         [Fact]
+        public void AdjacentPreviewsOwnOneLogoAndAnOpaqueControlPanel()
+        {
+            var (h, home) = Popped();
+            for (var i = 0; i < 4; i++)
+            {
+                h.Wait(UiLayout.CardGrowMs + 100);
+                var frame = UiLayout.Build(h.Shell);
+                var key = "row:continue:" + (i % 2);
+                var logo = Assert.Single(frame.Nodes.Where(n => n.Key.Contains(":card-logo:")));
+                Assert.Equal(key + ":card-logo:" + home.PoppedTile.Id, logo.Key);
+                Assert.Equal(home.PoppedTile.Logo, logo.ImageUrl);
+                Assert.Equal(0, logo.ExitMs);
+                Assert.DoesNotContain(frame.Nodes, n => n.Key == key + ":logo");
+                var video = frame.Nodes.Single(n => n.Kind == UiNodeKind.Trailer);
+                var panel = frame.Nodes.Single(n => n.Key == key + ":card:base");
+                Assert.Equal(video.Y + video.H, panel.Y);
+                Assert.Equal(UiTheme.Panel, panel.Fill);
+                Assert.Equal(UiEnter.None, panel.Enter);
+                Assert.True(frame.Nodes.IndexOf(logo) > frame.Nodes.IndexOf(video));
+                Assert.True(frame.Nodes.IndexOf(panel) < frame.Nodes.FindIndex(n => n.Key == key + ":card:play"));
+                h.Press(i % 2 == 0 ? RemoteKey.Right : RemoteKey.Left);
+                Assert.DoesNotContain(UiLayout.Build(h.Shell).Nodes, n => n.Key.Contains(":card-logo:") || n.Key.EndsWith(":card:base"));
+                h.Wait(h.Shell.Services.CardPopDelayMs + UiLayout.CardGrowMs);
+            }
+        }
+
+        [Fact]
         public void NeverPopsOnLaunchOrIdle()
         {
             var (h, home) = Started(interacted: false);

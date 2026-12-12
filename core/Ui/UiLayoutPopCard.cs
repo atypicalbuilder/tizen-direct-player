@@ -57,7 +57,7 @@ namespace Ru7100.Core.Ui
             return new PopCardRect { X = x, Y = y, W = w, VideoH = videoH, H = h };
         }
 
-        /// The popped card. The tile's own nodes (placeholder, picture, logo, scrim, progress, shadow) keep their keys, so
+        /// The popped card. The tile's own nodes (placeholder, picture, scrim, progress, shadow) keep their keys, so
         /// the painter grows the objects it already has (no reload); the panel fades in and leaves at once on any key.
         /// The trailer node sits after the still art (the TV opens its video hole there and fades the art over it) and
         /// before the scrim, logo and panel, which stay on top of the video.
@@ -79,8 +79,6 @@ namespace Ru7100.Core.Ui
             var logoUrl = landscape ? tile.Logo : extras?.Logo ?? UiFormat.LogoFor(tile.Id);
             if (UiMissingImages.IsMissing(logoUrl))
                 logoUrl = null;
-            if (logoUrl == null && !vm.CardOpening)
-                Line(f, key + ":alt", c.X + CardPad, c.Y + c.VideoH - UiScale.LineH(UiScale.Heading) - 20, c.W - 2 * CardPad, tile.Title, UiScale.Heading, UiTheme.Text, true);
             if (landscape)
             {
                 var cardArt = HomeCardArt(TileStyle.Landscape, tile);
@@ -132,23 +130,41 @@ namespace Ru7100.Core.Ui
 
             var over = f.Nodes.Count;
             f.VerticalGradient(key + ":scrim", c.X, c.Y + c.VideoH / 2, c.W, c.VideoH - c.VideoH / 2, "#000000", 0, 200);
-            var logo = f.Image(key + (landscape ? ":logo" : ":card-logo"), c.X + CardPad, c.Y + c.VideoH - 24 - 96, (int)(c.W * 0.5), 96, logoUrl);
+            // A shrinking row logo can otherwise keep its expanded geometry over the next
+            // preview. Only create the title-specific overlay when the card has settled.
+            var logo = vm.CardOpening ? null : f.Image(key + ":card-logo:" + tile.Id, c.X + CardPad, c.Y + c.VideoH - 24 - 96, (int)(c.W * 0.5), 96, logoUrl);
             if (logo != null)
             {
                 logo.Contain = true;
                 logo.AnchorBottom = true;
+            }
+            else if (!vm.CardOpening)
+            {
+                // The fallback title must also sit above the video, outside the art's occlusion group.
+                Line(f, key + ":card-title:" + tile.Id, c.X + CardPad, c.Y + c.VideoH - UiScale.LineH(UiScale.Heading) - 20,
+                    c.W - 2 * CardPad, tile.Title, UiScale.Heading, UiTheme.Text, true).ExitMs = 0;
             }
             if (tile.Progress > 0)
                 ProgressBar(f, key + ":progress", c.X + CardPad, c.Y + c.VideoH - 18, c.W - 2 * CardPad, 8, tile.Progress);
             for (var n = over; n < f.Nodes.Count; n++)
             {
                 f.Nodes[n].MoveMs = CardGrowMs;
-                if (!landscape)
+                if (!landscape || f.Nodes[n] == logo)
                     f.Nodes[n].ExitMs = 0;
             }
 
             if (vm.CardOpening)
                 return;
+
+            // The row placeholder may be culled once its art loads. Give the controls
+            // an opaque backing of their own, above the trailer and below every control.
+            // Square the seam at the video while preserving the two rounded bottom corners.
+            var panelY = c.Y + c.VideoH;
+            var r = UiTheme.RadiusCard;
+            var backing = f.Box(key + ":card:base", c.X, panelY, c.W, CardPanelH - r, CardPanel);
+            var seam = f.Box(key + ":card:bottom", c.X, panelY + CardPanelH - 2 * r, c.W, 2 * r, CardPanel).R(r);
+            backing.Enter = seam.Enter = UiEnter.None;
+            backing.MoveMs = seam.MoveMs = backing.ExitMs = seam.ExitMs = 0;
 
             // Top 10: the card covers its numeral, so it carries the rank itself.
             if (tile.Rank > 0)
