@@ -266,7 +266,7 @@ namespace Ru7100.Tests.Ui
         [Theory]
         [InlineData(TileStyle.Portrait)]
         [InlineData(TileStyle.Ranked)]
-        public void PosterKeepsItsAspectUntilTheWideFrameSettles(TileStyle style)
+        public void PosterFillsTheGrowingFrameBeforeBackdropOrTrailer(TileStyle style)
         {
             var (h, home) = Started();
             for (var i = 0; i < 15 && home.FocusedRow.Style != style; i++)
@@ -281,18 +281,19 @@ namespace Ru7100.Tests.Ui
             var poster = opening.Nodes.Single(n => n.Key == key);
             var card = Card(opening, home);
             Assert.Equal(small.ImageUrl, poster.ImageUrl);
-            Assert.Equal(small.CropY, poster.CropY);
-            Assert.InRange(Math.Abs(poster.W - small.W * (double)poster.H / small.H), 0, 1);
+            Assert.True(poster.W > small.W);
+            Assert.Equal((card.X, card.Y, card.W, card.W * 9 / 16), (poster.X, poster.Y, poster.W, poster.H));
+            Assert.False(poster.Stretch);
+            Assert.False(poster.Contain);
+            Assert.DoesNotContain(opening.Nodes, n => n.Key.EndsWith(":card-art") || n.Kind == UiNodeKind.Trailer);
             Assert.Equal(card.MoveMs, poster.MoveMs);
             Assert.True(card.MoveMs > UiLayout.CardGrowMs);
-            Assert.InRange(Math.Abs(2 * poster.X + poster.W - 2 * card.X - card.W), 0, 1);
             h.Wait(200);
             Assert.DoesNotContain(CardNodes(UiLayout.Build(h.Shell), home), n => n.Key.EndsWith(":card:play") || n.Kind == UiNodeKind.Trailer);
             h.Wait(card.MoveMs - 200);
             var settled = UiLayout.Build(h.Shell);
             var wide = CardNodes(settled, home).Single(n => n.Key.EndsWith(":card-art"));
-            Assert.Equal(card.W, wide.W);
-            Assert.Equal(poster.H, wide.H);
+            Assert.Equal((poster.X, poster.Y, poster.W, poster.H), (wide.X, wide.Y, wide.W, wide.H));
             Assert.Equal(UiEnter.Fade, wide.Enter);
             h.Press(RemoteKey.Right);
             Assert.DoesNotContain(UiLayout.Build(h.Shell).Nodes, n => n.Key == wide.Key);

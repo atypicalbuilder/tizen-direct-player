@@ -88,7 +88,7 @@ namespace Ru7100.TvUi
             public bool? Loaded;
             public int ImageW, ImageH;
             public PixelRect? Opaque;
-            public bool HasPixelArea;
+            public bool HasPixelArea, AnimCrop;
             public float AreaX, AreaY, AreaW, AreaH;
             /// Target geometry/opacity currently animated toward (or settled at).
             public float TargetX, TargetY, TargetW, TargetH, TargetAlpha = 1f;
@@ -527,6 +527,7 @@ namespace Ru7100.TvUi
                 if (entry.AnimSize && !entry.Parked && !entry.Exiting && entry.View != null)
                 {
                     SetSize(entry.View, entry.TargetW, entry.TargetH);
+                    ApplyCropTarget(entry);
                     if (entry.CornerOverlay != null)
                         SetSize(entry.CornerOverlay, entry.TargetW, entry.TargetH);
                 }
@@ -979,6 +980,7 @@ namespace Ru7100.TvUi
                     {
                         if (entry.AnimPos) SetPos(entry.View, entry.TargetX, entry.TargetY);
                         if (entry.AnimSize) SetSize(entry.View, entry.TargetW, entry.TargetH);
+                        ApplyCropTarget(entry);
                         if (entry.AnimAlpha) entry.View.Opacity = entry.TargetAlpha;
                         if (entry.CornerOverlay != null)
                         {
@@ -996,6 +998,7 @@ namespace Ru7100.TvUi
                         var b = EnsureBatch(remaining);
                         if (entry.AnimPos) AnimPos(b, entry.View, entry.TargetX, entry.TargetY, remaining);
                         if (entry.AnimSize) AnimSize(b, entry.View, entry.TargetW, entry.TargetH, remaining);
+                        ApplyCropTarget(entry, b, remaining);
                         if (entry.AnimAlpha)
                         {
                             var fadeCurve = entry.TargetAlpha <= 0.001f ? FadeOutCurve : FadeInCurve;
@@ -1264,6 +1267,42 @@ namespace Ru7100.TvUi
         {
             using (var s = new Size(w, h, 0))
                 a.AnimateTo(v, "Size", s, 0, ms, MoveCurve);
+        }
+
+        // The crop height follows height/width, not a linear blend of the two endpoint
+        // crops. Sample that ratio once and let DALi run it on the same curve as Size.
+        private static void AnimatePosterCrop(Animation batch, Entry entry, UiNode from, UiNode to, int ms)
+        {
+            using (var frames = new KeyFrames())
+            {
+                for (var i = 0; i <= 8; i++)
+                {
+                    var t = i / 8f;
+                    var w = (int)Math.Round(from.W + (to.W - from.W) * t);
+                    var h = (int)Math.Round(from.H + (to.H - from.H) * t);
+                    ComputeCoverArea(entry.ImageW, entry.ImageH, w, h, to.CropX,
+                        from.CropY + (to.CropY - from.CropY) * t, out var x, out var y, out var cw, out var ch);
+                    using (var area = new Vector4(x, y, cw, ch))
+                        frames.Add(t, area);
+                }
+                batch.AnimateBetween(entry.View, "PixelArea", frames, 0, ms, Animation.Interpolation.Linear, MoveCurve);
+            }
+            entry.AnimCrop = true;
+        }
+
+        private static void ApplyCropTarget(Entry entry, Animation resume = null, int ms = 0)
+        {
+            if (!entry.AnimCrop) return;
+            using (var area = new Vector4(entry.AreaX, entry.AreaY, entry.AreaW, entry.AreaH))
+            {
+                if (resume != null)
+                    resume.AnimateTo(entry.View, "PixelArea", area, 0, ms, MoveCurve);
+                else
+                {
+                    ((ImageView)entry.View).PixelArea = area;
+                    entry.AnimCrop = false;
+                }
+            }
         }
 
         private void SetCornerOverlayVisible(Entry entry, bool visible)
@@ -1556,6 +1595,8 @@ namespace Ru7100.TvUi
                             var fadeCurve = targetAlpha >= entry.TargetAlpha ? FadeInCurve : FadeOutCurve;
                             if (animPos) AnimPos(b, entry.View, tx, ty, duration);
                             if (animSize) AnimSize(b, entry.View, tw, th, duration);
+                            if (animSize && entry.AnimCrop && !sizeChanged)
+                                ApplyCropTarget(entry, b, duration);
                             if (animAlpha) b.AnimateTo(entry.View, "Opacity", targetAlpha, 0, duration, fadeCurve);
                             if (entry.CornerOverlay != null && entry.Loaded == true && !entry.ResourcePending && node.CornerMask != null && node.EffectiveRadius > 0)
                             {
@@ -1637,14 +1678,29 @@ namespace Ru7100.TvUi
                         || Math.Abs(entry.AreaX - px) > 0.001f || Math.Abs(entry.AreaY - py) > 0.001f
                         || Math.Abs(entry.AreaW - vw) > 0.001f || Math.Abs(entry.AreaH - vh) > 0.001f)
                     {
-                        using (var area = new Vector4(px, py, vw, vh))
-                            ((ImageView)entry.View).PixelArea = area;
                         entry.HasPixelArea = true;
                         entry.AreaX = px; entry.AreaY = py; entry.AreaW = vw; entry.AreaH = vh;
+                        if (!first && entry.AnimSize && entry.AnimPaintId == paintSerial
+                            && node.Key.EndsWith(":poster", StringComparison.Ordinal) && node.MoveMs > 0
+                            && (last.W > last.H) != (node.W > node.H))
+                        {
+                            if (entry.AnimCrop)
+                                ApplyCropTarget(entry, batchAnim, node.MoveMs);
+                            else
+                                AnimatePosterCrop(batchAnim, entry, last, node, node.MoveMs);
+                        }
+                        else
+                        {
+                            using (var area = new Vector4(px, py, vw, vh))
+                                ((ImageView)entry.View).PixelArea = area;
+                            entry.AnimCrop = false;
+                        }
                     }
                 }
             }
 
+            if (entry.AnimCrop && !entry.AnimSize)
+                ApplyCropTarget(entry);
             entry.Applied = node;
         }
 
@@ -1844,7 +1900,7 @@ namespace Ru7100.TvUi
                 {
                     entry.ImageW = entry.ImageH = 0;
                     entry.Opaque = null;
-                    entry.HasPixelArea = false;
+                    entry.HasPixelArea = entry.AnimCrop = false;
                     var path = node.ImageUrl.Substring(7);
                     entry.LocalPath = path;
                     ApplyLocalImage(entry, img, path, node, waitResourceReady: false);
@@ -1854,7 +1910,7 @@ namespace Ru7100.TvUi
                 {
                     entry.ImageW = entry.ImageH = 0;
                     entry.Opaque = null;
-                    entry.HasPixelArea = false;
+                    entry.HasPixelArea = entry.AnimCrop = false;
                     entry.Loaded = null;
                     SetVisible(entry, false);
 
@@ -2041,7 +2097,7 @@ namespace Ru7100.TvUi
                 }
                 else
                 {
-                    entry.HasPixelArea = false;
+                    entry.HasPixelArea = entry.AnimCrop = false;
                 }
                 using (var map = visual.OutputVisualMap)
                     img.ImageMap = map;
@@ -2611,6 +2667,7 @@ namespace Ru7100.TvUi
             entry.Fresh = true;
             entry.Exiting = false;
             entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
+            ApplyCropTarget(entry);
             entry.FinishAtMs = 0;
             entry.ZOrder = -1;
             parked[key] = parkOrder.AddLast(new KeyValuePair<string, Entry>(key, entry));
@@ -2831,10 +2888,12 @@ namespace Ru7100.TvUi
                 // transition can leave the managed target different from the displayed view.
                 using (var pos = e.View.Position)
                 using (var size = e.View.Size)
+                using (var crop = e.HasPixelArea && key.EndsWith(":poster", StringComparison.Ordinal) ? ((ImageView)e.View).PixelArea : null)
                 list.Add(new
                 {
                     nativeZ = e.View.SiblingOrder,
                     expectedZ = stageOrder.IndexOf(e.View),
+                    cropH = crop?.W,
                     liveX = (int)Math.Round(pos.X), liveY = (int)Math.Round(pos.Y),
                     liveW = (int)Math.Round(size.Width), liveH = (int)Math.Round(size.Height),
                     z = e.ZOrder,

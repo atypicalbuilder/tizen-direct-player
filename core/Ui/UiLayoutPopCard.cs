@@ -101,17 +101,9 @@ namespace Ru7100.Core.Ui
             }
             else
             {
-                // NUI applies a new crop immediately, before the view has resized. Keep the
-                // poster proportional in both directions. The frame widens around it, then
-                // the landscape art dissolves over it. A missing backdrop keeps the poster.
-                var posterW = (int)Math.Round(c.VideoH * (double)a.W / a.H);
-                var poster = f.Image(key + ":poster", c.X + (c.W - posterW) / 2, c.Y,
-                    posterW, c.VideoH, UiFormat.CardPoster(tile.Poster));
-                if (poster != null)
-                {
-                    poster.R(UiTheme.RadiusCard);
-                    poster.CornerMask = CardPanel;
-                }
+                // Grow the loaded poster with the frame. The painter tracks its cover crop
+                // during the resize, so even a slow or missing backdrop leaves no side gaps.
+                CardStill(f, key + ":poster", c, UiFormat.CardPoster(tile.Poster), 0.22);
                 var backdrop = vm.CardOpening ? null : CardStill(f, key + ":card-art", c, UiFormat.BackgroundFor(tile.Id), BackdropCropY);
                 if (backdrop != null)
                 {
