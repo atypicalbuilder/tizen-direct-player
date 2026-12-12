@@ -521,6 +521,15 @@ namespace Ru7100.TvUi
             for (var i = 0; i < activeAnimEntries.Count; i++)
             {
                 var entry = activeAnimEntries[i];
+                // On Tizen 5 a cancelled/restarted size animation can finish with the
+                // old requested size even though position reached its destination.
+                // Commit only resized views, once per batch, before culling fallbacks.
+                if (entry.AnimSize && !entry.Parked && !entry.Exiting && entry.View != null)
+                {
+                    SetSize(entry.View, entry.TargetW, entry.TargetH);
+                    if (entry.CornerOverlay != null)
+                        SetSize(entry.CornerOverlay, entry.TargetW, entry.TargetH);
+                }
                 entry.AnimPos = entry.AnimSize = entry.AnimAlpha = false;
                 entry.FinishAtMs = 0;
             }
@@ -2087,7 +2096,10 @@ namespace Ru7100.TvUi
                     PixelRect? opaque = null;
                     if (node.Contain)
                     {
-                        var fitted = node.W <= ImageTrim.CardLogoW && node.H <= ImageTrim.CardLogoH ? FittedLogo(path) : null;
+                        // Reuse the row's trimmed PNG, so transparent margins cannot spill
+                        // across the progress bar and a preview needs no full-size decode.
+                        var cardLogo = node.Key.Contains(":card-logo:") || (node.W <= ImageTrim.CardLogoW && node.H <= ImageTrim.CardLogoH);
+                        var fitted = cardLogo ? FittedLogo(path) : null;
                         if (fitted != null)
                             path = fitted;
                         else
