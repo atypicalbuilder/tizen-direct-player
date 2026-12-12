@@ -26,6 +26,8 @@ namespace Ru7100.Core.Playback
         private readonly object fileGate = new object();
         private readonly Queue<string> pending = new Queue<string>();
         private readonly Timer timer;
+        private readonly Timer checkpoint;
+        private bool scheduled;
         private long dropped;
         private bool disposed;
 
@@ -36,7 +38,10 @@ namespace Ru7100.Core.Playback
             previousPath = path + ".previous";
             this.maxBytes = Math.Max(4096, maxBytes);
             if (flushEvery.HasValue)
+            {
                 timer = new Timer(_ => Flush(), null, flushEvery.Value, flushEvery.Value);
+                checkpoint = new Timer(_ => Flush(), null, Timeout.Infinite, Timeout.Infinite);
+            }
         }
 
         public string Path => path;
@@ -45,7 +50,19 @@ namespace Ru7100.Core.Playback
         public static string Format(PlaybackTimeline.Entry entry) =>
             entry.Utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) + " " + entry.Kind + " " + entry.Detail;
 
-        public void Add(PlaybackTimeline.Entry entry) => Enqueue(Format(entry));
+        public void Add(PlaybackTimeline.Entry entry)
+        {
+            Enqueue(Format(entry));
+            // A native exit skips lifecycle flushes. Coalesce arrow bursts without resetting
+            // the deadline on each key, and queue decoder transitions promptly off the UI thread.
+            if (checkpoint == null || (entry.Kind != "home" && entry.Kind != "preview")) return;
+            lock (gate)
+            {
+                if (disposed || scheduled) return;
+                scheduled = true;
+                checkpoint.Change(entry.Kind == "preview" ? 1 : 150, Timeout.Infinite);
+            }
+        }
 
         public void Enqueue(string line)
         {
@@ -70,6 +87,7 @@ namespace Ru7100.Core.Playback
                 string[] lines;
                 lock (gate)
                 {
+                    scheduled = false;
                     if (pending.Count == 0)
                         return;
                     lines = pending.ToArray();
@@ -126,9 +144,10 @@ namespace Ru7100.Core.Playback
 
         public void Dispose()
         {
-            timer?.Dispose();
-            Flush();
             lock (gate) disposed = true;
+            timer?.Dispose();
+            checkpoint?.Dispose();
+            Flush();
         }
     }
 }

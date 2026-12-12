@@ -75,6 +75,10 @@ namespace Ru7100Probe.Trailer
         private readonly System.Collections.Generic.HashSet<TizenPlayer> released = new System.Collections.Generic.HashSet<TizenPlayer>();
         private readonly System.Collections.Generic.HashSet<TizenPlayer> preparing = new System.Collections.Generic.HashSet<TizenPlayer>();
         private int generation;
+        private Action nextPreview;
+        private string previewTitle;
+        private void Mark(string detail) => Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("preview",
+            $"gen={generation} title={previewTitle} state={state} {detail}");
         private bool muted;
         private Tizen.Multimedia.Rectangle area;   // hero rect from the layout
         private Tizen.Multimedia.Rectangle roi;    // video rect inside it (aspect kept)
@@ -156,7 +160,18 @@ namespace Ru7100Probe.Trailer
         {
             if (disposed)
                 return;
+            if (player != null && preparing.Contains(player))
+            {
+                // Keep exactly one owner of the decoder until PrepareAsync returns. A newer
+                // focus replaces this request and leaving the card discards it altogether.
+                Hide();
+                this.muted = muted;
+                nextPreview = () => Show(titleId, youTubeId, x, y, w, h, this.muted);
+                Mark("queued next=" + titleId);
+                return;
+            }
             Stop(null);   // a preview still fading out goes at once
+            previewTitle = titleId;
             var gen = generation;
             shows++;
             videoId = youTubeId;
@@ -173,6 +188,7 @@ namespace Ru7100Probe.Trailer
                 return;
             }
             state = "resolving";
+            Mark($"resolve area={w}x{h}");
             clock.Restart();
             var cts = resolving = new CancellationTokenSource();
             var token = cts.Token;
@@ -240,6 +256,7 @@ namespace Ru7100Probe.Trailer
         {
             Exception failure = null;
             preparing.Add(created);   // main loop: PrepareAsync is called from Start/StartDirect
+            Mark("prepare");
             try { await created.PrepareAsync().ConfigureAwait(false); }
             catch (Exception error) { failure = error; }
             post(() =>
@@ -251,6 +268,13 @@ namespace Ru7100Probe.Trailer
                     // main playback); release it here only if it has not been.
                     if (player == created)
                     {
+                        var next = nextPreview;
+                        if (next != null)
+                        {
+                            nextPreview = null;
+                            next();
+                            return;
+                        }
                         // Hide invalidated this prepare. Never start it, and give an ongoing scroll
                         // the same quiet period before teardown as an already-playing preview.
                         if (Navigating?.Invoke() == true)
@@ -275,6 +299,7 @@ namespace Ru7100Probe.Trailer
                     created.DisplaySettings.Mode = PlayerDisplayMode.Roi;
                     created.DisplaySettings.IsVisible = true;
                     created.Muted = muted;
+                    Mark("start ms=" + prepareMs);
                     created.Start();
                     state = "playing";
                     stopPoll = startTimer(PollSeconds, () => Poll(gen));
@@ -315,6 +340,7 @@ namespace Ru7100Probe.Trailer
             if (!ShowingVideo && position > 0)
             {
                 firstFrameMs = clock.ElapsedMilliseconds;
+                Mark("first frame ms=" + firstFrameMs);
                 ShowingVideo = true;
                 Fade(0, PictureFadeMs, PreviewLevel, SoundFadeInMs);
                 started(videoId);
@@ -341,13 +367,15 @@ namespace Ru7100Probe.Trailer
 
         public void Hide()
         {
+            nextPreview = null;
+            Mark("hide");
             if (fadingOut)
                 return;   // already on its way out
             if (player != null && preparing.Contains(player))
             {
                 // Unprepare/Dispose during native prepare can block the arrow-key paint for hundreds
                 // of milliseconds. Invalidate it now and release in its completion on the main loop.
-                // Keep ownership so Show, main playback and Dispose can still release it immediately.
+                // Keep ownership so main playback and Dispose can still release it immediately.
                 generation++;
                 CancelResolve();
                 state = "hidden";
@@ -457,6 +485,7 @@ namespace Ru7100Probe.Trailer
 
         private void Stop(string reason)
         {
+            nextPreview = null;
             generation++;
             CancelResolve();
             stopPoll?.Invoke();
@@ -472,7 +501,9 @@ namespace Ru7100Probe.Trailer
             {
                 if (preparing.Contains(old))
                     released.Add(old);   // its prepare is still running: PrepareAsync's completion must not release it again
+                Mark("release begin reason=" + (reason ?? "preview"));
                 Release(old);
+                Mark("release end");
                 if (reason != null)
                 {
                     lastEnd = reason;
@@ -492,6 +523,7 @@ namespace Ru7100Probe.Trailer
         {
             if (gen != generation)
                 return;
+            Mark("failed phase=" + message.Split(':')[0]);
             failures++;
             failedAtMs = Position;
             var id = videoId;
@@ -505,14 +537,21 @@ namespace Ru7100Probe.Trailer
         private void OnError(object sender, PlayerErrorOccurredEventArgs args)
         {
             var gen = generation;
-            post(() => { if (sender == player) Fail(gen, "player: " + args.Error); });
+            var error = args.Error;
+            post(() =>
+            {
+                if (sender != player || gen != generation) return;
+                Mark("native error=" + error);
+                // PrepareAsync owns the failure until it completes.
+                if (!preparing.Contains(player)) Fail(gen, "player: " + error);
+            });
         }
 
         private void OnCompleted(object sender, EventArgs args)
         {
             post(() =>
             {
-                if (sender == player && !fadingOut)
+                if (sender == player && !fadingOut && !preparing.Contains(player))
                     FadeOut("completed", true);
             });
         }

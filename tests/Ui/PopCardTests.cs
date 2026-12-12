@@ -263,6 +263,41 @@ namespace Ru7100.Tests.Ui
             Assert.DoesNotContain(frame.Nodes, n => n.Key.StartsWith("row:" + home.PoppedRowKey + ":", StringComparison.Ordinal) && n.Key.EndsWith(":caption", StringComparison.Ordinal) && n.Opacity > 0);
         }
 
+        [Theory]
+        [InlineData(TileStyle.Portrait)]
+        [InlineData(TileStyle.Ranked)]
+        public void PosterKeepsItsAspectUntilTheWideFrameSettles(TileStyle style)
+        {
+            var (h, home) = Started();
+            for (var i = 0; i < 15 && home.FocusedRow.Style != style; i++)
+                h.Press(RemoteKey.Down);
+            Assert.Equal(style, home.FocusedRow.Style);
+            home.FocusedTile.Poster ??= "https://img/portrait.jpg";
+            var key = "row:" + home.FocusedRow.Key + ":" + home.FocusedColumn(home.FocusedRow) + ":poster";
+            var small = UiLayout.Build(h.Shell).Nodes.Single(n => n.Key == key);
+            h.Wait(h.Shell.Services.CardPopDelayMs - 500); // Press advances 500 ms
+            Assert.True(home.CardOpening);
+            var opening = UiLayout.Build(h.Shell);
+            var poster = opening.Nodes.Single(n => n.Key == key);
+            var card = Card(opening, home);
+            Assert.Equal(small.ImageUrl, poster.ImageUrl);
+            Assert.Equal(small.CropY, poster.CropY);
+            Assert.InRange(Math.Abs(poster.W - small.W * (double)poster.H / small.H), 0, 1);
+            Assert.Equal(card.MoveMs, poster.MoveMs);
+            Assert.True(card.MoveMs > UiLayout.CardGrowMs);
+            Assert.InRange(Math.Abs(2 * poster.X + poster.W - 2 * card.X - card.W), 0, 1);
+            h.Wait(200);
+            Assert.DoesNotContain(CardNodes(UiLayout.Build(h.Shell), home), n => n.Key.EndsWith(":card:play") || n.Kind == UiNodeKind.Trailer);
+            h.Wait(card.MoveMs - 200);
+            var settled = UiLayout.Build(h.Shell);
+            var wide = CardNodes(settled, home).Single(n => n.Key.EndsWith(":card-art"));
+            Assert.Equal(card.W, wide.W);
+            Assert.Equal(poster.H, wide.H);
+            Assert.Equal(UiEnter.Fade, wide.Enter);
+            h.Press(RemoteKey.Right);
+            Assert.DoesNotContain(UiLayout.Build(h.Shell).Nodes, n => n.Key == wide.Key);
+        }
+
         [Fact]
         public void Top10CardCarriesItsRankAndLeavesTheNextNumeralAlone()
         {
@@ -272,7 +307,7 @@ namespace Ru7100.Tests.Ui
             h.Shell.HandleKey(RemoteKey.Right);
             h.Shell.HandleKey(RemoteKey.Right);
             h.Shell.Services.LastInteractionMs = h.Shell.NowMs;
-            h.Wait(h.Shell.Services.CardPopDelayMs + 200);
+            h.Wait(h.Shell.Services.CardPopDelayMs + UiLayout.ExpansionMs(TileStyle.Ranked));
             Assert.Equal(3, home.PoppedTile.Rank);
             var frame = UiLayout.Build(h.Shell);
             var card = Card(frame, home);
@@ -359,7 +394,7 @@ namespace Ru7100.Tests.Ui
                     while (home.FocusedColumn(row) != target)
                         h.Shell.HandleKey(target > 0 ? RemoteKey.Right : RemoteKey.Left);
                     h.Shell.Services.LastInteractionMs = h.Shell.NowMs;
-                    h.Wait(h.Shell.Services.CardPopDelayMs + 200);
+                    h.Wait(h.Shell.Services.CardPopDelayMs + UiLayout.ExpansionMs(row.Style));
                     Assert.NotNull(home.PoppedTile);
                     var frame = UiLayout.Build(h.Shell);
                     var card = Card(frame, home);

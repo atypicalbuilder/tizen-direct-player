@@ -1488,7 +1488,7 @@ namespace Ru7100.Core.Ui
                 Changed();
             }
             // One extra layout after the grow. Never place fixed-size controls outside a moving panel.
-            if (CardOpening && nowMs - poppedAtMs >= UiLayout.CardGrowMs)
+            if (CardOpening && nowMs - poppedAtMs >= UiLayout.ExpansionMs(FocusedRow?.Style ?? TileStyle.Landscape))
             {
                 CardOpening = false;
                 Changed();

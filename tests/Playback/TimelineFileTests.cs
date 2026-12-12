@@ -32,6 +32,19 @@ namespace Ru7100.Tests.Playback
             Assert.Equal(new[] { lines[1] }, again.Tail(10, "open"));
         }
 
+        [Theory]
+        [InlineData("home")]
+        [InlineData("preview")]
+        public void NavigationReachesDiskBeforeTheRoutineFlush(string kind)
+        {
+            var path = Path.Combine(dir, "trace.log");
+            using var file = new TimelineFile(path, flushEvery: TimeSpan.FromMinutes(1));
+            var timeline = new PlaybackTimeline(16) { File = file };
+            timeline.Add(kind, "transition");
+            Assert.True(System.Threading.SpinWait.SpinUntil(() =>
+                File.Exists(path) && File.ReadAllText(path).Contains(kind + " transition"), 3000));
+        }
+
         [Fact]
         public void PastTheSizeLimitTheFileRotatesAndOnlyTwoFilesAreKept()
         {

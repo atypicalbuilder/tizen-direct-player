@@ -452,8 +452,8 @@ namespace Ru7100.Core.Ui
                 dim.Enter = UiEnter.Fade;
                 dim.EnterMs = 200;
                 dim.ExitMs = 120;
-                Line(f, "row:" + vm.PoppedRowKey + ":title", M, titleY, 1400, pop.RowTitle, UiScale.RowTitle, UiTheme.Text, true).MoveMs = CardGrowMs;
-                RowPosition(f, vm, vm.FocusedRow, titleY, CardGrowMs, true);
+                Line(f, "row:" + vm.PoppedRowKey + ":title", M, titleY, 1400, pop.RowTitle, UiScale.RowTitle, UiTheme.Text, true).MoveMs = ExpansionMs(pop.Style);
+                RowPosition(f, vm, vm.FocusedRow, titleY, ExpansionMs(pop.Style), true);
                 PopCard(f, vm, pop);
             }
         }

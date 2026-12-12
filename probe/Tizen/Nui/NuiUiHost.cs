@@ -185,6 +185,10 @@ namespace Ru7100.TvUi
             prevKeyAt = lastKeyAt;
             lastKeyAt = clock.ElapsedMilliseconds;
             restedFetchDone = false;
+            if (Shell.Current is HomeViewModel home &&
+                (key == RemoteKey.Left || key == RemoteKey.Right || key == RemoteKey.Up || key == RemoteKey.Down || key == RemoteKey.Back))
+                Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("home",
+                    $"key={key} row={home.FocusedRowIndex} style={home.FocusedRow?.Style} col={home.FocusedColumn(home.FocusedRow)} popped={home.PoppedTile != null}");
             var handled = Shell.HandleKey(key);
             if (!handled && key == RemoteKey.Back)
                 exitApp?.Invoke();
@@ -207,6 +211,9 @@ namespace Ru7100.TvUi
             paintPending = false;
             Repaint();
         }
+
+        private Tile lastPop;
+        private bool lastOpening;
 
         public void Repaint()
         {
@@ -245,6 +252,14 @@ namespace Ru7100.TvUi
                 {
                     builtVersion = Shell.Version;
                     painter.ReducedMotion = Shell.Services.Player?.Settings?.ReducedMotion ?? false;
+                    var home = Shell.Current as HomeViewModel;
+                    if (lastPop != home?.PoppedTile || lastOpening != (home?.CardOpening == true))
+                    {
+                        lastPop = home?.PoppedTile;
+                        lastOpening = home?.CardOpening == true;
+                        Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("home", lastPop == null ? "collapse" :
+                            $"card={(lastOpening ? "expanding" : "expanded")} style={home.FocusedRow?.Style} title={lastPop.Id}");
+                    }
                     target = UiLayout.Build(Shell);
                     sample.BuildMs = stageClock.Elapsed.TotalMilliseconds - started;
                 }
@@ -268,6 +283,7 @@ namespace Ru7100.TvUi
             }
             catch (Exception error)
             {
+                Ru7100.Core.Playback.PlaybackTimeline.Shared.Add("home", "paint failed " + error.GetType().Name + " " + error.StackTrace);
                 Tizen.Log.Error("RU7100Ui", "NUI paint failed: " + error);
                 Ru7100Probe.Program.Trace("nui paint error: " + error.Message);
             }

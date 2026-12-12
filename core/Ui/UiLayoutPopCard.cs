@@ -35,6 +35,7 @@ namespace Ru7100.Core.Ui
         internal const int CardButton = 72;           // round buttons (10-foot: the Play target stays big)
         internal const int CardButtonGap = 16;
         internal const int CardGrowMs = 170;
+        internal static int ExpansionMs(TileStyle style) => style == TileStyle.Landscape ? CardGrowMs : 280;
         internal const string CardPanel = UiTheme.Panel;   // raised: clearly lighter than the ink page
         internal const int CardPanelTop = 16;          // video → buttons
         internal const int CardPanelGap = 10;          // buttons → facts
@@ -100,18 +101,28 @@ namespace Ru7100.Core.Ui
             }
             else
             {
-                // A poster grows into the video area (cropped to its upper part), and the title's backdrop fades in over it.
-                CardStill(f, key + ":poster", c, UiFormat.CardPoster(tile.Poster), 0.2);
+                // NUI applies a new crop immediately, before the view has resized. Keep the
+                // poster proportional in both directions. The frame widens around it, then
+                // the landscape art dissolves over it. A missing backdrop keeps the poster.
+                var posterW = (int)Math.Round(c.VideoH * (double)a.W / a.H);
+                var poster = f.Image(key + ":poster", c.X + (c.W - posterW) / 2, c.Y,
+                    posterW, c.VideoH, UiFormat.CardPoster(tile.Poster));
+                if (poster != null)
+                {
+                    poster.R(UiTheme.RadiusCard);
+                    poster.CornerMask = CardPanel;
+                }
                 var backdrop = vm.CardOpening ? null : CardStill(f, key + ":card-art", c, UiFormat.BackgroundFor(tile.Id), BackdropCropY);
                 if (backdrop != null)
                 {
                     backdrop.CropX = 0.5;
-                    backdrop.EnterMs = 300;
+                    backdrop.Enter = UiEnter.Fade;
+                    backdrop.EnterMs = 200;
                     backdrop.ExitMs = 0;
                 }
             }
             for (var n = glide; n < f.Nodes.Count; n++)
-                f.Nodes[n].MoveMs = CardGrowMs;
+                f.Nodes[n].MoveMs = ExpansionMs(a.Style);
 
             // The extra still, trailer hole and controls use the final rectangle. Only the tile's
             // own layers can be drawn safely until it reaches that rectangle.
@@ -148,7 +159,7 @@ namespace Ru7100.Core.Ui
                 ProgressBar(f, key + ":progress", c.X + CardPad, c.Y + c.VideoH - 18, c.W - 2 * CardPad, 8, tile.Progress);
             for (var n = over; n < f.Nodes.Count; n++)
             {
-                f.Nodes[n].MoveMs = CardGrowMs;
+                f.Nodes[n].MoveMs = ExpansionMs(a.Style);
                 if (!landscape || f.Nodes[n] == logo)
                     f.Nodes[n].ExitMs = 0;
             }

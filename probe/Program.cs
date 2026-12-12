@@ -287,28 +287,35 @@ namespace Ru7100Probe
             splash = null;
         }
 
-        private static Action StartNuiTimer(double seconds, Func<bool> tick)
+        // DALi owns the native timer, but its managed wrapper must survive GC even when
+        // the caller has no reason to keep a cancellation handle (e.g. the heartbeat).
+        private readonly System.Collections.Generic.HashSet<Tizen.NUI.Timer> activeTimers = new System.Collections.Generic.HashSet<Tizen.NUI.Timer>();
+
+        private Action StartNuiTimer(double seconds, Func<bool> tick)
         {
             var t = new Tizen.NUI.Timer((uint)Math.Max(16, (int)Math.Round(seconds * 1000)));
             var stopped = false;
-            t.Tick += (_, __) =>
-            {
-                if (stopped) return false;
-                var more = tick();
-                if (!more)
-                {
-                    stopped = true;
-                    t.Dispose();
-                }
-                return more;
-            };
-            t.Start();
-            return () =>
+            Action stop = () =>
             {
                 if (stopped) return;
                 stopped = true;
-                try { t.Stop(); t.Dispose(); } catch (Exception) { }
+                // Never destroy the native timer from inside its own signal handler.
+                dispatcher.PostDeferred(() =>
+                {
+                    activeTimers.Remove(t);
+                    try { t.Stop(); t.Dispose(); }
+                    catch (Exception error) { Trace("timer release: " + error.GetType().Name); }
+                });
             };
+            t.Tick += (_, __) =>
+            {
+                if (stopped) return false;
+                if (!tick()) stop();
+                return !stopped;
+            };
+            t.Start();
+            activeTimers.Add(t);
+            return stop;
         }
 #else
         private EvasImage splash;
@@ -469,7 +476,7 @@ namespace Ru7100Probe
             StopBreathing();   // building the UI holds the main loop ~0.6 s: settle the splash first so it never hitches
             Trace("create: ui");
 #if USE_NUI
-            trailers = new Ru7100Probe.Trailer.TizenTrailerPlayer(() => new Tizen.Multimedia.Display(window), StartNuiTimer, dispatcher.Post, () => player.IsBusy, player.ReleaseIfIdle,
+            trailers = new Ru7100Probe.Trailer.TizenTrailerPlayer(() => new Tizen.Multimedia.Display(window), StartNuiTimer, dispatcher.PostDeferred, () => player.IsBusy, player.ReleaseIfIdle,
                 id => app?.Ui.ReportTrailerEnded(id), line => Trace(line), id => app?.Ui.ReportTrailerStarted(id));
             app.Ui.ResourceUrl = relative => "file://" + Path.Combine(DirectoryInfo.SharedResource, relative);
             app.Ui.LaunchSound = () => Task.Run(() => LaunchSound.Play());
@@ -885,7 +892,7 @@ namespace Ru7100Probe
                 try
                 {
                     var busy = app?.Session?.IsBusy == true;
-                    if (!busy && ++quietTicks % 6 != 0)
+                    if (!busy && trailers?.ShowingVideo != true && ++quietTicks % 6 != 0)
                         return;
                     var gap = Interlocked.Exchange(ref soakMaxGap, 0);
                     var sinceBeat = uptime.ElapsedMilliseconds - Interlocked.Read(ref heartbeatMs);
