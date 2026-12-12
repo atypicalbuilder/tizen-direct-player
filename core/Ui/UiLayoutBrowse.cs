@@ -335,8 +335,8 @@ namespace Ru7100.Core.Ui
                     ServiceGlow(f, vm.Service, zone);
             }
 
-            // Billboard text. Scrolled, it moves up into the banner. While a card is popped the text block steps aside
-            // (the backdrop stays): the card names the same title, and nothing is left for it to cut through.
+            // Billboard text. Scrolled, it moves up into the banner. A popped card supplies its own title and
+            // facts. Keep the synopsis with the moving row heading below.
             if (hero?.ServiceCard != null && pop == null)
                 ServiceBanner(f, hero.ServiceCard, scrolled ? UiScale.SafeTop : 136);
             else if (hero != null && pop == null)
@@ -442,6 +442,21 @@ namespace Ru7100.Core.Ui
             {
                 var card = PopCardRectFor(pop.Style, pop.X, pop.Y, pop.W, pop.H, pop.SlotX);
                 var titleY = Math.Max(UiScale.SafeTop, Math.Min(popTitleY, card.Y - RowTitleH - 12));
+                // Reuse the paragraph through expansion, decoder startup and collapse.
+                // Keep the normal line count where possible, clear of both headers.
+                var synopsis = vm.CardExtras?.Description ?? pop.Tile.Description;
+                if (!string.IsNullOrWhiteSpace(synopsis))
+                {
+                    var topLimit = scrolled ? UiScale.SafeTop : vm.Service != null ? 166 : 136;
+                    var bottomLimit = Math.Min(titleY, scrolled ? ScrolledHeroBottom : initialZone) - 16;
+                    var lineH = UiScale.LineH(UiScale.Body);
+                    var lines = Math.Min(!scrolled && initialZone >= HeroBottom ? 3 : 2, (bottomLimit - topLimit) / lineH);
+                    if (lines > 0)
+                    {
+                        var y = Math.Min(bottomLimit - lines * lineH, scrolled ? UiScale.SafeTop + 110 + 6 + UiScale.LineH(UiScale.Facts) + 8 : topLimit);
+                        f.Paragraph("hero:description", M, y, 960, lines, synopsis, UiScale.Body, UiTheme.Text).MoveMs = ExpansionMs(pop.Style);
+                    }
+                }
                 // One scrim dims the neighbours and the rows below, so the lifted card reads as depth and never
                 // slices bright text (one box: cheaper than fading every card).
                 // It starts at the rows zone at the earliest: on the first view the card grows up over the billboard, and

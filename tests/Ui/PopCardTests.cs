@@ -251,14 +251,19 @@ namespace Ru7100.Tests.Ui
         {
             var (h, home) = Started();
             h.Wait(600);
-            Assert.Contains(UiLayout.Build(h.Shell).Nodes, n => n.Key == "hero:description");
+            var before = UiLayout.Build(h.Shell).Nodes.Single(n => n.Key == "hero:description");
             h.Shell.Services.LastInteractionMs = h.Shell.NowMs;
             h.Wait(h.Shell.Services.CardPopDelayMs + 200);
             var frame = UiLayout.Build(h.Shell);
             var card = Card(frame, home);
-            Assert.DoesNotContain(frame.Nodes, n => n.Key.StartsWith("hero:description", StringComparison.Ordinal) || n.Key.StartsWith("hero:facts", StringComparison.Ordinal) || n.Key.StartsWith("hero:logo", StringComparison.Ordinal));
+            var synopsis = frame.Nodes.Single(n => n.Key == "hero:description");
+            Assert.False(string.IsNullOrWhiteSpace(synopsis.Text));
+            Assert.Equal(before.Text, synopsis.Text);
+            Assert.Contains(frame.Nodes, n => n.Kind == UiNodeKind.Trailer);
+            Assert.DoesNotContain(frame.Nodes, n => n.Key.StartsWith("hero:facts", StringComparison.Ordinal) || n.Key.StartsWith("hero:logo", StringComparison.Ordinal));
             Assert.Contains(frame.Nodes, n => n.Key.StartsWith("hero:bg:", StringComparison.Ordinal));   // the backdrop stays
             var title = frame.Nodes.Single(n => n.Key == "row:" + home.PoppedRowKey + ":title");
+            Assert.True(synopsis.Y + synopsis.H < title.Y);
             Assert.True(title.Y + title.H <= card.Y, "the row title sits above the card");
             Assert.DoesNotContain(frame.Nodes, n => n.Key.StartsWith("row:" + home.PoppedRowKey + ":", StringComparison.Ordinal) && n.Key.EndsWith(":caption", StringComparison.Ordinal) && n.Opacity > 0);
         }
@@ -272,6 +277,7 @@ namespace Ru7100.Tests.Ui
             for (var i = 0; i < 15 && home.FocusedRow.Style != style; i++)
                 h.Press(RemoteKey.Down);
             Assert.Equal(style, home.FocusedRow.Style);
+            home.FocusedTile.Description = "A short synopsis for the focused poster.";
             home.FocusedTile.Poster ??= "https://img/portrait.jpg";
             var key = "row:" + home.FocusedRow.Key + ":" + home.FocusedColumn(home.FocusedRow) + ":poster";
             var small = UiLayout.Build(h.Shell).Nodes.Single(n => n.Key == key);
@@ -279,6 +285,7 @@ namespace Ru7100.Tests.Ui
             Assert.True(home.CardOpening);
             var opening = UiLayout.Build(h.Shell);
             var poster = opening.Nodes.Single(n => n.Key == key);
+            var synopsis = opening.Nodes.Single(n => n.Key == "hero:description");
             var card = Card(opening, home);
             Assert.Equal(small.ImageUrl, poster.ImageUrl);
             Assert.True(poster.W > small.W);
@@ -292,6 +299,7 @@ namespace Ru7100.Tests.Ui
             Assert.DoesNotContain(CardNodes(UiLayout.Build(h.Shell), home), n => n.Key.EndsWith(":card:play") || n.Kind == UiNodeKind.Trailer);
             h.Wait(card.MoveMs - 200);
             var settled = UiLayout.Build(h.Shell);
+            Assert.Equal(synopsis.Text, settled.Nodes.Single(n => n.Key == "hero:description").Text);
             var wide = CardNodes(settled, home).Single(n => n.Key.EndsWith(":card-art"));
             Assert.Equal((poster.X, poster.Y, poster.W, poster.H), (wide.X, wide.Y, wide.W, wide.H));
             Assert.Equal(UiEnter.Fade, wide.Enter);
@@ -409,6 +417,14 @@ namespace Ru7100.Tests.Ui
                     Assert.InRange(width, 1.5, 1.81);   // the user's 1.5-1.8x
                     // Row titles above the focused row stay clear (the card may cover its own row's title near the bottom).
                     var focusedTitle = frame.Nodes.Single(n => n.Key == "row:" + row.Key + ":title");
+                    var description = home.CardExtras?.Description ?? home.PoppedTile.Description;
+                    if (!string.IsNullOrWhiteSpace(description))
+                    {
+                        var synopsis = frame.Nodes.Single(n => n.Key == "hero:description");
+                        Assert.True(synopsis.Y + synopsis.H < focusedTitle.Y);
+                        Assert.True(synopsis.Y >= UiScale.SafeTop);
+                        Assert.Equal(UiScale.Body, synopsis.FontSize);
+                    }
                     foreach (var title in frame.Nodes.Where(n => n.Key.StartsWith("row:", StringComparison.Ordinal) && n.Key.EndsWith(":title", StringComparison.Ordinal) && n.Y < focusedTitle.Y))
                         Assert.False(title.Y + title.H > card.Y && title.Y < card.Y + card.H && title.X < card.X + card.W, title.Key + " under the card");
                     // The card never reaches into the menu bar.
