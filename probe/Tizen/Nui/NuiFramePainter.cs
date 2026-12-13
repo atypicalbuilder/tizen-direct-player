@@ -1090,7 +1090,8 @@ namespace Ru7100.TvUi
             order.Add(node.Key);
             var isNew = false;
 
-            if (!entries.TryGetValue(node.Key, out var entry) || entry.Role != role)
+            if (!entries.TryGetValue(node.Key, out var entry) || entry.Role != role
+                || (role == ViewRole.Image && NuiPicture.Replace(entry.ImageUrl, node.ImageUrl)))
             {
                 if (entry != null)
                 {
@@ -1099,10 +1100,13 @@ namespace Ru7100.TvUi
                     DestroyView(entry);
                     entries.Remove(node.Key);
                 }
-                entry = Unpark(node.Key, role);
+                entry = Unpark(node.Key, role, node.ImageUrl);
                 if (entry == null)
                 {
                     entry = new Entry { Key = node.Key, Role = role, View = CreateView(role) };
+                    // NUI views start visible. Match the managed flag before attaching an
+                    // empty image, otherwise it can sample a neighbour's texture on Mali.
+                    if (role == ViewRole.Image) entry.View.Hide();
                     HookResourceReady(entry);
                     StageAdd(entry.View);
                     counters.Created++;
@@ -1716,14 +1720,10 @@ namespace Ru7100.TvUi
                 return false;
             if (entry.Role == ViewRole.RoundedBox && ParseCachedColor(node.Fill).A <= 0.001f)
                 return false;
-            if (entry.Role == ViewRole.Image && (entry.Loaded != true || entry.ResourcePending) && IsRemoteImage(node.ImageUrl))
+            if (entry.Role == ViewRole.Image && (entry.Loaded != true || entry.ResourcePending) && NuiPicture.Remote(node.ImageUrl))
                 return false;
             return true;
         }
-
-        private static bool IsRemoteImage(string url) =>
-            !string.IsNullOrEmpty(url) && !url.StartsWith("file://", StringComparison.Ordinal)
-            && !UiGlyphs.IsGlyph(url, out _) && !UiGlyphs.IsShadow(url, out _, out _);
 
         private PropertyMap GetOrCacheVisualMap(VisualKey key, Func<PropertyMap> build)
         {
@@ -2649,7 +2649,7 @@ namespace Ru7100.TvUi
 
         // ---- parking ----
 
-        private static bool IsPicture(Entry e) => e.Role == ViewRole.Image && IsRemoteImage(e.ImageUrl);
+        private static bool IsPicture(Entry e) => e.Role == ViewRole.Image && NuiPicture.Remote(e.ImageUrl);
 
         private void Park(string key, Entry entry)
         {
@@ -2685,7 +2685,7 @@ namespace Ru7100.TvUi
             }
         }
 
-        private Entry Unpark(string key, ViewRole role)
+        private Entry Unpark(string key, ViewRole role, string url)
         {
             if (!parked.TryGetValue(key, out var node))
                 return null;
@@ -2696,7 +2696,8 @@ namespace Ru7100.TvUi
             parked.Remove(key);
             entry.Parked = false;
             entry.Occluded = false;
-            if (entry.Role != role)
+            if (entry.Role != role || (role == ViewRole.Image && NuiPicture.Replace(entry.ImageUrl, url))
+                || (IsPicture(entry) && ((ImageView)entry.View).LoadingStatus != ImageView.LoadingStatusType.Ready))
             {
                 DestroyView(entry);
                 return null;
@@ -2726,6 +2727,7 @@ namespace Ru7100.TvUi
 
         private void DestroyView(Entry entry, bool immediateDispose = false)
         {
+            entry.AwaitingTexture = false;
             FinishResourcePending(entry);
             if (entry == heroFadeTarget)
                 StopHeroCrossfade();
@@ -2755,6 +2757,7 @@ namespace Ru7100.TvUi
                     try { img.ResourceReady -= entry.ResourceReadyHandler; } catch (Exception) { }
                     entry.ResourceReadyHandler = null;
                 }
+                if (v is ImageView) v.Hide();
                 entry.View = null;
                 StageRemove(v);
                 if (immediateDispose)
@@ -2907,6 +2910,8 @@ namespace Ru7100.TvUi
                     liveAlpha = Math.Round(e.View.Opacity, 2),
                     visible = e.Visible,
                     loaded = e.Loaded,
+                    // Use the cache filename only, never a source URL or an access token.
+                    picture = IsPicture(e) ? System.IO.Path.GetFileName(e.LocalPath) : null,
                     status = e.View is ImageView iv ? iv.LoadingStatus.ToString() : null,
                     img = e.ImageW > 0 ? e.ImageW + "x" + e.ImageH : null,
                 });

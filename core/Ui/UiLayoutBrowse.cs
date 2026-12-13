@@ -80,7 +80,7 @@ namespace Ru7100.Core.Ui
                 mark.Contain = true;
                 mark.Opacity = 0.22;
                 mark.EnterMs = 600;
-                mark.ExitMs = 600;
+                mark.ExitMs = 0;
             }
         }
 
@@ -360,7 +360,7 @@ namespace Ru7100.Core.Ui
                 {
                     logo.Contain = true;
                     logo.AnchorBottom = true;   // a wide, thin logo sits on the facts line instead of floating mid-box
-                    logo.ExitMs = immersive ? 200 : 0;
+                    logo.ExitMs = 0;   // Never crossfade two titles in the same rectangle.
                     logo.MoveMs = immersive ? CompactMoveMs : heroMove;   // the same image glides and shrinks (no reload)
                 }
                 else

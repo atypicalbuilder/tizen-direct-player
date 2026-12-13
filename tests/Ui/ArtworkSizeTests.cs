@@ -1,5 +1,7 @@
 using System.Linq;
+using Ru7100.Core;
 using Ru7100.Core.Ui;
+using Ru7100.TvUi;
 using Xunit;
 
 namespace Ru7100.Tests.Ui
@@ -8,6 +10,34 @@ namespace Ru7100.Tests.Ui
     public class ArtworkSizeTests
     {
         private const string Still = "https://episodes.metahub.space/tt0903747/1/2/w780.jpg";
+
+        [Fact]
+        public void ContinueReorderReplacesTheNativePictureButAnEpisodeChangeKeepsTheLogo()
+        {
+            var h = HomeRowsTests.Harness();
+            var home = new HomeViewModel();
+            h.Shell.Start(home);
+            string Url(string layer) => UiLayout.Build(h.Shell).Nodes.Single(n => n.Key == "row:continue:0:" + layer).ImageUrl;
+            var art = Url("art");
+            var logo = Url("logo");
+            var other = new LibraryEntry
+            {
+                Id = "tt5753856", Name = "Dark", Type = MediaType.Series, Modified = h.Clock.UtcNow.AddMinutes(1),
+                State = new LibraryState { VideoId = "tt5753856:1:1", TimeOffsetMs = 10000, DurationMs = 2800000 }
+            };
+            h.Library.Entries[other.Id] = other;
+            home.OnResumed();
+            Assert.True(NuiPicture.Replace(art, Url("art")));
+            Assert.True(NuiPicture.Replace(logo, Url("logo")));
+            Assert.Equal(art, UiLayout.Build(h.Shell).Nodes.Single(n => n.Key == "row:continue:1:art").ImageUrl);
+            var secondArt = Url("art");
+            var secondLogo = Url("logo");
+            other.State.VideoId = "tt5753856:1:2";
+            home.OnResumed();
+            Assert.True(NuiPicture.Replace(secondArt, Url("art")));
+            Assert.False(NuiPicture.Replace(secondLogo, Url("logo")));
+            Assert.False(NuiPicture.Replace(Url("art"), Url("art")));
+        }
 
         [Fact]
         public void StillsAreRequestedAtTheSmallestWidthThatCoversTheirSlot()

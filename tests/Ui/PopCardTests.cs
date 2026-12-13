@@ -456,6 +456,8 @@ namespace Ru7100.Tests.Ui
             h.Wait(HomeViewModel.TrailerDelayMs + 500);
             Assert.Null(home.PoppedTile);
             Assert.True(home.Immersive);
+            var logo = Assert.Single(UiLayout.Build(h.Shell).Nodes.Where(n => n.Key.StartsWith("hero:tv:logo:", StringComparison.Ordinal)));
+            Assert.Equal(0, logo.ExitMs);
         }
 
         [Fact]

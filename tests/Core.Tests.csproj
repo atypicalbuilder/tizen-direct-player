@@ -18,6 +18,7 @@
     <!-- Plain .NET from the Tizen folder (no ElmSharp): the TV painter's textblock markup. -->
     <Compile Include="../probe/Tizen/Ui/TextblockMarkup.cs" Link="probe/Tizen/Ui/TextblockMarkup.cs" />
     <Compile Include="../probe/Tizen/Nui/NuiRichMarkup.cs" Link="probe/Tizen/Nui/NuiRichMarkup.cs" />
+    <Compile Include="../probe/Tizen/Nui/NuiPicture.cs" Link="probe/Tizen/Nui/NuiPicture.cs" />
     <Compile Include="../probe/Tizen/Nui/NuiStackOrder.cs" Link="probe/Tizen/Nui/NuiStackOrder.cs" />
     <!-- Remote UI dev mode wire protocol (shared by devhost/ and the TV dev client). -->
     <Compile Include="../devhost/Protocol/**/*.cs" LinkBase="devhost" />
