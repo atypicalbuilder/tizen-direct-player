@@ -81,5 +81,46 @@ namespace Ru7100.Tests.Ui
             Assert.Equal(art.ImageUrl, frame.Nodes.First(n => n.Key == "row:continue:0:art").ImageUrl);
             Assert.EndsWith("/w780.jpg", frame.Nodes.First(n => n.Key == "row:continue:0:card-art").ImageUrl);
         }
+
+        [Fact]
+        public void LetterboxBarsOverlapVideoEdgesSoNoTransparentSeamShowsThrough()
+        {
+            // 1920x800 (2.40:1) on 1920x1080 leaves 140 px top and bottom; bars extend 1 px into the picture
+            // so rounding and 1080p->4K alpha upscaling never expose a bright line of the TV launcher.
+            Assert.True(NuiPicture.Letterbox(1920, 800, 1920, 1080,
+                out var ax, out var ay, out var aw, out var ah,
+                out var bx, out var by, out var bw, out var bh));
+            Assert.Equal((0, 0, 1920, 141), (ax, ay, aw, ah));
+            Assert.Equal((0, 939, 1920, 141), (bx, by, bw, bh));
+
+            // Odd scaled heights (3840x1606 -> 803 px, margin 138.5) round up before adding the 1 px seal.
+            Assert.True(NuiPicture.Letterbox(3840, 1606, 1920, 1080,
+                out ax, out ay, out aw, out ah,
+                out bx, out by, out bw, out bh));
+            Assert.Equal((0, 0, 1920, 140), (ax, ay, aw, ah));
+            Assert.Equal((0, 940, 1920, 140), (bx, by, bw, bh));
+
+            // Small crops (e.g. 1920x1076 -> 2 px margins) still get bars instead of exposing thin seams.
+            Assert.True(NuiPicture.Letterbox(1920, 1076, 1920, 1080,
+                out ax, out ay, out aw, out ah,
+                out bx, out by, out bw, out bh));
+            Assert.Equal((0, 0, 1920, 3), (ax, ay, aw, ah));
+            Assert.Equal((0, 1077, 1920, 3), (bx, by, bw, bh));
+
+            // 4:3 pillarbox (1440x1080 -> 240 px sides) seals left and right edges too.
+            Assert.True(NuiPicture.Letterbox(1440, 1080, 1920, 1080,
+                out ax, out ay, out aw, out ah,
+                out bx, out by, out bw, out bh));
+            Assert.Equal((0, 0, 241, 1080), (ax, ay, aw, ah));
+            Assert.Equal((1679, 0, 241, 1080), (bx, by, bw, bh));
+
+            // 16:9 fills the screen edge-to-edge without bars.
+            Assert.False(NuiPicture.Letterbox(1920, 1080, 1920, 1080,
+                out _, out _, out _, out _, out _, out _, out _, out _));
+            Assert.False(NuiPicture.Letterbox(3840, 2160, 1920, 1080,
+                out _, out _, out _, out _, out _, out _, out _, out _));
+            Assert.False(NuiPicture.Letterbox(854, 480, 1920, 1080,
+                out _, out _, out _, out _, out _, out _, out _, out _));
+        }
     }
 }

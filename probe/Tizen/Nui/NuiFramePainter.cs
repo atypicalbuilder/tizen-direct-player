@@ -386,25 +386,9 @@ namespace Ru7100.TvUi
             }
             lastVideoW = w;
             lastVideoH = h;
-            const int W = UiFrame.Width, H = UiFrame.Height;
-            var scale = Math.Min((double)W / w, (double)H / h);
-            var pw = (int)Math.Round(w * scale);
-            var ph = (int)Math.Round(h * scale);
-            // Bars stop 1 px short of the picture, so rounding never covers a line of it.
-            int ax, ay, aw, ah, bx, by, bw, bh;
-            if (H - ph >= 6)
-            {
-                var bar = (H - ph) / 2 - 1;
-                ax = 0; ay = 0; aw = W; ah = bar;
-                bx = 0; by = H - bar; bw = W; bh = bar;
-            }
-            else if (W - pw >= 6)
-            {
-                var bar = (W - pw) / 2 - 1;
-                ax = 0; ay = 0; aw = bar; ah = H;
-                bx = W - bar; by = 0; bw = bar; bh = H;
-            }
-            else
+            if (!NuiPicture.Letterbox(w, h, UiFrame.Width, UiFrame.Height,
+                out var ax, out var ay, out var aw, out var ah,
+                out var bx, out var by, out var bw, out var bh))
             {
                 HideLetterbox();
                 lastLetterbox = "@full";
